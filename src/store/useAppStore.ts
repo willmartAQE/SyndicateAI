@@ -74,6 +74,16 @@ function writeStorage(key: string, value: string | null) {
   }
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err;
+  }
+  return fallback;
+}
+
 interface AppStoreState {
   // Stato Ollama
   ollamaStatus: OllamaStatus;
@@ -381,13 +391,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   // Helper interno per registrare il nodo sul server all'avvio e caricare i crediti salvati
   syncInitialRegistration: async (specs: HardwareSpecs, resolvedName: string) => {
     const { serverUrl, nodeId } = get();
-    try {
-      const signedAuth = await signRegisterRequest(nodeId);
+    const registerWithId = async (targetNodeId: string | null) => {
+      const signedAuth = await signRegisterRequest(targetNodeId);
       const reg = await registerNodeOnServer(
         serverUrl,
         specs,
         resolvedName,
-        nodeId,
+        targetNodeId,
         signedAuth
       );
       writeStorage(STORAGE_KEYS.nodeId, reg.nodeId);
@@ -405,7 +415,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         networkError: null,
       });
       await get().refreshLeaderboard();
+    };
+
+    try {
+      await registerWithId(nodeId);
     } catch {
+      // Se il vecchio nodeId apparteneva a un altro server o non e' piu' valido, ritenta come nuovo nodo
+      if (nodeId) {
+        try {
+          writeStorage(STORAGE_KEYS.nodeId, null);
+          writeStorage(STORAGE_KEYS.authToken, null);
+          set({ nodeId: null, authToken: null, verifiedIdentity: false });
+          await registerWithId(null);
+          return;
+        } catch {
+          // Cade sul fallback serverConnected: false
+        }
+      }
       set({ serverConnected: false });
     }
   },
@@ -1124,17 +1150,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       if (targetSharing) {
-        const signedAuth = await signRegisterRequest(state.nodeId);
-        const res = await startSharingMode({
-          serverUrl: state.serverUrl,
-          nodeName: state.nodeName,
-          existingNodeId: state.nodeId,
-          authToken: state.authToken,
-          signedAuth,
-          specs: state.hardwareSpecs,
-          onBrowserHeartbeat: (payload) => get().applyHeartbeatPayload(payload),
-          onBrowserError: (msg) => set({ networkError: msg, serverConnected: false }),
-        });
+        const startWithId = async (
+          targetNodeId: string | null,
+          targetAuthToken: string | null
+        ) => {
+          const signedAuth = await signRegisterRequest(targetNodeId);
+          return startSharingMode({
+            serverUrl: state.serverUrl,
+            nodeName: state.nodeName,
+            existingNodeId: targetNodeId,
+            authToken: targetAuthToken,
+            signedAuth,
+            specs: state.hardwareSpecs,
+            onBrowserHeartbeat: (payload) => get().applyHeartbeatPayload(payload),
+            onBrowserError: (msg) => set({ networkError: msg, serverConnected: false }),
+          });
+        };
+
+        let res;
+        try {
+          res = await startWithId(state.nodeId, state.authToken);
+        } catch (firstErr) {
+          const firstMsg = extractErrorMessage(firstErr, '');
+          if (state.nodeId && (firstMsg.includes('401') || firstMsg.includes('Firma'))) {
+            writeStorage(STORAGE_KEYS.nodeId, null);
+            writeStorage(STORAGE_KEYS.authToken, null);
+            res = await startWithId(null, null);
+          } else {
+            throw firstErr;
+          }
+        }
 
         if (res.nodeId) {
           writeStorage(STORAGE_KEYS.nodeId, res.nodeId);
@@ -1167,8 +1212,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       await get().refreshLeaderboard();
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Impossibile aggiornare la Sharing Mode.';
+      const message = extractErrorMessage(
+        err,
+        'Impossibile aggiornare la Sharing Mode.'
+      );
       set({
         isSharing: false,
         isTogglingShare: false,
@@ -1238,21 +1285,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setSettingsOpen: (open: boolean) => set({ isSettingsOpen: open }),
 
   updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
+    const prevServer = get().serverUrl;
     const cleanServer = serverUrl.trim().replace(/\/+$/, '') || 'http://localhost:3001';
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
     const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
+    const serverChanged = cleanServer !== prevServer;
 
     writeStorage(STORAGE_KEYS.nodeName, cleanName);
     writeStorage(STORAGE_KEYS.serverUrl, cleanServer);
     writeStorage(STORAGE_KEYS.ollamaUrl, cleanOllama);
     writeStorage(STORAGE_KEYS.selectedModel, selectedModel);
 
-    set({
+    if (serverChanged) {
+      writeStorage(STORAGE_KEYS.nodeId, null);
+      writeStorage(STORAGE_KEYS.authToken, null);
+    }
+
+    set((state) => ({
       nodeName: cleanName,
       serverUrl: cleanServer,
       ollamaUrl: cleanOllama,
       selectedModel,
-    });
+      ...(serverChanged
+        ? {
+            nodeId: null,
+            authToken: null,
+            verifiedIdentity: false,
+            isSharing: false,
+          }
+        : {}),
+      networkError: serverChanged ? null : state.networkError,
+    }));
 
     await get().refreshOllama();
     if (get().hardwareSpecs) {

@@ -303,6 +303,9 @@ const stmtUpdateHeartbeat = db.prepare(`
     last_credit_at = @last_credit_at
   WHERE id = @id
 `);
+const stmtTouchHeartbeat = db.prepare(
+  'UPDATE nodes SET last_heartbeat = @last_heartbeat WHERE id = @id'
+);
 const stmtLeaderboard = db.prepare(`
   SELECT
     id,
@@ -897,8 +900,24 @@ const wsKeepaliveTimer = setInterval(() => {
   }
 }, WS_PING_INTERVAL_MS);
 
+// Mantiene online i nodi con WebSocket attivo (senza accreditare Sharing Credits)
+const wsPresenceTimer = setInterval(() => {
+  const now = Date.now();
+  let touched = 0;
+  for (const worker of activeWorkers.values()) {
+    if (worker.ws && worker.ws.readyState === 1) {
+      stmtTouchHeartbeat.run({ id: worker.nodeId, last_heartbeat: now });
+      touched += 1;
+    }
+  }
+  if (touched > 0) {
+    broadcastNetworkUpdate('network-update');
+  }
+}, 10_000);
+
 server.on('close', () => {
   clearInterval(wsKeepaliveTimer);
+  clearInterval(wsPresenceTimer);
 });
 
 /**
@@ -1110,6 +1129,7 @@ wss.on('connection', (ws) => {
           : null;
 
       wsToNodeId.set(ws, nodeId);
+      stmtTouchHeartbeat.run({ id: nodeId, last_heartbeat: Date.now() });
       activeWorkers.set(nodeId, {
         ws,
         nodeId,
@@ -1978,8 +1998,24 @@ app.post('/register', (req, res) => {
     let storedPublicKey = null;
     let issuedAuthToken = null;
     if (hasSignedPayload) {
-      const expectedMsg = `register:new:${Number(authTimestamp)}`;
-      if (!verifyEcdsaSignature(publicKey, expectedMsg, signature)) {
+      const ts = Number(authTimestamp);
+      const trimmedRequestedId =
+        typeof requestedId === 'string' && requestedId.trim().length > 0
+          ? requestedId.trim()
+          : null;
+      const validNewSig = verifyEcdsaSignature(
+        publicKey,
+        `register:new:${ts}`,
+        signature
+      );
+      const validMigratedSig =
+        trimmedRequestedId !== null &&
+        verifyEcdsaSignature(
+          publicKey,
+          `register:${trimmedRequestedId}:${ts}`,
+          signature
+        );
+      if (!validNewSig && !validMigratedSig) {
         return res.status(401).json({
           error: 'Firma crittografica di registrazione non valida.',
         });
