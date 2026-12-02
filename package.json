@@ -14,7 +14,8 @@
     "dev:server": "npm --prefix server run start",
     "dev:all": "concurrently -n SERVER,APP -c blue,green \"npm run dev:server\" \"npm run tauri dev\"",
     "dev:web": "concurrently -n SERVER,WEB -c blue,cyan \"npm run dev:server\" \"npm run dev\"",
-    "install:all": "npm install && npm --prefix server install"
+    "install:all": "npm install && npm --prefix server install",
+    "install:desktop": "node scripts/install-desktop-shortcut.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.0",
