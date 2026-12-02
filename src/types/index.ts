@@ -40,6 +40,36 @@ export interface HardwareSpecs {
   nodeLabel: string;
 }
 
+export interface EngineRecommendation {
+  modelId: string;
+  displayName: string;
+  rationaleIt: string;
+  rationaleEn: string;
+  estimatedSizeGb: number;
+  estimatedSizeLabel: string;
+  tierProfile: 'pro' | 'balanced' | 'light' | string;
+  isProNode: boolean;
+  isAppleSilicon: boolean;
+  hardwareSummary: string;
+}
+
+export interface EngineInstallProgress {
+  modelId: string;
+  status: string;
+  completedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedMbps: number;
+  done: boolean;
+}
+
+export interface EngineInstallResult {
+  modelId: string;
+  displayName: string;
+  success: boolean;
+  message: string;
+}
+
 export interface SharingStatus {
   isSharing: boolean;
   nodeId: string | null;

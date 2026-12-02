@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { ChatInterface } from './components/ChatInterface';
 import { CodeViewer } from './components/CodeViewer';
+import { EngineRecommendationCard } from './components/EngineRecommendationCard';
 import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
@@ -40,10 +41,28 @@ export const App: React.FC = () => {
     setActiveWorkerJobs,
     setNetworkError,
     setSettingsOpen,
+    engineRecommendation,
+    applyEngineInstallProgress,
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
+  const [showEngineAdvisorModal, setShowEngineAdvisorModal] = useState(() => {
+    try {
+      return localStorage.getItem('synd_ai_engine_onboarded_v1') !== '1';
+    } catch {
+      return true;
+    }
+  });
   const t = TRANSLATIONS[language];
+
+  const dismissEngineAdvisor = () => {
+    try {
+      localStorage.setItem('synd_ai_engine_onboarded_v1', '1');
+    } catch {
+      // Ignora errori storage
+    }
+    setShowEngineAdvisorModal(false);
+  };
 
   // Inizializzazione app e registrazione listener eventi Tauri al mount
   useEffect(() => {
@@ -67,6 +86,9 @@ export const App: React.FC = () => {
       onWorkerChunk: (payload) => {
         syndNetworkClient.forwardWorkerChunk(payload);
       },
+      onEngineInstallProgress: (payload) => {
+        applyEngineInstallProgress(payload);
+      },
     });
 
     return () => {
@@ -77,6 +99,7 @@ export const App: React.FC = () => {
     appendStreamToken,
     applyHeartbeatPayload,
     setNetworkError,
+    applyEngineInstallProgress,
   ]);
 
   // Connessione WebSocket persistente per Task Routing distribuito, worker jobs e leaderboard live
@@ -269,6 +292,18 @@ export const App: React.FC = () => {
 
       {/* Modale Impostazioni */}
       <SettingsModal />
+
+      {/* Modale Tech-Noir consigliere motore al primo avvio (dopo lo splash) */}
+      {!showSplash && showEngineAdvisorModal && engineRecommendation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+          <div className="w-full max-w-xl">
+            <EngineRecommendationCard
+              variant="modal"
+              onDismiss={dismissEngineAdvisor}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

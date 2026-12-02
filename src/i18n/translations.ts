@@ -173,6 +173,27 @@ export interface TranslationDict {
     save: string;
     saving: string;
   };
+  engineAdvisor: {
+    title: string;
+    subtitle: string;
+    allianceNote: string;
+    bestMatchBadge: string;
+    proNodeBadge: string;
+    proPremiumTag: string;
+    sizeLabel: string;
+    installAndActivate: string;
+    activateNow: string;
+    readyBadge: string;
+    downloadingBadge: string;
+    recommendedBadge: string;
+    cancelDownload: string;
+    libraryLink: string;
+    ollamaRequiredTitle: string;
+    ollamaRequiredDesc: string;
+    downloadOllama: string;
+    retryCheck: string;
+    continueToApp: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
@@ -368,6 +389,28 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       save: 'Salva Impostazioni',
       saving: 'Salvataggio...',
     },
+    engineAdvisor: {
+      title: 'SYND ha analizzato il tuo nodo.',
+      subtitle: 'Per ottenere il massimo dal Vibe Coding, ti consigliamo questo motore:',
+      allianceNote: 'Questo è il motore giusto per TE.',
+      bestMatchBadge: 'Best Match for your Hardware',
+      proNodeBadge: 'Pro Node Detected',
+      proPremiumTag: 'Scelta Premium DeepSeek-V2',
+      sizeLabel: 'Dimensione',
+      installAndActivate: 'Install & Activate Engine',
+      activateNow: 'Attiva Motore',
+      readyBadge: 'Ready • Attivo',
+      downloadingBadge: 'Downloading',
+      recommendedBadge: 'Recommended',
+      cancelDownload: 'Annulla',
+      libraryLink: 'Vedi tutti i motori disponibili su Ollama Library',
+      ollamaRequiredTitle: 'Ollama is required to run SYND Engines',
+      ollamaRequiredDesc:
+        'Installa o avvia Ollama in locale per scaricare e attivare i motori AI consigliati dal Sindacato.',
+      downloadOllama: 'Download Ollama',
+      retryCheck: 'Ricontrolla',
+      continueToApp: 'Entra nel Workspace',
+    },
   },
   en: {
     splash: {
@@ -560,6 +603,28 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       cancel: 'Cancel',
       save: 'Save Settings',
       saving: 'Saving...',
+    },
+    engineAdvisor: {
+      title: 'SYND has analyzed your node.',
+      subtitle: 'To get the most out of Vibe Coding, we recommend this engine:',
+      allianceNote: 'This is the right engine for YOU.',
+      bestMatchBadge: 'Best Match for your Hardware',
+      proNodeBadge: 'Pro Node Detected',
+      proPremiumTag: 'DeepSeek-V2 Premium Pick',
+      sizeLabel: 'Size',
+      installAndActivate: 'Install & Activate Engine',
+      activateNow: 'Activate Engine',
+      readyBadge: 'Ready • Active',
+      downloadingBadge: 'Downloading',
+      recommendedBadge: 'Recommended',
+      cancelDownload: 'Cancel',
+      libraryLink: 'Browse all available engines on Ollama Library',
+      ollamaRequiredTitle: 'Ollama is required to run SYND Engines',
+      ollamaRequiredDesc:
+        'Install or start Ollama locally to download and activate SYND recommended AI engines.',
+      downloadOllama: 'Download Ollama',
+      retryCheck: 'Re-check',
+      continueToApp: 'Enter Workspace',
     },
   },
 };

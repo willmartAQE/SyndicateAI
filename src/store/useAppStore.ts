@@ -3,6 +3,8 @@ import {
   ChatMessage,
   CodeBlock,
   DeepLoopLevel,
+  EngineInstallProgress,
+  EngineRecommendation,
   HardwareSpecs,
   HeartbeatPayload,
   Language,
@@ -24,10 +26,13 @@ import { syndNetworkClient } from '../services/syndNetworkClient';
 import { signRegisterRequest } from '../utils/nodeIdentity';
 import {
   cancelGeneration,
+  cancelModelInstall,
   checkOllamaStatus,
   fetchLeaderboardFromServer,
   generateCode,
+  getEngineRecommendation,
   getHardwareSpecs,
+  installRecommendedModel,
   isTauriRuntime,
   listModels,
   registerNodeOnServer,
@@ -117,6 +122,10 @@ interface AppStoreState {
 
   // Stato Rete SYND & Crediti
   hardwareSpecs: HardwareSpecs | null;
+  engineRecommendation: EngineRecommendation | null;
+  isInstallingEngine: boolean;
+  engineInstallProgress: EngineInstallProgress | null;
+  engineInstallError: string | null;
   nodeId: string | null;
   authToken: string | null;
   verifiedIdentity: boolean;
@@ -149,6 +158,11 @@ interface AppStoreState {
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
   refreshOllama: () => Promise<void>;
+  refreshEngineRecommendation: () => Promise<void>;
+  applyEngineInstallProgress: (progress: EngineInstallProgress) => void;
+  installAndActivateRecommendedEngine: () => Promise<void>;
+  activateRecommendedEngine: () => void;
+  cancelEngineInstall: () => Promise<void>;
   refreshLeaderboard: () => Promise<void>;
   sendPrompt: (prompt: string) => Promise<void>;
   appendStreamToken: (token: string) => void;
@@ -338,6 +352,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   editableCode: '',
 
   hardwareSpecs: null,
+  engineRecommendation: null,
+  isInstallingEngine: false,
+  engineInstallProgress: null,
+  engineInstallError: null,
   nodeId: readStorage(STORAGE_KEYS.nodeId, '') || null,
   authToken: readStorage(STORAGE_KEYS.authToken, '') || null,
   verifiedIdentity: false,
@@ -406,7 +424,94 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       nodeName: savedName,
     });
 
-    await Promise.all([get().refreshOllama(), get().syncInitialRegistration(specs, savedName)]);
+    await Promise.all([
+      get().refreshOllama(),
+      get().refreshEngineRecommendation(),
+      get().syncInitialRegistration(specs, savedName),
+    ]);
+  },
+
+  refreshEngineRecommendation: async () => {
+    try {
+      const rec = await getEngineRecommendation(get().hardwareSpecs);
+      set({ engineRecommendation: rec });
+    } catch {
+      // Non bloccante in avvio
+    }
+  },
+
+  applyEngineInstallProgress: (progress: EngineInstallProgress) => {
+    set({ engineInstallProgress: progress });
+  },
+
+  activateRecommendedEngine: () => {
+    const rec = get().engineRecommendation;
+    if (!rec) return;
+    const matched = get().models.find(
+      (m) =>
+        m.name === rec.modelId ||
+        m.name.startsWith(`${rec.modelId}:`) ||
+        (!rec.modelId.includes(':') && m.name === `${rec.modelId}:latest`)
+    );
+    const chosen = matched ? matched.name : rec.modelId;
+    get().setSelectedModel(chosen);
+  },
+
+  cancelEngineInstall: async () => {
+    await cancelModelInstall();
+    set({
+      isInstallingEngine: false,
+      engineInstallProgress: null,
+    });
+  },
+
+  installAndActivateRecommendedEngine: async () => {
+    if (get().isInstallingEngine) return;
+    const { ollamaUrl, engineRecommendation } = get();
+    const rec = engineRecommendation || (await getEngineRecommendation(get().hardwareSpecs));
+
+    set({
+      engineRecommendation: rec,
+      isInstallingEngine: true,
+      engineInstallError: null,
+      engineInstallProgress: {
+        modelId: rec.modelId,
+        status: 'pulling manifest',
+        completedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        speedMbps: 0,
+        done: false,
+      },
+    });
+
+    try {
+      const result = await installRecommendedModel({
+        modelName: rec.modelId,
+        ollamaUrl,
+        onProgress: (p) => set({ engineInstallProgress: p }),
+      });
+      await get().refreshOllama();
+      const installedMatch = get().models.find(
+        (m) => m.name === result.modelId || m.name.startsWith(`${result.modelId}:`)
+      );
+      get().setSelectedModel(installedMatch ? installedMatch.name : result.modelId);
+      set({
+        isInstallingEngine: false,
+        engineInstallError: null,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Errore durante il download del motore consigliato.';
+      set({
+        isInstallingEngine: false,
+        engineInstallError: msg,
+      });
+    }
   },
 
   // Helper interno per registrare il nodo sul server all'avvio e caricare i crediti salvati

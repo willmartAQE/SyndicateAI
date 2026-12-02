@@ -22,6 +22,7 @@ struct AppState {
     http_client: reqwest::Client,
     is_sharing: Arc<AtomicBool>,
     cancel_generation: Arc<AtomicBool>,
+    cancel_model_install: Arc<AtomicBool>,
     worker_cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     node_id: Arc<Mutex<Option<String>>>,
     auth_token: Arc<Mutex<Option<String>>>,
@@ -135,6 +136,53 @@ struct HardwareSpecs {
     estimated_total_tflops: f64,
     os: String,
     node_label: String,
+}
+
+/// Raccomandazione automatica del motore AI ottimale per l'hardware rilevato.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineRecommendation {
+    model_id: String,
+    display_name: String,
+    rationale_it: String,
+    rationale_en: String,
+    estimated_size_gb: f64,
+    estimated_size_label: String,
+    tier_profile: String,
+    is_pro_node: bool,
+    is_apple_silicon: bool,
+    hardware_summary: String,
+}
+
+/// Avanzamento streaming durante il download del modello via Ollama `/api/pull`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineInstallProgress {
+    model_id: String,
+    status: String,
+    completed_bytes: u64,
+    total_bytes: u64,
+    percent: f64,
+    speed_mbps: f64,
+    done: bool,
+}
+
+/// Risultato finale dell'installazione del motore AI consigliato.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineInstallResult {
+    model_id: String,
+    display_name: String,
+    success: bool,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaPullChunk {
+    status: Option<String>,
+    completed: Option<u64>,
+    total: Option<u64>,
+    error: Option<String>,
 }
 
 /// Stato restituito dai comandi di avvio/arresto della Sharing Mode.
@@ -1352,6 +1400,297 @@ async fn save_code_file(
     Ok(Some(path_buf.to_string_lossy().to_string()))
 }
 
+fn display_name_for_model(model_id: &str) -> String {
+    match model_id {
+        "deepseek-coder-v2:16b" => "DeepSeek-Coder-V2:Lite".to_string(),
+        "qwen2.5-coder:7b" => "Qwen 2.5 Coder:7b".to_string(),
+        "starcoder2:3b" => "StarCoder2:3b".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Analizza le specifiche hardware locali e seleziona automaticamente il miglior motore AI per il Vibe Coding.
+/// Sui Mac Apple Silicon da' priorita' alla RAM unificata rispetto alla stima VRAM.
+fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
+    let os_lower = specs.os.to_lowercase();
+    let gpu_lower = specs
+        .gpu_name
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase();
+    let cpu_lower = specs.cpu_model.to_lowercase();
+
+    let is_apple_silicon = (os_lower.contains("mac") || os_lower.contains("darwin"))
+        && (gpu_lower.contains("apple") || cpu_lower.contains("apple"));
+
+    let hardware_summary = if is_apple_silicon {
+        format!(
+            "Apple Silicon · {:.1} GB Unified RAM",
+            specs.ram_gb
+        )
+    } else if let Some(ref gpu) = specs.gpu_name {
+        if specs.gpu_vram_gb > 0.0 {
+            format!(
+                "{} · {:.1} GB VRAM · {:.1} GB RAM",
+                gpu, specs.gpu_vram_gb, specs.ram_gb
+            )
+        } else {
+            format!("{} · {:.1} GB RAM", gpu, specs.ram_gb)
+        }
+    } else {
+        format!(
+            "CPU Only ({} core) · {:.1} GB RAM",
+            specs.cpu_cores, specs.ram_gb
+        )
+    };
+
+    let (profile, is_pro_node) = if is_apple_silicon {
+        if specs.ram_gb >= 64.0 {
+            ("pro", true)
+        } else if specs.ram_gb >= 16.0 {
+            ("balanced", false)
+        } else {
+            ("light", false)
+        }
+    } else if specs.gpu_vram_gb >= 24.0 || specs.ram_gb >= 64.0 {
+        ("pro", true)
+    } else if specs.gpu_vram_gb >= 8.0 || (specs.ram_gb >= 16.0 && specs.gpu_vram_gb > 0.0) {
+        ("balanced", false)
+    } else {
+        ("light", false)
+    };
+
+    match profile {
+        "pro" => EngineRecommendation {
+            model_id: "deepseek-coder-v2:16b".to_string(),
+            display_name: "DeepSeek-Coder-V2:Lite".to_string(),
+            rationale_it: "Massima intelligenza, ragionamento complesso e architettura multi-file."
+                .to_string(),
+            rationale_en: "Peak coding intelligence, deep reasoning, and complex multi-file tasks."
+                .to_string(),
+            estimated_size_gb: 16.0,
+            estimated_size_label: "~16 GB".to_string(),
+            tier_profile: "pro".to_string(),
+            is_pro_node,
+            is_apple_silicon,
+            hardware_summary,
+        },
+        "balanced" => EngineRecommendation {
+            model_id: "qwen2.5-coder:7b".to_string(),
+            display_name: "Qwen 2.5 Coder:7b".to_string(),
+            rationale_it: "Miglior bilanciamento velocità/qualità per il Vibe Coding quotidiano."
+                .to_string(),
+            rationale_en: "Best speed-to-quality balance for everyday Vibe Coding."
+                .to_string(),
+            estimated_size_gb: 4.7,
+            estimated_size_label: "~4.7 GB".to_string(),
+            tier_profile: "balanced".to_string(),
+            is_pro_node,
+            is_apple_silicon,
+            hardware_summary,
+        },
+        _ => EngineRecommendation {
+            model_id: "starcoder2:3b".to_string(),
+            display_name: "StarCoder2:3b".to_string(),
+            rationale_it: "Leggero, reattivo e veloce: perfetto per snippet su CPU o RAM ridotta."
+                .to_string(),
+            rationale_en: "Lightweight, fast, and ideal for rapid snippets on CPU or compact RAM."
+                .to_string(),
+            estimated_size_gb: 2.0,
+            estimated_size_label: "~2.0 GB".to_string(),
+            tier_profile: "light".to_string(),
+            is_pro_node,
+            is_apple_silicon,
+            hardware_summary,
+        },
+    }
+}
+
+/// Ritorna il motore AI consigliato automaticamente in base all'hardware locale.
+#[tauri::command]
+fn get_engine_recommendation() -> EngineRecommendation {
+    let specs = collect_hardware_specs();
+    recommend_engine(&specs)
+}
+
+/// Richiede l'annullamento del download modello in corso.
+#[tauri::command]
+fn cancel_model_install(state: State<'_, AppState>) {
+    state.cancel_model_install.store(true, Ordering::SeqCst);
+}
+
+/// Scarica e attiva un modello Ollama in streaming emettendo eventi `engine-install-progress` con velocita' MB/s.
+#[tauri::command]
+async fn install_recommended_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_name: Option<String>,
+    ollama_url: Option<String>,
+) -> Result<EngineInstallResult, String> {
+    state.cancel_model_install.store(false, Ordering::SeqCst);
+
+    let target_model = model_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let specs = collect_hardware_specs();
+            recommend_engine(&specs).model_id
+        });
+    let display_name = display_name_for_model(&target_model);
+
+    let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
+    let url = format!("{}/api/pull", endpoint);
+    let body = serde_json::json!({
+        "name": target_model,
+        "stream": true
+    });
+
+    let _ = app.emit(
+        "engine-install-progress",
+        EngineInstallProgress {
+            model_id: target_model.clone(),
+            status: "pulling manifest".to_string(),
+            completed_bytes: 0,
+            total_bytes: 0,
+            percent: 0.0,
+            speed_mbps: 0.0,
+            done: false,
+        },
+    );
+
+    let response = state
+        .http_client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| {
+            "Ollama non e' raggiungibile. Scaricalo da https://ollama.com/download e avvialo."
+                .to_string()
+        })?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let err_body = response.text().await.unwrap_or_default();
+        return Err(format!("Errore download Ollama (HTTP {}): {}", status, err_body));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut line_buffer = String::new();
+    let mut last_status = String::from("starting");
+    let mut last_completed: u64 = 0;
+    let mut last_total: u64 = 0;
+    let mut last_sample_time = Instant::now();
+    let mut last_sample_bytes: u64 = 0;
+    let mut smoothed_mbps: f64 = 0.0;
+    let mut last_emit_time = Instant::now();
+
+    while let Some(chunk_res) = stream.next().await {
+        if state.cancel_model_install.load(Ordering::SeqCst) {
+            return Err("Download del modello annullato dall'utente.".to_string());
+        }
+
+        let chunk = chunk_res
+            .map_err(|e| format!("Connessione interrotta durante il download Ollama: {}", e))?;
+        let chunk_str = String::from_utf8_lossy(&chunk);
+        line_buffer.push_str(&chunk_str);
+
+        while let Some(newline_idx) = line_buffer.find('\n') {
+            let line = line_buffer[..newline_idx].trim().to_string();
+            line_buffer.drain(..=newline_idx);
+            if line.is_empty() {
+                continue;
+            }
+
+            if let Ok(parsed) = serde_json::from_str::<OllamaPullChunk>(&line) {
+                if let Some(err) = parsed.error {
+                    return Err(format!("Errore Ollama: {}", err));
+                }
+
+                let status_text = parsed
+                    .status
+                    .unwrap_or_else(|| last_status.clone());
+                let completed = parsed.completed.unwrap_or(last_completed);
+                let total = parsed.total.unwrap_or(last_total);
+
+                // Se cambia layer, resetta il riferimento dei byte per il calcolo velocita'
+                if completed < last_sample_bytes {
+                    last_sample_bytes = completed;
+                    last_sample_time = Instant::now();
+                }
+
+                let elapsed = last_sample_time.elapsed().as_secs_f64();
+                if elapsed >= 0.25 && completed >= last_sample_bytes {
+                    let delta_bytes = (completed - last_sample_bytes) as f64;
+                    let instant_mbps = (delta_bytes / (1024.0 * 1024.0)) / elapsed;
+                    smoothed_mbps = if smoothed_mbps == 0.0 {
+                        instant_mbps
+                    } else {
+                        smoothed_mbps * 0.6 + instant_mbps * 0.4
+                    };
+                    last_sample_bytes = completed;
+                    last_sample_time = Instant::now();
+                }
+
+                let percent = if total > 0 {
+                    ((completed as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                } else if status_text.eq_ignore_ascii_case("success") {
+                    100.0
+                } else {
+                    0.0
+                };
+
+                let status_changed = status_text != last_status;
+                let is_done = status_text.eq_ignore_ascii_case("success");
+                last_status = status_text.clone();
+                last_completed = completed;
+                last_total = total;
+
+                if status_changed || is_done || last_emit_time.elapsed() >= Duration::from_millis(120)
+                {
+                    last_emit_time = Instant::now();
+                    let _ = app.emit(
+                        "engine-install-progress",
+                        EngineInstallProgress {
+                            model_id: target_model.clone(),
+                            status: status_text,
+                            completed_bytes: completed,
+                            total_bytes: total,
+                            percent: (percent * 10.0).round() / 10.0,
+                            speed_mbps: (smoothed_mbps * 100.0).round() / 100.0,
+                            done: is_done,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if state.cancel_model_install.load(Ordering::SeqCst) {
+        return Err("Download del modello annullato dall'utente.".to_string());
+    }
+
+    let _ = app.emit(
+        "engine-install-progress",
+        EngineInstallProgress {
+            model_id: target_model.clone(),
+            status: "success".to_string(),
+            completed_bytes: last_total.max(last_completed),
+            total_bytes: last_total.max(last_completed),
+            percent: 100.0,
+            speed_mbps: (smoothed_mbps * 100.0).round() / 100.0,
+            done: true,
+        },
+    );
+
+    Ok(EngineInstallResult {
+        model_id: target_model,
+        display_name: display_name.clone(),
+        success: true,
+        message: format!("{} installato e attivato.", display_name),
+    })
+}
+
 fn main() {
     let app_state = AppState {
         http_client: reqwest::Client::builder()
@@ -1359,6 +1698,7 @@ fn main() {
             .expect("Impossibile inizializzare il client HTTP reqwest"),
         is_sharing: Arc::new(AtomicBool::new(false)),
         cancel_generation: Arc::new(AtomicBool::new(false)),
+        cancel_model_install: Arc::new(AtomicBool::new(false)),
         worker_cancellations: Arc::new(Mutex::new(HashMap::new())),
         node_id: Arc::new(Mutex::new(None)),
         auth_token: Arc::new(Mutex::new(None)),
@@ -1378,10 +1718,113 @@ fn main() {
             cancel_worker_job,
             save_code_file,
             get_hardware_specs,
+            get_engine_recommendation,
+            install_recommended_model,
+            cancel_model_install,
             start_sharing_mode,
             stop_sharing_mode
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Synd AI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mock_specs(
+        os: &str,
+        cpu_model: &str,
+        ram_gb: f64,
+        gpu_name: Option<&str>,
+        gpu_vram_gb: f64,
+    ) -> HardwareSpecs {
+        HardwareSpecs {
+            cpu_model: cpu_model.to_string(),
+            cpu_cores: 8,
+            ram_gb,
+            gpu_name: gpu_name.map(|s| s.to_string()),
+            gpu_vram_gb,
+            measured_cpu_gflops: 120.0,
+            estimated_gpu_tflops: 1.0,
+            estimated_total_tflops: 1.12,
+            os: os.to_string(),
+            node_label: "SYND-Node".to_string(),
+        }
+    }
+
+    #[test]
+    fn recommends_deepseek_v2_lite_for_pro_vram_gpu() {
+        let specs = mock_specs(
+            "Linux 6.8",
+            "AMD Ryzen 9 7950X",
+            32.0,
+            Some("NVIDIA GeForce RTX 4090"),
+            24.0,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "deepseek-coder-v2:16b");
+        assert_eq!(rec.display_name, "DeepSeek-Coder-V2:Lite");
+        assert!(rec.is_pro_node);
+        assert!(!rec.is_apple_silicon);
+    }
+
+    #[test]
+    fn prioritizes_unified_ram_on_apple_silicon_64gb() {
+        let specs = mock_specs(
+            "Darwin 15.1",
+            "Apple M2 Max",
+            64.0,
+            Some("Apple M2 Max"),
+            48.0,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "deepseek-coder-v2:16b");
+        assert!(rec.is_pro_node);
+        assert!(rec.is_apple_silicon);
+    }
+
+    #[test]
+    fn prioritizes_unified_ram_on_apple_silicon_16gb() {
+        let specs = mock_specs(
+            "macOS 15.0",
+            "Apple M2",
+            16.0,
+            Some("Apple M2"),
+            1.5,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "qwen2.5-coder:7b");
+        assert_eq!(rec.display_name, "Qwen 2.5 Coder:7b");
+        assert!(!rec.is_pro_node);
+        assert!(rec.is_apple_silicon);
+    }
+
+    #[test]
+    fn recommends_qwen_7b_for_8gb_dedicated_gpu() {
+        let specs = mock_specs(
+            "Windows 11",
+            "Intel Core i7-13700K",
+            16.0,
+            Some("NVIDIA GeForce RTX 4060"),
+            8.0,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "qwen2.5-coder:7b");
+        assert!(!rec.is_pro_node);
+    }
+
+    #[test]
+    fn recommends_starcoder2_3b_for_cpu_only_or_low_ram() {
+        let cpu_only_16 = mock_specs("Linux 6.6", "Intel Core i5", 16.0, None, 0.0);
+        let rec_cpu = recommend_engine(&cpu_only_16);
+        assert_eq!(rec_cpu.model_id, "starcoder2:3b");
+        assert_eq!(rec_cpu.display_name, "StarCoder2:3b");
+
+        let low_ram_mac = mock_specs("Darwin 14.5", "Apple M1", 8.0, Some("Apple M1"), 6.0);
+        let rec_mac = recommend_engine(&low_ram_mac);
+        assert_eq!(rec_mac.model_id, "starcoder2:3b");
+        assert!(rec_mac.is_apple_silicon);
+    }
 }
 

@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
+  EngineInstallProgress,
+  EngineInstallResult,
+  EngineRecommendation,
   HardwareSpecs,
   HeartbeatPayload,
   Language,
@@ -23,6 +26,7 @@ export function isTauriRuntime(): boolean {
 // Timer e controller di fallback usati in puro browser senza Tauri
 let browserHeartbeatTimer: number | null = null;
 let browserAbortController: AbortController | null = null;
+let browserModelInstallAbortController: AbortController | null = null;
 const browserWorkerAbortControllers = new Map<string, AbortController>();
 
 function detectBrowserRepetitiveLoop(text: string): number | null {
@@ -522,6 +526,260 @@ export async function getHardwareSpecs(): Promise<HardwareSpecs> {
 }
 
 /**
+ * Fallback locale in modalita' Browser Preview che replica esattamente `recommend_engine` in Rust.
+ */
+export function recommendEngineFallback(specs: HardwareSpecs): EngineRecommendation {
+  const osLower = specs.os.toLowerCase();
+  const gpuLower = (specs.gpuName || '').toLowerCase();
+  const cpuLower = specs.cpuModel.toLowerCase();
+
+  const isAppleSilicon =
+    (osLower.includes('mac') || osLower.includes('darwin')) &&
+    (gpuLower.includes('apple') || cpuLower.includes('apple'));
+
+  const hardwareSummary = isAppleSilicon
+    ? `Apple Silicon · ${specs.ramGb.toFixed(1)} GB Unified RAM`
+    : specs.gpuName
+      ? specs.gpuVramGb > 0
+        ? `${specs.gpuName} · ${specs.gpuVramGb.toFixed(1)} GB VRAM · ${specs.ramGb.toFixed(1)} GB RAM`
+        : `${specs.gpuName} · ${specs.ramGb.toFixed(1)} GB RAM`
+      : `CPU Only (${specs.cpuCores} core) · ${specs.ramGb.toFixed(1)} GB RAM`;
+
+  let profile: 'pro' | 'balanced' | 'light' = 'light';
+  let isProNode = false;
+
+  if (isAppleSilicon) {
+    if (specs.ramGb >= 64) {
+      profile = 'pro';
+      isProNode = true;
+    } else if (specs.ramGb >= 16) {
+      profile = 'balanced';
+    }
+  } else if (specs.gpuVramGb >= 24 || specs.ramGb >= 64) {
+    profile = 'pro';
+    isProNode = true;
+  } else if (specs.gpuVramGb >= 8 || (specs.ramGb >= 16 && specs.gpuVramGb > 0)) {
+    profile = 'balanced';
+  }
+
+  if (profile === 'pro') {
+    return {
+      modelId: 'deepseek-coder-v2:16b',
+      displayName: 'DeepSeek-Coder-V2:Lite',
+      rationaleIt: 'Massima intelligenza, ragionamento complesso e architettura multi-file.',
+      rationaleEn: 'Peak coding intelligence, deep reasoning, and complex multi-file tasks.',
+      estimatedSizeGb: 16.0,
+      estimatedSizeLabel: '~16 GB',
+      tierProfile: 'pro',
+      isProNode,
+      isAppleSilicon,
+      hardwareSummary,
+    };
+  }
+
+  if (profile === 'balanced') {
+    return {
+      modelId: 'qwen2.5-coder:7b',
+      displayName: 'Qwen 2.5 Coder:7b',
+      rationaleIt: 'Miglior bilanciamento velocità/qualità per il Vibe Coding quotidiano.',
+      rationaleEn: 'Best speed-to-quality balance for everyday Vibe Coding.',
+      estimatedSizeGb: 4.7,
+      estimatedSizeLabel: '~4.7 GB',
+      tierProfile: 'balanced',
+      isProNode,
+      isAppleSilicon,
+      hardwareSummary,
+    };
+  }
+
+  return {
+    modelId: 'starcoder2:3b',
+    displayName: 'StarCoder2:3b',
+    rationaleIt: 'Leggero, reattivo e veloce: perfetto per snippet su CPU o RAM ridotta.',
+    rationaleEn: 'Lightweight, fast, and ideal for rapid snippets on CPU or compact RAM.',
+    estimatedSizeGb: 2.0,
+    estimatedSizeLabel: '~2.0 GB',
+    tierProfile: 'light',
+    isProNode,
+    isAppleSilicon,
+    hardwareSummary,
+  };
+}
+
+/**
+ * Ritorna il motore AI ottimale consigliato automaticamente dal backend Rust (o fallback browser).
+ */
+export async function getEngineRecommendation(
+  specs?: HardwareSpecs | null
+): Promise<EngineRecommendation> {
+  if (isTauriRuntime()) {
+    return invoke<EngineRecommendation>('get_engine_recommendation');
+  }
+  const resolved = specs || (await getHardwareSpecs());
+  return recommendEngineFallback(resolved);
+}
+
+/**
+ * Annulla un eventuale download modello in corso.
+ */
+export async function cancelModelInstall(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_model_install');
+    return;
+  }
+  if (browserModelInstallAbortController) {
+    browserModelInstallAbortController.abort();
+    browserModelInstallAbortController = null;
+  }
+}
+
+/**
+ * Scarica e attiva il modello consigliato via Ollama `/api/pull` (streaming progresso & velocita' MB/s).
+ */
+export async function installRecommendedModel(options: {
+  modelName?: string;
+  ollamaUrl: string;
+  onProgress?: (progress: EngineInstallProgress) => void;
+}): Promise<EngineInstallResult> {
+  if (isTauriRuntime()) {
+    return invoke<EngineInstallResult>('install_recommended_model', {
+      modelName: options.modelName ?? null,
+      ollamaUrl: options.ollamaUrl,
+    });
+  }
+
+  const endpoint = options.ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
+  const targetModel =
+    options.modelName?.trim() || (await getEngineRecommendation()).modelId;
+  const displayName =
+    targetModel === 'deepseek-coder-v2:16b'
+      ? 'DeepSeek-Coder-V2:Lite'
+      : targetModel === 'qwen2.5-coder:7b'
+        ? 'Qwen 2.5 Coder:7b'
+        : targetModel === 'starcoder2:3b'
+          ? 'StarCoder2:3b'
+          : targetModel;
+
+  browserModelInstallAbortController?.abort();
+  browserModelInstallAbortController = new AbortController();
+
+  options.onProgress?.({
+    modelId: targetModel,
+    status: 'pulling manifest',
+    completedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    speedMbps: 0,
+    done: false,
+  });
+
+  const res = await fetch(`${endpoint}/api/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: browserModelInstallAbortController.signal,
+    body: JSON.stringify({ name: targetModel, stream: true }),
+  });
+
+  if (!res.ok || !res.body) {
+    throw new Error(`Errore download Ollama (HTTP ${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let lastCompleted = 0;
+  let lastTotal = 0;
+  let lastSampleTime = performance.now();
+  let lastSampleBytes = 0;
+  let smoothedMbps = 0;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let idx = buffer.indexOf('\n');
+      while (idx !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) {
+          try {
+            const parsed = JSON.parse(line) as {
+              status?: string;
+              completed?: number;
+              total?: number;
+              error?: string;
+            };
+            if (parsed.error) {
+              throw new Error(`Errore Ollama: ${parsed.error}`);
+            }
+            const status = parsed.status || 'downloading';
+            const completed = parsed.completed ?? lastCompleted;
+            const total = parsed.total ?? lastTotal;
+            if (completed < lastSampleBytes) {
+              lastSampleBytes = completed;
+              lastSampleTime = performance.now();
+            }
+            const elapsedSec = (performance.now() - lastSampleTime) / 1000;
+            if (elapsedSec >= 0.25 && completed >= lastSampleBytes) {
+              const instant = (completed - lastSampleBytes) / (1024 * 1024) / elapsedSec;
+              smoothedMbps =
+                smoothedMbps === 0 ? instant : smoothedMbps * 0.6 + instant * 0.4;
+              lastSampleBytes = completed;
+              lastSampleTime = performance.now();
+            }
+            lastCompleted = completed;
+            lastTotal = total;
+
+            const percent =
+              total > 0
+                ? Math.min(100, Math.max(0, (completed / total) * 100))
+                : status.toLowerCase() === 'success'
+                  ? 100
+                  : 0;
+
+            options.onProgress?.({
+              modelId: targetModel,
+              status,
+              completedBytes: completed,
+              totalBytes: total,
+              percent: Number(percent.toFixed(1)),
+              speedMbps: Number(smoothedMbps.toFixed(2)),
+              done: status.toLowerCase() === 'success',
+            });
+          } catch (err) {
+            if (err instanceof Error && err.message.startsWith('Errore Ollama:')) {
+              throw err;
+            }
+          }
+        }
+        idx = buffer.indexOf('\n');
+      }
+    }
+  } finally {
+    browserModelInstallAbortController = null;
+  }
+
+  options.onProgress?.({
+    modelId: targetModel,
+    status: 'success',
+    completedBytes: Math.max(lastTotal, lastCompleted),
+    totalBytes: Math.max(lastTotal, lastCompleted),
+    percent: 100,
+    speedMbps: Number(smoothedMbps.toFixed(2)),
+    done: true,
+  });
+
+  return {
+    modelId: targetModel,
+    displayName,
+    success: true,
+    message: `${displayName} installato e attivato.`,
+  };
+}
+
+/**
  * Registra il nodo e avvia l'invio periodico degli heartbeat ogni 5 secondi.
  */
 export async function startSharingMode(params: {
@@ -735,6 +993,7 @@ export async function subscribeTauriEvents(handlers: {
   onHeartbeat: (payload: HeartbeatPayload) => void;
   onSyndError: (error: string) => void;
   onWorkerChunk?: (payload: WorkerJobChunkPayload) => void;
+  onEngineInstallProgress?: (payload: EngineInstallProgress) => void;
 }): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -751,6 +1010,15 @@ export async function subscribeTauriEvents(handlers: {
     const workerChunkHandler = handlers.onWorkerChunk;
     promises.push(
       listen<WorkerJobChunkPayload>('worker-job-chunk', (e) => workerChunkHandler(e.payload))
+    );
+  }
+
+  if (handlers.onEngineInstallProgress) {
+    const progressHandler = handlers.onEngineInstallProgress;
+    promises.push(
+      listen<EngineInstallProgress>('engine-install-progress', (e) =>
+        progressHandler(e.payload)
+      )
     );
   }
 

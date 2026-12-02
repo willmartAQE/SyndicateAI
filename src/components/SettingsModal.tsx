@@ -17,6 +17,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { Language, NodeTier } from '../types';
+import { EngineRecommendationCard } from './EngineRecommendationCard';
 
 const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
   S: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
@@ -68,6 +69,12 @@ export const SettingsModal: React.FC = () => {
       setDraftLang(language);
     }
   }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, selectedModel, language]);
+
+  useEffect(() => {
+    if (isSettingsOpen) {
+      setDraftModel(selectedModel);
+    }
+  }, [isSettingsOpen, selectedModel]);
 
   if (!isSettingsOpen) return null;
 
@@ -146,6 +153,9 @@ export const SettingsModal: React.FC = () => {
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
             {activeTab === 'general' ? (
               <>
+                {/* Intelligent Model Suggestion Card */}
+                <EngineRecommendationCard variant="inline" />
+
                 {/* Toggle rapido Sharing Mode */}
                 <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
                   <div>

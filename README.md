@@ -102,6 +102,18 @@ User Prompt
 | **Ollama + Coding Model** | Latest (`ollama pull codellama:7b`) | Runs local LLM inference (`http://localhost:11434`) and executes worker jobs |
 | **GPU Drivers (Optional)** | NVIDIA (`nvidia-smi`) / Apple Silicon | Enables dedicated GPU & VRAM detection (Apple Silicon unified memory is auto-detected via `system_profiler` on macOS) |
 
+### Intelligent Engine Suggestion (Hardware-to-Model Table)
+
+On startup (and inside **Settings → General**), the Rust backend (`recommend_engine`) automatically inspects your hardware and recommends the optimal coding engine with a built-in one-click installer (`install_recommended_model`) showing live download progress and MB/s speed:
+
+| Detected Hardware | Recommended Engine | Ollama Pull Tag | Rationale | Estimated Size |
+| :--- | :--- | :--- | :--- | :--- |
+| **VRAM >= 24 GB** or **RAM >= 64 GB** *(Pro Node)* | **DeepSeek-Coder-V2:Lite** | `deepseek-coder-v2:16b` | Peak coding intelligence and complex multi-file reasoning | ~16 GB |
+| **VRAM >= 8 GB** or **RAM >= 16 GB** *(with GPU / Apple Silicon)* | **Qwen 2.5 Coder:7b** | `qwen2.5-coder:7b` | Best speed-to-quality balance for everyday Vibe Coding | ~4.7 GB |
+| **RAM < 16 GB** or **CPU Only** | **StarCoder2:3b** | `starcoder2:3b` | Lightweight, fast, and ideal for snippets on CPU | ~2.0 GB |
+
+*(Apple Silicon Macs automatically prioritize **Unified RAM** over discrete VRAM estimates. If Ollama is not installed or offline, the advisor displays a direct **Download Ollama** prompt.)*
+
 ---
 
 ## Detailed Installation by Operating System
@@ -506,6 +518,7 @@ syndAI/
 │   │   └── taskAssemblyLine.ts            # SHA-256 task hashing, Foreman blueprint & local reassembly
 │   └── components/
 │       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
+│       ├── EngineRecommendationCard.tsx   # Tech-Noir hardware-matched engine advisor & streaming installer
 │       ├── ChatInterface.tsx              # Left sidebar: prompts, Deep Loop, routing & Swarm controls
 │       ├── CodeViewer.tsx                 # Center panel: syntax highlighting, live edit & native Save dialog
 │       ├── NetworkPanel.tsx               # Right sidebar: SYND Credits, Live Power & Leaderboard
