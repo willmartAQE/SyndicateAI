@@ -14,6 +14,17 @@
 
 ---
 
+## Why SYND? — The Developers' Syndicate
+
+> **Cursor and Copilot rent your intelligence to Big Tech, turning your proprietary code into their training data. SYND is the first Developers' Syndicate: pool your hardware's idle power with the community, run local and distributed AI with radical privacy, and turn every line into code that is truly yours.**
+
+- **Code Ownership, Zero Subscription Lock-in**: Run local models for free (`0 SYND`) or tap collective community hardware without paying recurring Big Tech API rents.
+- **Collective Compute on Everyday Hardware**: Instead of requiring data-center GPUs, SYND turns ordinary developer laptops and desktops into a parallel assembly line.
+- **Structural Privacy by Fragmentation + E2E**: Tasks are split into isolated micro-tasks encrypted end-to-end (`ECDH P-256 + AES-256-GCM`) and reassembled only on your machine — no single remote worker ever sees your full project.
+- **Fair, Proportional Syndicate Economy**: Idle hardware earns **SYND Credits** via Sharing Mode, and remote tasks settle strictly in proportion to actual compute contributed (`TFLOPS × seconds`), with zero payout to dropped workers.
+
+---
+
 ## Privacy & Zero Personal Data Guarantee
 
 Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute capacity is ever shared — **never personal data**.
@@ -30,9 +41,46 @@ Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute c
 
 ---
 
+## How the Distributed Assembly Line Works (Dynamic Swarm)
+
+When you select **Swarm** routing, Synd AI turns your machine and the connected community into a coordinated software factory instead of sending your whole project to a single remote machine:
+
+```text
+User Prompt
+   │
+   ▼  SHA-256 Task Hash (#a1b2c3d4)
+[Stage 1 · Foreman (Local Ollama · 0 SYND)]
+   ├─ Defines Shared Contract (exact types, function names, routes)
+   └─ Splits project into 2–5 independent Micro-Tasks (#a1b2c3d4-1 .. -N)
+   │
+   ▼  Parallel Dispatch (ECDH P-256 + AES-256-GCM E2E)
+[Stage 2 · Live Worker Nodes (or Local Fallback)]
+   ├─ Worker 1 ──▶ #a1b2c3d4-1 (isolated scope + Shared Contract only)
+   ├─ Worker 2 ──▶ #a1b2c3d4-2 (isolated scope + Shared Contract only)
+   └─ Worker 3 ──▶ #a1b2c3d4-3 ──(if dropped)──▶ Auto-Reassign to Standby Worker
+   │
+   ▼  Results ordered by Micro-Task Hash
+[Stage 3 · Local Reassembly (Your Machine · 0 SYND)]
+   └─ Stitches all pieces into one unified, consistent solution
+```
+
+### Stage 1 — SHA-256 Task Hash & Foreman Blueprint (`planning`)
+- Your client generates a unique **SHA-256 Task Hash** (e.g. `#a1b2c3d4`) and checks whether the prompt warrants multi-stage decomposition (trivial short queries skip unnecessary overhead).
+- A local **Foreman** pass (`0 SYND` on your Ollama) creates a **Shared Contract** (exact interfaces, types, function names, and endpoints so every module fits together cleanly) plus **2 to 5 independent micro-tasks** (`#a1b2c3d4-1`, `#a1b2c3d4-2`, ...). If a lightweight local model produces malformed JSON, a deterministic fallback blueprint automatically takes over so the assembly line never stalls.
+
+### Stage 2 — Privacy-Isolated Micro-Tasks & Auto-Failover (`swarm`)
+- Each live worker node receives **only its assigned micro-task and the Shared Contract**, encrypted end-to-end (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`). **No remote worker ever sees your entire codebase or unrelated modules.**
+- **Automatic Failover Reassignment**: If a worker disconnects, times out, or errors mid-execution, the coordinator immediately emits `swarm-subtask-reassigned`, dispatches that micro-task to a standby worker (generating a fresh ephemeral E2E keypair for the replacement job), completes the build without losing the rest of the Swarm, and awards **`0 SYND`** to the dropped node.
+- **Local Assembly-Line Fallback**: If no remote workers are online (`0` remote nodes), Synd AI runs the decomposed micro-tasks sequentially on your own local Ollama (`0 SYND`) so you can test and use the full blueprint workflow solo.
+
+### Stage 3 — Local Reassembly on Your Machine (`synthesize`)
+- Completed micro-tasks return tagged with their hashes, are sorted in blueprint order, and are **reassembled into a single unified solution directly on your machine's Ollama (`0 SYND`)** whenever local Ollama is available — ensuring only your machine ever holds the finished project.
+
+---
+
 ## Key Features
 
-1. **Streaming Vibe Coding Chat + Deep Loop + Distributed Task Routing & Parallel Swarm**: Write coding prompts and stream code from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Parallel Swarm (`Swarm`)** to fan out specialist branches simultaneously across multiple distinct live nodes and merge them via **Fan-In Synthesis**. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
+1. **Streaming Vibe Coding Chat + Deep Loop + Distributed Assembly-Line Swarm**: Write coding prompts and stream code from your local Ollama model (`qwen2.5-coder:3b`, `qwen2.5-coder:latest`, `codellama:7b`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Dynamic Assembly-Line Swarm (`Swarm`)** to hash the task, plan a Foreman **Shared Contract**, fan out isolated E2E micro-tasks across multiple live nodes with automatic failover reassignment, and reassemble everything locally. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
 2. **Proportional Compute Settlement & Signed Anonymous Identity**: When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** from requester to each contributing worker in exact proportion to `worker_tflops × duration_sec` (`0.0001 SYND / (TFLOPS·s)`, minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
 3. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and native OS Save File dialog (`tauri-plugin-dialog`).
 4. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
@@ -399,12 +447,13 @@ npm run install:desktop -- --build
 
 ## Verification & Server Tests
 
-The coordination server includes standalone Node.js integration tests covering task routing, Swarm & ECDSA authentication, and E2E encryption:
+The coordination server includes standalone Node.js integration tests covering task routing, Swarm & ECDSA authentication, E2E encryption, and the Dynamic Assembly Line (hash propagation plus plaintext & E2E failover reassignment):
 
 ```bash
 node server/test-task-routing.mjs
 node server/test-swarm-and-auth.mjs
 node server/test-e2e-encryption.mjs
+node server/test-assembly-line.mjs
 ```
 
 ---
@@ -451,7 +500,8 @@ syndAI/
 │   ├── utils/
 │   │   ├── codeExtractor.ts               # Markdown code block parser & local Tier calculator
 │   │   ├── nodeIdentity.ts                # Local ECDSA P-256 identity & request signing
-│   │   └── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
+│   │   ├── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
+│   │   └── taskAssemblyLine.ts            # SHA-256 task hashing, Foreman blueprint & local reassembly
 │   └── components/
 │       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
 │       ├── ChatInterface.tsx              # Left sidebar: prompts, Deep Loop, routing & Swarm controls
@@ -474,6 +524,7 @@ syndAI/
     ├── test-task-routing.mjs              # Integration test: distributed task routing & settlements
     ├── test-swarm-and-auth.mjs            # Integration test: parallel Swarm & ECDSA authentication
     ├── test-e2e-encryption.mjs            # Integration test: E2E encrypted prompt & token relay
+    ├── test-assembly-line.mjs             # Integration test: task hashes & plaintext/E2E failover
     └── db.sqlite                          # Local SQLite database created automatically on startup
 ```
 
