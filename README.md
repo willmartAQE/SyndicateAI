@@ -480,6 +480,8 @@ The coordination server ([server/index.js](./server/index.js)) classifies each r
 
 ```text
 syndAI/
+├── LICENSE                                # PolyForm Noncommercial License 1.0.0
+├── NOTICE                                 # Copyright, anti-commercial & trademark notice
 ├── logo.png                               # High-resolution Synd AI logo
 ├── package.json                           # Root scripts and frontend/Tauri dependencies
 ├── vite.config.ts                         # Vite configuration (port 1420)
@@ -540,3 +542,13 @@ syndAI/
 - **Linux build fails on WebKitGTK / GTK headers**: Tauri v2 requires `libwebkit2gtk-4.1-dev` (not `4.0`). Re-run the `apt` / `dnf` / `pacman` dependency command in the Linux section above.
 - **Windows linker (`link.exe`) or WebView2 error**: Open **Visual Studio Installer** and verify the **Desktop development with C++** workload is installed, and ensure **Microsoft Edge WebView2 Runtime** is present on Windows 10.
 - **Port `3001` or `1420` already in use**: Stop any leftover `node` or `vite` process listening on `3001` (coordinator) or `1420` (Vite frontend) before running `npm run dev:all`.
+
+---
+
+## License & Intellectual Property
+
+- **License**: **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`Copyright (c) 2026 Luca Perini` — see [NOTICE](./NOTICE)).
+- **Permitted**: Reading, inspecting, compiling, modifying, and running **Synd AI** for personal, educational, research, and strictly non-commercial purposes.
+- **Prohibited without a written commercial license**: Selling, reselling, commercial hosting/SaaS, commercial redistribution, bundling into paid products, or monetizing derivative works.
+- **Brand & Trademarks**: As stated in [NOTICE](./NOTICE), all rights to the **Synd AI** / **SYND** names, slogan, and visual assets (`logo.png`, `public/logo.png`, `src-tauri/icons/*`) are strictly reserved.
+

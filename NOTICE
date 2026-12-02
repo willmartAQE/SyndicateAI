@@ -1,0 +1,30 @@
+Required Notice: Copyright (c) 2026 Luca Perini (https://github.com/willmartAQE/syndAI)
+
+Synd AI — Intellectual Property & Trademark Notice
+==================================================
+
+1. Source Code License
+   This repository is licensed under the PolyForm Noncommercial License 1.0.0
+   (see the LICENSE file in the root of this repository).
+
+   You may read, inspect, compile, modify, and use this software ONLY for
+   noncommercial purposes as defined in the LICENSE.
+
+   Any commercial use — including but not limited to selling or reselling the
+   software, offering hosted/SaaS coordination or compute services using this
+   software, bundling it into commercial products, or monetizing derivative
+   works — is strictly prohibited without a separate written commercial license
+   from the copyright holder.
+
+2. Trademarks, Brand Names & Visual Assets
+   The PolyForm Noncommercial License 1.0.0 does NOT grant any rights or
+   licenses to trademarks, service marks, logos, or brand identifiers.
+
+   All rights are expressly reserved for:
+   - The names "Synd AI" and "SYND"
+   - The tagline "SYND: The Alliance They Can’t Control. One Machine is a Tool. The Syndicate is a Weapon."
+   - All logo and icon artwork (logo.png, public/logo.png, src-tauri/icons/*)
+
+   You may not use these names, logos, or visual assets in a way that suggests
+   endorsement, affiliation, or official status without prior written consent.
+

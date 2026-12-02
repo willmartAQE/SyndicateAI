@@ -3,6 +3,7 @@ name = "synd-ai"
 version = "0.1.0"
 description = "Synd AI - Applicazione desktop per il Vibe Coding decentralizzato"
 authors = ["Synd AI Team"]
+license-file = "../LICENSE"
 edition = "2021"
 
 [build-dependencies]
