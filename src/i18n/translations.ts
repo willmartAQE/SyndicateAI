@@ -23,6 +23,19 @@ export interface TranslationDict {
     clearTooltip: string;
     modelLabel: string;
     localBadge: string;
+    networkBadge: (count: number) => string;
+    routingLabel: string;
+    routingLocal: string;
+    routingAuto: string;
+    routingNetwork: string;
+    routingSwarm: string;
+    routingTooltip: string;
+    routingReadyWorkers: (count: number) => string;
+    remoteWorkerActive: (name: string, tier: string, tflops: number) => string;
+    networkCreditsSpent: (amount: string) => string;
+    swarmCreditsSpent: (amount: string, count: number) => string;
+    swarmParallelLabel: string;
+    proportionalSplitTitle: string;
     welcomeMessage: string;
     quickPromptsTitle: string;
     quickPrompts: string[];
@@ -32,6 +45,7 @@ export interface TranslationDict {
     generatingWith: string;
     inProgress: string;
     placeholderReady: string;
+    placeholderNetworkReady: string;
     placeholderOffline: string;
     shiftEnterHint: string;
     generate: string;
@@ -45,11 +59,15 @@ export interface TranslationDict {
     phaseDraft: string;
     phaseAudit: string;
     phaseRefine: string;
+    phaseSwarm: string;
+    phaseSynthesize: string;
     passLabel: (pass: number, max: number) => string;
     earlyExitBadge: string;
     refinedBadge: string;
     directBadge: string;
     zeroCreditsLocal: string;
+    e2eBadge: string;
+    e2eShortBadge: string;
     unexpectedError: string;
     syndFallbackNote: string;
   };
@@ -99,6 +117,17 @@ export interface TranslationDict {
     ramTotalLabel: string;
     vramTotalLabel: string;
     activelySharingLabel: string;
+    readyWorkersLabel: string;
+    activeJobsLabel: string;
+    workerReadyBadge: (count: number) => string;
+    workerBusyBadge: (count: number) => string;
+    settlementsTitle: string;
+    settlementsEmpty: string;
+    settlementEarned: string;
+    settlementSpent: string;
+    settlementNetwork: string;
+    verifiedIdentityBadge: string;
+    workerE2eBadge: string;
     privacyTitle: string;
     privacyBody: string;
     leaderboardTitle: string;
@@ -163,8 +192,23 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       clearTooltip: 'Pulisci conversazione',
       modelLabel: 'Modello:',
       localBadge: 'Locale',
+      networkBadge: (count) => `Rete (${count})`,
+      routingLabel: 'Routing:',
+      routingLocal: 'Locale',
+      routingAuto: 'Auto',
+      routingNetwork: 'Rete',
+      routingSwarm: 'Swarm',
+      routingTooltip:
+        'Locale = solo il tuo PC (0 SYND). Auto = locale se hai il modello, altrimenti Rete. Rete = 1 nodo alla volta. Swarm = Fan-Out parallelo su più nodi live simultaneamente + Sintesi finale (pagando SYND in proporzione a TFLOPS × secondi).',
+      routingReadyWorkers: (count) => `${count} nodi pronti`,
+      remoteWorkerActive: (name, tier, tflops) =>
+        `Nodo ${name} (Tier ${tier} • ${tflops.toFixed(2)} TFLOPS)`,
+      networkCreditsSpent: (amount) => `-${amount} SYND • Rete`,
+      swarmCreditsSpent: (amount, count) => `-${amount} SYND • Swarm (${count} nodi)`,
+      swarmParallelLabel: 'Swarm Parallelo Live (Fan-Out):',
+      proportionalSplitTitle: 'Ripartizione potenza & crediti:',
       welcomeMessage:
-        'Ciao! Sono **Synd AI**, il tuo assistente locale per il Vibe Coding decentralizzato.\n\nScrivi un prompt qui sotto (es. *"Crea una funzione JS per calcolare la fattoriale"*) per generare codice tramite Ollama, oppure attiva la **Sharing Mode** per condividere esclusivamente la tua potenza di calcolo anonima e guadagnare **Crediti SYND**.',
+        'Ciao! Sono **Synd AI**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -178,7 +222,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       generatingWith: 'Elaborazione con',
       inProgress: 'in corso...',
       placeholderReady: 'Descrivi cosa vuoi programmare... (Invio per inviare)',
-      placeholderOffline: 'Avvia Ollama per generare codice in locale...',
+      placeholderNetworkReady:
+        'Ollama locale offline: invierò sulla Rete SYND... (Invio per inviare)',
+      placeholderOffline: 'Avvia Ollama o attiva nodi Rete SYND...',
       shiftEnterHint: 'Shift+Invio per andare a capo',
       generate: 'Genera',
       generating: 'Genero...',
@@ -192,11 +238,15 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       phaseDraft: 'Bozza veloce...',
       phaseAudit: 'Micro-Audit codice...',
       phaseRefine: 'Rifinitura chirurgica...',
+      phaseSwarm: 'Swarm parallelo in corso...',
+      phaseSynthesize: 'Sintesi Fan-In...',
       passLabel: (pass, max) => `Pass ${pass}/${max}`,
       earlyExitBadge: 'Early Exit ✓',
       refinedBadge: 'Rifinito',
       directBadge: 'Diretto',
       zeroCreditsLocal: '0 SYND • Locale',
+      e2eBadge: 'E2E AES-256',
+      e2eShortBadge: 'E2E',
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
       syndFallbackNote:
         "Nota SYND: nella versione completa del protocollo, se il modello non è disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete SYND.",
@@ -248,9 +298,20 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ramTotalLabel: 'RAM Live',
       vramTotalLabel: 'GPU VRAM',
       activelySharingLabel: 'In sharing attivo:',
+      readyWorkersLabel: 'Worker pronti',
+      activeJobsLabel: 'Job remoti attivi',
+      workerReadyBadge: (count) => `Worker pronto • ${count} modelli`,
+      workerBusyBadge: (count) => `${count} job in esecuzione`,
+      settlementsTitle: 'Task & Accrediti Live',
+      settlementsEmpty: 'Nessun task distribuito completato finora.',
+      settlementEarned: 'Ricevuti',
+      settlementSpent: 'Usati',
+      settlementNetwork: 'Rete',
+      verifiedIdentityBadge: 'Identità ECDSA verificata',
+      workerE2eBadge: 'Canale E2E cifrato attivo',
       privacyTitle: 'Zero Dati Personali',
       privacyBody:
-        'SYND AI non legge né registra dati personali, IP, hostname, prompt o codice. Condivide solo capacità di calcolo anonima.',
+        'SYND AI non legge né registra dati personali, IP, hostname o cronologia. In modalità Locale i prompt restano sul tuo PC; in Rete/Swarm sono cifrati End-to-End (ECDH P-256 + AES-256-GCM) tra te e il worker: il coordinatore vede solo ciphertext.',
       leaderboardTitle: 'Leaderboard Nodi Live',
       topCount: (count) => `${count} live`,
       noNodes: 'Nessun nodo attivo live al momento.',
@@ -317,8 +378,23 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       clearTooltip: 'Clear conversation',
       modelLabel: 'Model:',
       localBadge: 'Local',
+      networkBadge: (count) => `Net (${count})`,
+      routingLabel: 'Routing:',
+      routingLocal: 'Local',
+      routingAuto: 'Auto',
+      routingNetwork: 'Net',
+      routingSwarm: 'Swarm',
+      routingTooltip:
+        'Local = your machine only (0 SYND). Auto = local if installed, otherwise Net. Net = single remote node. Swarm = parallel Fan-Out across multiple live workers simultaneously + Fan-In synthesis (paying SYND in proportion to TFLOPS × seconds).',
+      routingReadyWorkers: (count) => `${count} workers ready`,
+      remoteWorkerActive: (name, tier, tflops) =>
+        `Node ${name} (Tier ${tier} • ${tflops.toFixed(2)} TFLOPS)`,
+      networkCreditsSpent: (amount) => `-${amount} SYND • Network`,
+      swarmCreditsSpent: (amount, count) => `-${amount} SYND • Swarm (${count} nodes)`,
+      swarmParallelLabel: 'Live Parallel Swarm (Fan-Out):',
+      proportionalSplitTitle: 'Compute & credit split:',
       welcomeMessage:
-        'Hi! I am **Synd AI**, your local assistant for decentralized Vibe Coding.\n\nWrite a prompt below (e.g. *"Create a JS function to compute a factorial"*) to generate code via Ollama, or enable **Sharing Mode** to share strictly anonymous compute power and earn **SYND Credits**.',
+        'Hi! I am **Synd AI**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -332,7 +408,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       generatingWith: 'Generating with',
       inProgress: '...',
       placeholderReady: 'Describe what you want to build... (Enter to send)',
-      placeholderOffline: 'Start Ollama to generate code locally...',
+      placeholderNetworkReady:
+        'Local Ollama offline: routing to SYND Network... (Enter to send)',
+      placeholderOffline: 'Start Ollama or connect SYND Network workers...',
       shiftEnterHint: 'Shift+Enter for new line',
       generate: 'Generate',
       generating: 'Generating...',
@@ -346,11 +424,15 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       phaseDraft: 'Fast draft...',
       phaseAudit: 'Micro-Audit...',
       phaseRefine: 'Surgical refine...',
+      phaseSwarm: 'Parallel Swarm running...',
+      phaseSynthesize: 'Fan-In Synthesis...',
       passLabel: (pass, max) => `Pass ${pass}/${max}`,
       earlyExitBadge: 'Early Exit ✓',
       refinedBadge: 'Refined',
       directBadge: 'Direct',
       zeroCreditsLocal: '0 SYND • Local',
+      e2eBadge: 'E2E AES-256',
+      e2eShortBadge: 'E2E',
       unexpectedError: 'Unexpected error while generating with Ollama.',
       syndFallbackNote:
         'SYND Note: in the full protocol release, if a model is missing locally, the task will be routed to Tier S/A nodes on the SYND network.',
@@ -402,9 +484,20 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ramTotalLabel: 'Live RAM',
       vramTotalLabel: 'GPU VRAM',
       activelySharingLabel: 'Actively sharing:',
+      readyWorkersLabel: 'Ready workers',
+      activeJobsLabel: 'Active remote jobs',
+      workerReadyBadge: (count) => `Worker ready • ${count} models`,
+      workerBusyBadge: (count) => `${count} running job(s)`,
+      settlementsTitle: 'Live Tasks & Settlements',
+      settlementsEmpty: 'No distributed tasks settled yet.',
+      settlementEarned: 'Earned',
+      settlementSpent: 'Spent',
+      settlementNetwork: 'Network',
+      verifiedIdentityBadge: 'Verified ECDSA identity',
+      workerE2eBadge: 'E2E encrypted channel ready',
       privacyTitle: 'Zero Personal Data',
       privacyBody:
-        'SYND AI never collects or stores personal data, IPs, hostnames, prompts, or code. Only anonymous compute capacity is shared.',
+        'SYND AI never collects or stores personal data, IPs, hostnames, or chat history. Local mode stays 100% on-device; Network/Swarm prompts are End-to-End encrypted (ECDH P-256 + AES-256-GCM) so the coordinator only relays ciphertext.',
       leaderboardTitle: 'Live Nodes Leaderboard',
       topCount: (count) => `${count} live`,
       noNodes: 'No live nodes active right now.',

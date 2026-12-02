@@ -2,6 +2,7 @@
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::hint::black_box;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,7 +22,9 @@ struct AppState {
     http_client: reqwest::Client,
     is_sharing: Arc<AtomicBool>,
     cancel_generation: Arc<AtomicBool>,
+    worker_cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     node_id: Arc<Mutex<Option<String>>>,
+    auth_token: Arc<Mutex<Option<String>>>,
     server_url: Arc<Mutex<String>>,
     /// Contatore incrementale usato per terminare in modo sicuro i vecchi task di heartbeat.
     sharing_task_id: Arc<AtomicU64>,
@@ -77,6 +80,7 @@ struct OllamaGenerateChunk {
     response: Option<String>,
     done: Option<bool>,
     error: Option<String>,
+    eval_count: Option<u64>,
 }
 
 /// Payload emesso verso il frontend per ogni token ricevuto in streaming da Ollama.
@@ -85,6 +89,27 @@ struct OllamaGenerateChunk {
 struct OllamaStreamPayload {
     token: String,
     done: bool,
+    model: String,
+}
+
+/// Payload emesso verso il frontend durante l'esecuzione di un job worker remoto (isolato dalla chat locale).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerJobChunkPayload {
+    job_id: String,
+    token: String,
+    done: bool,
+    model: String,
+}
+
+/// Risultato completo restituito al termine di un job eseguito come worker remoto.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerJobResult {
+    job_id: String,
+    full_response: String,
+    tokens_generated: u64,
+    duration_ms: u64,
     model: String,
 }
 
@@ -122,6 +147,7 @@ struct SharingStatus {
     credits: f64,
     server_url: String,
     message: String,
+    auth_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,6 +156,8 @@ struct ServerRegisterResponse {
     node_id: String,
     tier: String,
     credits: f64,
+    #[serde(default)]
+    auth_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -782,6 +810,213 @@ async fn generate_code(
     Ok(full_response)
 }
 
+/// Annulla immediatamente un job worker remoto identificato da `job_id`.
+#[tauri::command]
+fn cancel_worker_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    let guard = state.worker_cancellations.lock().map_err(|e| e.to_string())?;
+    if let Some(flag) = guard.get(&job_id) {
+        flag.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Esegue un task di inferenza su Ollama per conto di un nodo remoto della rete SYND,
+/// emettendo i chunk sull'evento isolato `worker-job-chunk`.
+#[tauri::command]
+async fn execute_worker_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    prompt: String,
+    model: String,
+    ollama_url: Option<String>,
+    language: Option<String>,
+    system_override: Option<String>,
+    temperature: Option<f64>,
+    max_tokens: Option<u32>,
+) -> Result<WorkerJobResult, String> {
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.worker_cancellations.lock().map_err(|e| e.to_string())?;
+        guard.insert(job_id.clone(), Arc::clone(&cancel_flag));
+    }
+
+    struct CancelCleanup {
+        map: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+        job_id: String,
+    }
+    impl Drop for CancelCleanup {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = self.map.lock() {
+                guard.remove(&self.job_id);
+            }
+        }
+    }
+    let _cleanup = CancelCleanup {
+        map: Arc::clone(&state.worker_cancellations),
+        job_id: job_id.clone(),
+    };
+
+    let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
+    let url = format!("{}/api/generate", endpoint);
+    let target_model = if model.trim().is_empty() {
+        "codellama:7b".to_string()
+    } else {
+        model.trim().to_string()
+    };
+    let explanation_lang = match language.as_deref() {
+        Some("en") => "English",
+        _ => "Italian",
+    };
+    let system_prompt = system_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                explanation_lang
+            )
+        });
+
+    let resolved_temp = temperature.unwrap_or(0.2);
+    let resolved_max_tokens = max_tokens.unwrap_or(1024);
+    let started = Instant::now();
+
+    let body = serde_json::json!({
+        "model": target_model,
+        "prompt": prompt,
+        "system": system_prompt,
+        "stream": true,
+        "keep_alive": "10m",
+        "options": {
+            "temperature": resolved_temp,
+            "top_p": 0.9,
+            "repeat_penalty": 1.12,
+            "num_ctx": 4096,
+            "num_predict": resolved_max_tokens
+        }
+    });
+
+    let response = state
+        .http_client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "Ollama locale del worker non raggiungibile.".to_string())?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let err_body = response.text().await.unwrap_or_default();
+        return Err(format!("Errore Ollama worker (HTTP {}): {}", status, err_body));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut line_buffer = String::new();
+    let mut full_response = String::new();
+    let mut token_chunks: u64 = 0;
+    let mut eval_count: Option<u64> = None;
+
+    while let Some(chunk_res) = stream.next().await {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err("Job annullato dal nodo richiedente.".to_string());
+        }
+
+        let chunk = chunk_res
+            .map_err(|e| format!("Stream Ollama worker interrotto: {}", e))?;
+        let chunk_str = String::from_utf8_lossy(&chunk);
+        line_buffer.push_str(&chunk_str);
+
+        while let Some(newline_idx) = line_buffer.find('\n') {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return Err("Job annullato dal nodo richiedente.".to_string());
+            }
+
+            let line = line_buffer[..newline_idx].trim().to_string();
+            line_buffer.drain(..=newline_idx);
+            if line.is_empty() {
+                continue;
+            }
+
+            if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
+                if let Some(err) = parsed.error {
+                    return Err(err);
+                }
+                if parsed.eval_count.is_some() {
+                    eval_count = parsed.eval_count;
+                }
+
+                let token = parsed.response.unwrap_or_default();
+                let done = parsed.done.unwrap_or(false);
+
+                if !token.is_empty() {
+                    token_chunks += 1;
+                    full_response.push_str(&token);
+
+                    if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
+                        full_response.truncate(cut_idx);
+                        let duration_ms = started.elapsed().as_millis() as u64;
+                        return Ok(WorkerJobResult {
+                            job_id,
+                            full_response,
+                            tokens_generated: eval_count.unwrap_or(token_chunks),
+                            duration_ms,
+                            model: target_model,
+                        });
+                    }
+
+                    let _ = app.emit(
+                        "worker-job-chunk",
+                        WorkerJobChunkPayload {
+                            job_id: job_id.clone(),
+                            token,
+                            done,
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let trailing = line_buffer.trim();
+    if !trailing.is_empty() && !cancel_flag.load(Ordering::SeqCst) {
+        if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
+            if parsed.eval_count.is_some() {
+                eval_count = parsed.eval_count;
+            }
+            if let Some(token) = parsed.response {
+                if !token.is_empty() {
+                    token_chunks += 1;
+                    full_response.push_str(&token);
+                    let _ = app.emit(
+                        "worker-job-chunk",
+                        WorkerJobChunkPayload {
+                            job_id: job_id.clone(),
+                            token,
+                            done: parsed.done.unwrap_or(true),
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return Err("Job annullato dal nodo richiedente.".to_string());
+    }
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    Ok(WorkerJobResult {
+        job_id,
+        full_response,
+        tokens_generated: eval_count.unwrap_or(token_chunks),
+        duration_ms,
+        model: target_model,
+    })
+}
+
 /// Espone al frontend le specifiche hardware rilevate sul dispositivo.
 #[tauri::command]
 fn get_hardware_specs() -> Result<HardwareSpecs, String> {
@@ -796,6 +1031,10 @@ async fn start_sharing_mode(
     server_url: Option<String>,
     node_name: Option<String>,
     existing_node_id: Option<String>,
+    auth_token: Option<String>,
+    public_key: Option<String>,
+    auth_timestamp: Option<u64>,
+    signature: Option<String>,
 ) -> Result<SharingStatus, String> {
     let resolved_server = normalize_base_url(server_url, DEFAULT_SERVER_URL);
     let specs = collect_hardware_specs();
@@ -805,7 +1044,7 @@ async fn start_sharing_mode(
         .unwrap_or_else(|| specs.node_label.clone());
 
     let register_url = format!("{}/register", resolved_server);
-    let register_body = serde_json::json!({
+    let mut register_body = serde_json::json!({
         "nodeId": existing_node_id,
         "name": preferred_name,
         "cpuModel": specs.cpu_model,
@@ -815,6 +1054,13 @@ async fn start_sharing_mode(
         "gpuVramGb": specs.gpu_vram_gb,
         "measuredCpuGflops": specs.measured_cpu_gflops,
     });
+    if let (Some(pk), Some(ts), Some(sig)) = (public_key, auth_timestamp, signature) {
+        if let Some(obj) = register_body.as_object_mut() {
+            obj.insert("publicKey".to_string(), serde_json::json!(pk));
+            obj.insert("authTimestamp".to_string(), serde_json::json!(ts));
+            obj.insert("signature".to_string(), serde_json::json!(sig));
+        }
+    }
 
     let register_resp = state
         .http_client
@@ -844,10 +1090,20 @@ async fn start_sharing_mode(
         .await
         .map_err(|e| format!("Risposta di registrazione non valida: {}", e))?;
 
+    let resolved_token = registered
+        .auth_token
+        .clone()
+        .or(auth_token)
+        .filter(|s| !s.trim().is_empty());
+
     // Salva lo stato corrente di condivisione e genera un nuovo task ID univoco
     {
         let mut nid = state.node_id.lock().map_err(|e| e.to_string())?;
         *nid = Some(registered.node_id.clone());
+    }
+    {
+        let mut tok = state.auth_token.lock().map_err(|e| e.to_string())?;
+        *tok = resolved_token.clone();
     }
     {
         let mut srv = state.server_url.lock().map_err(|e| e.to_string())?;
@@ -860,17 +1116,18 @@ async fn start_sharing_mode(
     // Invia immediatamente il primo heartbeat di attivazione per avviare il timer crediti sul server
     let heartbeat_url = format!("{}/heartbeat", resolved_server);
     let mut initial_credits = registered.credits;
-    if let Ok(first_hb) = state
+    let mut first_req = state
         .http_client
         .post(&heartbeat_url)
         .timeout(Duration::from_secs(5))
         .json(&serde_json::json!({
             "nodeId": registered.node_id,
             "sharing": true
-        }))
-        .send()
-        .await
-    {
+        }));
+    if let Some(ref tok) = resolved_token {
+        first_req = first_req.header("X-Synd-Token", tok);
+    }
+    if let Ok(first_hb) = first_req.send().await {
         if let Ok(parsed_hb) = first_hb.json::<ServerHeartbeatResponse>().await {
             initial_credits = parsed_hb.credits;
             let _ = app.emit(
@@ -904,6 +1161,7 @@ async fn start_sharing_mode(
     let is_sharing_flag = Arc::clone(&state.is_sharing);
     let task_counter = Arc::clone(&state.sharing_task_id);
     let node_id_clone = registered.node_id.clone();
+    let token_clone = resolved_token.clone();
     let server_clone = resolved_server.clone();
     let app_handle = app.clone();
 
@@ -922,16 +1180,17 @@ async fn start_sharing_mode(
             }
 
             let hb_url = format!("{}/heartbeat", server_clone);
-            match client
+            let mut hb_req = client
                 .post(&hb_url)
                 .timeout(Duration::from_secs(4))
                 .json(&serde_json::json!({
                     "nodeId": node_id_clone,
                     "sharing": true
-                }))
-                .send()
-                .await
-            {
+                }));
+            if let Some(ref tok) = token_clone {
+                hb_req = hb_req.header("X-Synd-Token", tok);
+            }
+            match hb_req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
                         let _ = app_handle.emit(
@@ -982,6 +1241,7 @@ async fn start_sharing_mode(
         credits: initial_credits,
         server_url: resolved_server,
         message: "Sharing Mode attiva: heartbeat ogni 5 secondi.".to_string(),
+        auth_token: resolved_token,
     })
 }
 
@@ -995,6 +1255,7 @@ async fn stop_sharing_mode(
     state.sharing_task_id.fetch_add(1, Ordering::SeqCst);
 
     let current_node_id = state.node_id.lock().map_err(|e| e.to_string())?.clone();
+    let current_auth_token = state.auth_token.lock().map_err(|e| e.to_string())?.clone();
     let current_server_url = state.server_url.lock().map_err(|e| e.to_string())?.clone();
 
     let mut credits = 0.0;
@@ -1002,17 +1263,18 @@ async fn stop_sharing_mode(
 
     if let Some(ref nid) = current_node_id {
         let hb_url = format!("{}/heartbeat", current_server_url);
-        if let Ok(resp) = state
+        let mut stop_req = state
             .http_client
             .post(&hb_url)
             .timeout(Duration::from_secs(3))
             .json(&serde_json::json!({
                 "nodeId": nid,
                 "sharing": false
-            }))
-            .send()
-            .await
-        {
+            }));
+        if let Some(ref tok) = current_auth_token {
+            stop_req = stop_req.header("X-Synd-Token", tok);
+        }
+        if let Ok(resp) = stop_req.send().await {
             if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
                 credits = parsed.credits;
                 tier = Some(parsed.tier.clone());
@@ -1050,6 +1312,7 @@ async fn stop_sharing_mode(
         credits,
         server_url: current_server_url,
         message: "Sharing Mode disattivata.".to_string(),
+        auth_token: current_auth_token,
     })
 }
 
@@ -1096,7 +1359,9 @@ fn main() {
             .expect("Impossibile inizializzare il client HTTP reqwest"),
         is_sharing: Arc::new(AtomicBool::new(false)),
         cancel_generation: Arc::new(AtomicBool::new(false)),
+        worker_cancellations: Arc::new(Mutex::new(HashMap::new())),
         node_id: Arc::new(Mutex::new(None)),
+        auth_token: Arc::new(Mutex::new(None)),
         server_url: Arc::new(Mutex::new(DEFAULT_SERVER_URL.to_string())),
         sharing_task_id: Arc::new(AtomicU64::new(0)),
     };
@@ -1109,6 +1374,8 @@ fn main() {
             list_models,
             generate_code,
             cancel_generation,
+            execute_worker_task,
+            cancel_worker_job,
             save_code_file,
             get_hardware_specs,
             start_sharing_mode,

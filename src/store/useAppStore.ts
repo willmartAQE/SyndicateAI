@@ -9,12 +9,19 @@ import {
   LeaderboardEntry,
   LoopProgress,
   LoopSummary,
+  NetworkModelInfo,
   NetworkStats,
+  NodeContributionSummary,
   NodeTier,
   OllamaModel,
   OllamaStatus,
+  RoutingMode,
+  SwarmBranchProgress,
+  TaskSettlement,
 } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
+import { syndNetworkClient } from '../services/syndNetworkClient';
+import { signRegisterRequest } from '../utils/nodeIdentity';
 import {
   cancelGeneration,
   checkOllamaStatus,
@@ -38,7 +45,14 @@ const STORAGE_KEYS = {
   selectedModel: 'synd_ai_selected_model',
   language: 'synd_ai_language',
   deepLoopLevel: 'synd_ai_deep_loop',
+  routingMode: 'synd_ai_routing_mode',
+  authToken: 'synd_ai_auth_token',
 };
+
+const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SYND_SERVER_URL
+    ?.trim()
+    .replace(/\/+$/, '') || 'http://localhost:3001';
 
 function readStorage(key: string, fallback: string): string {
   try {
@@ -73,6 +87,7 @@ interface AppStoreState {
   isGenerating: boolean;
   isCancelled: boolean;
   deepLoopLevel: DeepLoopLevel;
+  routingMode: RoutingMode;
   loopProgress: LoopProgress | null;
   streamingContent: string;
   codeBlocks: CodeBlock[];
@@ -82,6 +97,8 @@ interface AppStoreState {
   // Stato Rete SYND & Crediti
   hardwareSpecs: HardwareSpecs | null;
   nodeId: string | null;
+  authToken: string | null;
+  verifiedIdentity: boolean;
   nodeName: string;
   tier: NodeTier;
   credits: number;
@@ -91,6 +108,9 @@ interface AppStoreState {
   serverConnected: boolean;
   leaderboard: LeaderboardEntry[];
   networkStats: NetworkStats;
+  networkModels: NetworkModelInfo[];
+  recentSettlements: TaskSettlement[];
+  activeWorkerJobs: number;
   lastHeartbeat: number | null;
   lastEarnedTick: number;
 
@@ -102,6 +122,8 @@ interface AppStoreState {
   // Azioni
   setLanguage: (lang: Language) => void;
   setDeepLoopLevel: (level: DeepLoopLevel) => void;
+  setRoutingMode: (mode: RoutingMode) => void;
+  setActiveWorkerJobs: (count: number) => void;
   stopGeneration: () => Promise<void>;
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
@@ -113,7 +135,12 @@ interface AppStoreState {
   setEditableCode: (code: string) => void;
   toggleSharingMode: (forceValue?: boolean) => Promise<void>;
   applyHeartbeatPayload: (payload: HeartbeatPayload) => void;
-  applyLiveNetworkUpdate: (stats: NetworkStats, leaderboard: LeaderboardEntry[]) => void;
+  applyLiveNetworkUpdate: (
+    stats: NetworkStats,
+    leaderboard: LeaderboardEntry[],
+    networkModels?: NetworkModelInfo[],
+    recentSettlements?: TaskSettlement[]
+  ) => void;
   setSelectedModel: (model: string) => void;
   setSettingsOpen: (open: boolean) => void;
   updateSettings: (settings: {
@@ -139,6 +166,10 @@ const EMPTY_NETWORK_STATS: NetworkStats = {
   totalNodes: 0,
   onlineNodes: 0,
   sharingNodes: 0,
+  readyWorkerNodes: 0,
+  activeRemoteJobs: 0,
+  totalSettledTasks: 0,
+  totalComputeCreditsSettled: 0,
   totalCredits: 0,
   liveCpuCores: 0,
   liveRamGb: 0,
@@ -151,6 +182,74 @@ const EMPTY_NETWORK_STATS: NetworkStats = {
   sharingMeasuredCpuGflops: 0,
   sharingEstimatedTflops: 0,
 };
+
+function hasLocalModelInstalled(models: OllamaModel[], selectedModel: string): boolean {
+  const req = selectedModel.trim();
+  if (!req) return false;
+  return models.some((m) => {
+    if (m.name === req) return true;
+    if (!req.includes(':') && m.name === `${req}:latest`) return true;
+    if (req.endsWith(':latest') && m.name === req.slice(0, -7)) return true;
+    return false;
+  });
+}
+
+function buildContributionsSummary(settlements: TaskSettlement[]): {
+  contributions: NodeContributionSummary[];
+  totalComputeUnits: number;
+  totalCreditsCost: number;
+} {
+  if (settlements.length === 0) {
+    return { contributions: [], totalComputeUnits: 0, totalCreditsCost: 0 };
+  }
+
+  const byNode = new Map<string, NodeContributionSummary>();
+  let totalComputeUnits = 0;
+  let totalCreditsCost = 0;
+
+  for (const s of settlements) {
+    totalComputeUnits += s.computeUnits;
+    totalCreditsCost += s.creditsTransferred;
+
+    const prev = byNode.get(s.workerNodeId);
+    if (prev) {
+      prev.durationSec = Number((prev.durationSec + s.durationSec).toFixed(2));
+      prev.computeUnits = Number((prev.computeUnits + s.computeUnits).toFixed(4));
+      prev.creditsTransferred = Number(
+        (prev.creditsTransferred + s.creditsTransferred).toFixed(6)
+      );
+      prev.passes += 1;
+    } else {
+      byNode.set(s.workerNodeId, {
+        workerNodeId: s.workerNodeId,
+        workerName: s.workerName,
+        workerTier: s.workerTier,
+        workerTflops: s.workerTflops,
+        durationSec: Number(s.durationSec.toFixed(2)),
+        computeUnits: Number(s.computeUnits.toFixed(4)),
+        creditsTransferred: Number(s.creditsTransferred.toFixed(6)),
+        sharePercent: 0,
+        passes: 1,
+      });
+    }
+  }
+
+  const contributions = Array.from(byNode.values())
+    .map((entry) => ({
+      ...entry,
+      sharePercent:
+        totalComputeUnits > 0
+          ? Number(((entry.computeUnits / totalComputeUnits) * 100).toFixed(1))
+          : 0,
+    }))
+    .sort((a, b) => b.computeUnits - a.computeUnits);
+
+  return {
+    contributions,
+    totalComputeUnits: Number(totalComputeUnits.toFixed(4)),
+    totalCreditsCost: Number(totalCreditsCost.toFixed(6)),
+  };
+}
 
 function createWelcomeMessage(lang: Language): ChatMessage {
   return {
@@ -172,8 +271,17 @@ function readInitialDeepLoop(): DeepLoopLevel {
   return 'eco';
 }
 
+function readInitialRoutingMode(): RoutingMode {
+  const saved = readStorage(STORAGE_KEYS.routingMode, 'auto');
+  if (saved === 'local' || saved === 'auto' || saved === 'network' || saved === 'swarm') {
+    return saved;
+  }
+  return 'auto';
+}
+
 const initialLanguage = readInitialLanguage();
 const initialDeepLoop = readInitialDeepLoop();
+const initialRoutingMode = readInitialRoutingMode();
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ollamaStatus: {
@@ -191,6 +299,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   isGenerating: false,
   isCancelled: false,
   deepLoopLevel: initialDeepLoop,
+  routingMode: initialRoutingMode,
   loopProgress: null,
   streamingContent: '',
   codeBlocks: [],
@@ -199,15 +308,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   hardwareSpecs: null,
   nodeId: readStorage(STORAGE_KEYS.nodeId, '') || null,
+  authToken: readStorage(STORAGE_KEYS.authToken, '') || null,
+  verifiedIdentity: false,
   nodeName: readStorage(STORAGE_KEYS.nodeName, ''),
   tier: 'C',
   credits: 0,
   isSharing: false,
   isTogglingShare: false,
-  serverUrl: readStorage(STORAGE_KEYS.serverUrl, 'http://localhost:3001'),
+  serverUrl: readStorage(STORAGE_KEYS.serverUrl, DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL),
   serverConnected: false,
   leaderboard: [],
   networkStats: EMPTY_NETWORK_STATS,
+  networkModels: [],
+  recentSettlements: [],
+  activeWorkerJobs: 0,
   lastHeartbeat: null,
   lastEarnedTick: 0,
 
@@ -230,9 +344,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ deepLoopLevel: level });
   },
 
+  setRoutingMode: (mode: RoutingMode) => {
+    writeStorage(STORAGE_KEYS.routingMode, mode);
+    set({ routingMode: mode });
+  },
+
+  setActiveWorkerJobs: (count: number) => set({ activeWorkerJobs: count }),
+
   stopGeneration: async () => {
     set({ isCancelled: true });
-    await cancelGeneration();
+    await Promise.all([
+      cancelGeneration(),
+      syndNetworkClient.cancelActiveRemoteTask(),
+    ]);
   },
 
   initializeApp: async () => {
@@ -258,10 +382,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   syncInitialRegistration: async (specs: HardwareSpecs, resolvedName: string) => {
     const { serverUrl, nodeId } = get();
     try {
-      const reg = await registerNodeOnServer(serverUrl, specs, resolvedName, nodeId);
+      const signedAuth = await signRegisterRequest(nodeId);
+      const reg = await registerNodeOnServer(
+        serverUrl,
+        specs,
+        resolvedName,
+        nodeId,
+        signedAuth
+      );
       writeStorage(STORAGE_KEYS.nodeId, reg.nodeId);
+      if (reg.authToken) {
+        writeStorage(STORAGE_KEYS.authToken, reg.authToken);
+      }
       set({
         nodeId: reg.nodeId,
+        authToken: reg.authToken ?? get().authToken,
+        verifiedIdentity: Boolean(reg.verifiedIdentity),
         nodeName: reg.name,
         tier: reg.tier,
         credits: reg.credits,
@@ -336,6 +472,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((state) => ({
         leaderboard: data.leaderboard,
         networkStats: data.stats,
+        networkModels: data.networkModels ?? state.networkModels,
+        recentSettlements: data.recentSettlements ?? state.recentSettlements,
         serverConnected: true,
         networkError: null,
         credits: selfEntry ? selfEntry.credits : state.credits,
@@ -365,11 +503,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const trimmed = prompt.trim();
     if (!trimmed || get().isGenerating) return;
 
-    const { selectedModel, ollamaUrl, language, deepLoopLevel } = get();
+    const {
+      selectedModel,
+      ollamaUrl,
+      ollamaStatus,
+      models,
+      language,
+      deepLoopLevel,
+      routingMode,
+      nodeId,
+      authToken,
+    } = get();
+
     const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
     const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
     const replyLanguage = language === 'en' ? 'English' : 'Italian';
     const startedAt = performance.now();
+    const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const localModelAvailable =
+      ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+    const shouldUseSwarm = routingMode === 'swarm';
+    const shouldUseNetwork =
+      routingMode === 'network' || (routingMode === 'auto' && !localModelAvailable);
 
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
@@ -383,16 +539,370 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       isGenerating: true,
       isCancelled: false,
       streamingContent: '',
-      loopProgress: { phase: 'draft', pass: 1, maxPasses },
+      loopProgress: {
+        phase: shouldUseSwarm ? 'swarm' : 'draft',
+        pass: 1,
+        maxPasses: shouldUseSwarm ? 2 : maxPasses,
+        executionMode: shouldUseSwarm
+          ? 'swarm'
+          : shouldUseNetwork
+            ? 'network'
+            : 'local',
+      },
     }));
+
+    const remoteSettlements: TaskSettlement[] = [];
+    const usedRemoteWorkers: string[] = [];
+    let usedLocal = false;
+    let usedE2e = false;
+    let resolvedModelName = selectedModel;
+
+    // Modalita' Swarm Parallelo: Fan-Out su piu' nodi live in parallelo + Fan-In Synthesis
+    if (shouldUseSwarm) {
+      try {
+        if (!nodeId) {
+          throw new Error(
+            language === 'en'
+              ? 'Node is not registered on the SYND coordinator yet.'
+              : 'Nodo non ancora registrato sul coordinatore SYND.'
+          );
+        }
+
+        const swarmSubtasks = [
+          {
+            subtaskId: 'architect',
+            label: language === 'en' ? 'Architect' : 'Architettura',
+            prompt: trimmed,
+            systemOverride: `You are Synd AI Specialist #1 (Architecture & Clarity). Output clean, modular code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
+            temperature: 0.2,
+            maxTokens: 1024,
+            phase: 'swarm-architect',
+          },
+          {
+            subtaskId: 'optimizer',
+            label: language === 'en' ? 'Edge-Cases & Perf' : 'Edge-Case & Perf',
+            prompt: trimmed,
+            systemOverride: `You are Synd AI Specialist #2 (Edge Cases, Types & Performance). Output robust, edge-case-safe code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
+            temperature: 0.25,
+            maxTokens: 1024,
+            phase: 'swarm-optimizer',
+          },
+        ];
+
+        if (deepLoopLevel === 'max') {
+          swarmSubtasks.push({
+            subtaskId: 'security',
+            label: language === 'en' ? 'Security Audit' : 'Sicurezza',
+            prompt: trimmed,
+            systemOverride: `You are Synd AI Specialist #3 (Defensive Validation & Security). Output secure, validated code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
+            temperature: 0.15,
+            maxTokens: 1024,
+            phase: 'swarm-security',
+          });
+        }
+
+        let liveBranches: SwarmBranchProgress[] = [];
+
+        const swarmRes = await syndNetworkClient.dispatchSwarmTask({
+          sessionId,
+          requesterNodeId: nodeId,
+          authToken,
+          model: selectedModel,
+          language,
+          autoTrimToWorkers: true,
+          subtasks: swarmSubtasks,
+          onAssigned: (assignments) => {
+            liveBranches = assignments.map((a) => ({
+              subtaskId: a.subtaskId,
+              label: a.label,
+              workerNodeId: a.workerNodeId,
+              workerName: a.workerName,
+              workerTier: a.workerTier,
+              workerTflops: a.workerTflops,
+              status: 'running',
+              tokensCount: 0,
+            }));
+            if (assignments[0]?.model) {
+              resolvedModelName = assignments[0].model;
+            }
+            if (assignments.some((a) => a.e2eEncrypted)) {
+              usedE2e = true;
+            }
+            set({
+              loopProgress: {
+                phase: 'swarm',
+                pass: 1,
+                maxPasses: 2,
+                executionMode: 'swarm',
+                e2eEncrypted: assignments.some((a) => a.e2eEncrypted),
+                swarmBranches: liveBranches,
+              },
+            });
+          },
+          onSubtaskChunk: (subtaskId, token) => {
+            if (!token) return;
+            liveBranches = liveBranches.map((b) =>
+              b.subtaskId === subtaskId ? { ...b, tokensCount: b.tokensCount + 1 } : b
+            );
+            set((state) => ({
+              loopProgress: state.loopProgress
+                ? { ...state.loopProgress, swarmBranches: liveBranches }
+                : null,
+            }));
+          },
+          onSubtaskComplete: (subRes) => {
+            liveBranches = liveBranches.map((b) =>
+              b.subtaskId === subRes.subtaskId
+                ? {
+                    ...b,
+                    status: 'done',
+                    durationSec: subRes.settlement?.durationSec,
+                    creditsTransferred: subRes.settlement?.creditsTransferred,
+                  }
+                : b
+            );
+            set((state) => ({
+              loopProgress: state.loopProgress
+                ? { ...state.loopProgress, swarmBranches: liveBranches }
+                : null,
+            }));
+          },
+          onSubtaskError: (subtaskId, errMsg) => {
+            liveBranches = liveBranches.map((b) =>
+              b.subtaskId === subtaskId
+                ? { ...b, status: 'error', error: errMsg }
+                : b
+            );
+            set((state) => ({
+              loopProgress: state.loopProgress
+                ? { ...state.loopProgress, swarmBranches: liveBranches }
+                : null,
+            }));
+          },
+        });
+
+        for (const r of swarmRes.results) {
+          if (r.settlement) {
+            remoteSettlements.push(r.settlement);
+          }
+        }
+        if (swarmRes.e2eEncrypted) {
+          usedE2e = true;
+        }
+        if (typeof swarmRes.requesterBalanceAfter === 'number') {
+          set({ credits: swarmRes.requesterBalanceAfter });
+        }
+
+        let finalText = swarmRes.results[0]?.fullResponse || '';
+
+        // Fase 2 Fan-In Synthesis: se almeno 2 nodi hanno prodotto soluzioni, fonde il meglio in streaming
+        if (swarmRes.results.length >= 2 && !get().isCancelled) {
+          set({
+            streamingContent: '',
+            loopProgress: {
+              phase: 'synthesize',
+              pass: 2,
+              maxPasses: 2,
+              executionMode: 'swarm',
+              swarmBranches: liveBranches,
+            },
+          });
+
+          const candidateSections = swarmRes.results
+            .map(
+              (r, idx) =>
+                `### Candidate #${idx + 1} (${r.label} • ${r.workerName} Tier ${r.workerTier})\n${r.fullResponse}`
+            )
+            .join('\n\n');
+
+          const synthPrompt = [
+            `Original user request: ${trimmed}`,
+            '',
+            candidateSections,
+            '',
+            `Synthesize the strongest, bug-free, complete solution combining the best parts of all candidates. Output the final code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`,
+          ].join('\n');
+
+          const synthRes = await syndNetworkClient.dispatchRemoteTask({
+            sessionId,
+            requesterNodeId: nodeId,
+            authToken,
+            prompt: synthPrompt,
+            model: selectedModel,
+            language,
+            systemOverride: `You are Synd AI Fan-In Synthesizer. Combine multiple parallel specialist outputs into one clean, optimal, bug-free solution inside fenced markdown blocks first, followed by 1-2 short sentences in ${replyLanguage}.`,
+            temperature: 0.15,
+            maxTokens: 1280,
+            phase: 'synthesize',
+            emitStream: true,
+            onAssigned: (info) => {
+              resolvedModelName = info.model || resolvedModelName;
+              if (info.e2eEncrypted) {
+                usedE2e = true;
+              }
+              set({
+                loopProgress: {
+                  phase: 'synthesize',
+                  pass: 2,
+                  maxPasses: 2,
+                  executionMode: 'swarm',
+                  e2eEncrypted: info.e2eEncrypted,
+                  workerName: info.workerName,
+                  workerTier: info.workerTier,
+                  workerTflops: info.workerTflops,
+                  swarmBranches: liveBranches,
+                },
+              });
+            },
+            onChunk: (token) => {
+              if (token) get().appendStreamToken(token);
+            },
+          });
+
+          if (synthRes.settlement) {
+            remoteSettlements.push(synthRes.settlement);
+            if (typeof synthRes.settlement.requesterBalanceAfter === 'number') {
+              set({ credits: synthRes.settlement.requesterBalanceAfter });
+            }
+          }
+          if (synthRes.fullResponse.trim()) {
+            finalText = synthRes.fullResponse;
+          }
+        }
+
+        const msgId = `ai-${Date.now()}`;
+        const blocks = extractCodeBlocks(finalText, msgId);
+        const lastBlock = blocks[blocks.length - 1] || null;
+        const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
+        const { contributions, totalComputeUnits, totalCreditsCost } =
+          buildContributionsSummary(remoteSettlements);
+
+        const aiMessage: ChatMessage = {
+          id: msgId,
+          role: 'assistant',
+          content: finalText,
+          model: resolvedModelName,
+          timestamp: Date.now(),
+          codeBlocks: blocks,
+          loopSummary: {
+            enabled: true,
+            passesUsed: swarmRes.results.length >= 2 ? 2 : 1,
+            maxPasses: 2,
+            earlyExit: swarmRes.results.length < 2,
+            durationSec,
+            creditsCost: totalCreditsCost,
+            executionMode: 'swarm',
+            e2eEncrypted: usedE2e,
+            contributions,
+            totalComputeUnits,
+            swarmBranchesCount: swarmRes.results.length,
+          },
+        };
+
+        set((state) => ({
+          messages: [...state.messages, aiMessage],
+          isGenerating: false,
+          isCancelled: false,
+          loopProgress: null,
+          streamingContent: '',
+          codeBlocks: blocks.length > 0 ? blocks : state.codeBlocks,
+          activeCodeBlockId: lastBlock ? lastBlock.id : state.activeCodeBlockId,
+          editableCode: lastBlock ? lastBlock.code : state.editableCode,
+        }));
+      } catch (err) {
+        const t = TRANSLATIONS[get().language];
+        const errMsg = err instanceof Error ? err.message : t.chat.unexpectedError;
+
+        set((state) => ({
+          messages: [
+            ...state.messages,
+            {
+              id: `err-${Date.now()}`,
+              role: 'assistant',
+              content: `${errMsg}\n\n*${t.chat.syndFallbackNote}*`,
+              timestamp: Date.now(),
+              isError: true,
+            },
+          ],
+          isGenerating: false,
+          isCancelled: false,
+          loopProgress: null,
+          streamingContent: '',
+        }));
+      }
+      return;
+    }
 
     const runPass = async (opts: {
       passPrompt: string;
+      phase: 'draft' | 'audit' | 'refine';
+      passNumber: number;
       systemOverride?: string;
       temperature: number;
       maxTokens: number;
       emitStream: boolean;
-    }) => {
+    }): Promise<string> => {
+      if (shouldUseNetwork) {
+        if (!nodeId) {
+          throw new Error(
+            language === 'en'
+              ? 'Node is not registered on the SYND coordinator yet.'
+              : 'Nodo non ancora registrato sul coordinatore SYND.'
+          );
+        }
+
+        const remoteRes = await syndNetworkClient.dispatchRemoteTask({
+          sessionId,
+          requesterNodeId: nodeId,
+          authToken,
+          prompt: opts.passPrompt,
+          model: selectedModel,
+          language,
+          systemOverride: opts.systemOverride,
+          temperature: opts.temperature,
+          maxTokens: opts.maxTokens,
+          phase: opts.phase,
+          excludeNodeIds: usedRemoteWorkers,
+          emitStream: opts.emitStream,
+          onAssigned: (info) => {
+            if (!usedRemoteWorkers.includes(info.workerNodeId)) {
+              usedRemoteWorkers.push(info.workerNodeId);
+            }
+            resolvedModelName = info.model || selectedModel;
+            if (info.e2eEncrypted) {
+              usedE2e = true;
+            }
+            set({
+              loopProgress: {
+                phase: opts.phase,
+                pass: opts.passNumber,
+                maxPasses,
+                executionMode: 'network',
+                e2eEncrypted: info.e2eEncrypted,
+                workerName: info.workerName,
+                workerTier: info.workerTier,
+                workerTflops: info.workerTflops,
+              },
+            });
+          },
+          onChunk: (token) => {
+            if (opts.emitStream && token) {
+              get().appendStreamToken(token);
+            }
+          },
+        });
+
+        if (remoteRes.settlement) {
+          remoteSettlements.push(remoteRes.settlement);
+          if (typeof remoteRes.settlement.requesterBalanceAfter === 'number') {
+            set({ credits: remoteRes.settlement.requesterBalanceAfter });
+          }
+        }
+
+        return remoteRes.fullResponse;
+      }
+
+      usedLocal = true;
       return generateCode({
         prompt: opts.passPrompt,
         model: selectedModel,
@@ -414,6 +924,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       // Pass 1: Bozza iniziale veloce a bassa temperatura (code-first)
       const draftResponse = await runPass({
         passPrompt: trimmed,
+        phase: 'draft',
+        passNumber: 1,
         temperature: 0.2,
         maxTokens: 1024,
         emitStream: true,
@@ -435,7 +947,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : bestText;
 
         set({
-          loopProgress: { phase: 'audit', pass: cycle + 1, maxPasses },
+          loopProgress: {
+            phase: 'audit',
+            pass: cycle + 1,
+            maxPasses,
+            executionMode: shouldUseNetwork ? 'network' : 'local',
+          },
         });
 
         const auditPrompt = [
@@ -452,6 +969,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const auditRes = (
           await runPass({
             passPrompt: auditPrompt,
+            phase: 'audit',
+            passNumber: cycle + 1,
             systemOverride:
               'You are a strict, ultra-concise code auditor. Output ONLY `PASS_OK` or up to 3 short defect bullets. Never write code or prose.',
             temperature: 0.1,
@@ -476,7 +995,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         lastAuditNotes = auditRes;
         set({
           streamingContent: '',
-          loopProgress: { phase: 'refine', pass: cycle + 1, maxPasses },
+          loopProgress: {
+            phase: 'refine',
+            pass: cycle + 1,
+            maxPasses,
+            executionMode: shouldUseNetwork ? 'network' : 'local',
+          },
         });
 
         const refinePrompt = [
@@ -493,6 +1017,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         const refinedResponse = await runPass({
           passPrompt: refinePrompt,
+          phase: 'refine',
+          passNumber: cycle + 1,
           systemOverride: `You are Synd AI performing a surgical code refinement. Output ONLY the corrected fenced markdown code block followed by 1-2 concise sentences in ${replyLanguage}.`,
           temperature: 0.15,
           maxTokens: 1280,
@@ -511,6 +1037,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const blocks = extractCodeBlocks(finalText, msgId);
       const lastBlock = blocks[blocks.length - 1] || null;
       const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
+      const { contributions, totalComputeUnits, totalCreditsCost } =
+        buildContributionsSummary(remoteSettlements);
+
+      const executionMode: 'local' | 'network' | 'hybrid' =
+        contributions.length > 0 && usedLocal
+          ? 'hybrid'
+          : contributions.length > 0
+            ? 'network'
+            : 'local';
 
       const loopSummary: LoopSummary = {
         enabled: deepLoopLevel !== 'off',
@@ -519,14 +1054,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         earlyExit,
         durationSec,
         auditNotes: lastAuditNotes || undefined,
-        creditsCost: 0, // Inferenza 100% locale su Ollama = 0 Crediti SYND consumati
+        creditsCost: totalCreditsCost,
+        executionMode,
+        e2eEncrypted: usedE2e,
+        contributions: contributions.length > 0 ? contributions : undefined,
+        totalComputeUnits: totalComputeUnits > 0 ? totalComputeUnits : undefined,
       };
 
       const aiMessage: ChatMessage = {
         id: msgId,
         role: 'assistant',
         content: finalText,
-        model: selectedModel,
+        model: resolvedModelName,
         timestamp: Date.now(),
         codeBlocks: blocks,
         loopSummary,
@@ -585,10 +1124,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       if (targetSharing) {
+        const signedAuth = await signRegisterRequest(state.nodeId);
         const res = await startSharingMode({
           serverUrl: state.serverUrl,
           nodeName: state.nodeName,
           existingNodeId: state.nodeId,
+          authToken: state.authToken,
+          signedAuth,
           specs: state.hardwareSpecs,
           onBrowserHeartbeat: (payload) => get().applyHeartbeatPayload(payload),
           onBrowserError: (msg) => set({ networkError: msg, serverConnected: false }),
@@ -597,17 +1139,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (res.nodeId) {
           writeStorage(STORAGE_KEYS.nodeId, res.nodeId);
         }
+        if (res.authToken) {
+          writeStorage(STORAGE_KEYS.authToken, res.authToken);
+        }
 
         set({
           isSharing: true,
           nodeId: res.nodeId || state.nodeId,
+          authToken: res.authToken ?? state.authToken,
           tier: res.tier || state.tier,
           credits: res.credits,
           serverConnected: true,
           isTogglingShare: false,
         });
       } else {
-        const res = await stopSharingMode(state.serverUrl, state.nodeId);
+        const res = await stopSharingMode(
+          state.serverUrl,
+          state.nodeId,
+          state.authToken
+        );
         set({
           isSharing: false,
           credits: res.credits || state.credits,
@@ -660,13 +1210,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  applyLiveNetworkUpdate: (stats: NetworkStats, leaderboard: LeaderboardEntry[]) => {
+  applyLiveNetworkUpdate: (
+    stats: NetworkStats,
+    leaderboard: LeaderboardEntry[],
+    networkModels?: NetworkModelInfo[],
+    recentSettlements?: TaskSettlement[]
+  ) => {
     const { nodeId } = get();
     const selfEntry = nodeId ? leaderboard.find((n) => n.nodeId === nodeId) : undefined;
 
     set((state) => ({
       networkStats: stats,
       leaderboard,
+      networkModels: networkModels ?? state.networkModels,
+      recentSettlements: recentSettlements ?? state.recentSettlements,
       serverConnected: true,
       credits: selfEntry ? selfEntry.credits : state.credits,
       tier: selfEntry ? selfEntry.tier : state.tier,

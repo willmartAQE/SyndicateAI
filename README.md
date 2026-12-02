@@ -21,7 +21,7 @@ Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute c
 ### What Synd AI NEVER Collects, Reads, or Stores
 - **Zero personal identity**: No accounts, no emails, no names, no phone numbers, no OS user/hostname reading (even the Rust backend never reads `System::host_name()`).
 - **Zero IP or network tracking**: The coordination server never logs or stores client IP addresses, cookies, or telemetry trackers.
-- **Zero prompt or code leakage**: All AI prompts, chat history, and generated code stay **100% local** on your machine via Ollama and are never transmitted to or stored on the coordination server.
+- **Local vs Network Privacy**: In **Local** mode (or **Auto** when the model is installed locally), prompts, chat history, and generated code stay **100% local** on your machine via Ollama. When using **SYND Network** or **Parallel Swarm** routing, prompts and streaming tokens are **End-to-End encrypted** (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`) between the requester and each anonymous worker—the coordinator only relays opaque ciphertext with zero prompt persistence.
 
 ### Exact Anonymous Payload Shared with the Coordinator
 When registering a node (`POST /register`) or sending a heartbeat (`POST /heartbeat`), the client only sends:
@@ -33,7 +33,8 @@ When registering a node (`POST /register`) or sending a heartbeat (`POST /heartb
 
 ## Key Features
 
-1. **Streaming Vibe Coding Chat + Deep Loop Mode**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model). Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, instant **Stop**, and **0 SYND Credits** consumed locally.
+1. **Streaming Vibe Coding Chat + Deep Loop Mode + Distributed Task Routing & Parallel Swarm**: Write coding prompts and stream code from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Parallel Swarm (`Swarm`)** to fan out specialist branches simultaneously across multiple distinct live nodes and merge them via **Fan-In Synthesis**. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
+2. **Proportional Compute Settlement & Signed Anonymous Identity**: When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** from requester to each contributing worker in exact proportion to `worker_tflops × duration_sec` (`0.0001 SYND / (TFLOPS·s)`, minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
 2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
 3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
 4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
@@ -106,6 +107,11 @@ npm run tauri:dev
 npm run dev:web
 ```
 *(Note: in browser mode, hardware specs use a simulated fallback because native hardware detection runs through Tauri's Rust backend.)*
+
+### Option 4: Public Coordinator Deployment (HTTPS / WSS)
+To connect remote machines across the Internet:
+- Deploy `server/` using [server/Dockerfile](./server/Dockerfile) and [server/fly.toml](./server/fly.toml), and configure [server/.env.example](./server/.env.example) behind a TLS proxy (Caddy, Nginx, Fly.io, Railway, Render) so `https://` and `wss://` work seamlessly.
+- Point clients to your public coordinator in **Settings → SYND Coordination Server URL** or build with `VITE_SYND_SERVER_URL=https://your-coordinator.example.com`.
 
 ---
 

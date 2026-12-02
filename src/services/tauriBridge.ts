@@ -5,11 +5,13 @@ import {
   HeartbeatPayload,
   Language,
   LeaderboardEntry,
+  NetworkModelInfo,
   NetworkStats,
   OllamaModel,
   OllamaStatus,
   OllamaStreamPayload,
   SharingStatus,
+  TaskSettlement,
 } from '../types';
 import { calculateLocalTier } from '../utils/codeExtractor';
 
@@ -21,6 +23,7 @@ export function isTauriRuntime(): boolean {
 // Timer e controller di fallback usati in puro browser senza Tauri
 let browserHeartbeatTimer: number | null = null;
 let browserAbortController: AbortController | null = null;
+const browserWorkerAbortControllers = new Map<string, AbortController>();
 
 function detectBrowserRepetitiveLoop(text: string): number | null {
   const len = text.length;
@@ -113,6 +116,183 @@ export interface GenerateCodeOptions {
   maxTokens?: number;
   emitStream?: boolean;
   onBrowserChunk?: (payload: OllamaStreamPayload) => void;
+}
+
+export interface ExecuteWorkerTaskOptions {
+  jobId: string;
+  prompt: string;
+  model: string;
+  ollamaUrl: string;
+  language?: Language;
+  systemOverride?: string;
+  temperature?: number;
+  maxTokens?: number;
+  onChunk?: (payload: WorkerJobChunkPayload) => void;
+}
+
+export interface WorkerJobChunkPayload {
+  jobId: string;
+  token: string;
+  done: boolean;
+  model: string;
+}
+
+export interface WorkerJobResult {
+  jobId: string;
+  fullResponse: string;
+  tokensGenerated: number;
+  durationMs: number;
+  model: string;
+}
+
+/**
+ * Interrompe un job worker remoto specifico (Tauri o browser).
+ */
+export async function cancelWorkerJob(jobId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('cancel_worker_job', { jobId });
+    return;
+  }
+  const controller = browserWorkerAbortControllers.get(jobId);
+  if (controller) {
+    controller.abort();
+    browserWorkerAbortControllers.delete(jobId);
+  }
+}
+
+/**
+ * Esegue un task di inferenza su Ollama per conto di un altro nodo SYND,
+ * senza interferire con la chat locale dell'utente.
+ */
+export async function executeWorkerTask(
+  options: ExecuteWorkerTaskOptions
+): Promise<WorkerJobResult> {
+  const {
+    jobId,
+    prompt,
+    model,
+    ollamaUrl,
+    language = 'it',
+    systemOverride,
+    temperature = 0.2,
+    maxTokens = 1024,
+    onChunk,
+  } = options;
+
+  if (isTauriRuntime()) {
+    return invoke<WorkerJobResult>('execute_worker_task', {
+      jobId,
+      prompt,
+      model,
+      ollamaUrl,
+      language,
+      systemOverride,
+      temperature,
+      maxTokens,
+    });
+  }
+
+  const endpoint = ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
+  const targetModel = model.trim() || 'codellama:7b';
+  const replyLanguage = language === 'en' ? 'English' : 'Italian';
+  const systemPrompt =
+    systemOverride?.trim() ||
+    `You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
+
+  const controller = new AbortController();
+  browserWorkerAbortControllers.set(jobId, controller);
+  const startedAt = performance.now();
+
+  const res = await fetch(`${endpoint}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: controller.signal,
+    body: JSON.stringify({
+      model: targetModel,
+      prompt,
+      system: systemPrompt,
+      stream: true,
+      keep_alive: '10m',
+      options: {
+        temperature,
+        top_p: 0.9,
+        repeat_penalty: 1.12,
+        num_ctx: 4096,
+        num_predict: maxTokens,
+      },
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    browserWorkerAbortControllers.delete(jobId);
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Errore Ollama worker (HTTP ${res.status}): ${errText}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullResponse = '';
+  let tokenChunks = 0;
+  let evalCount: number | null = null;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = JSON.parse(trimmed) as {
+          response?: string;
+          done?: boolean;
+          error?: string;
+          eval_count?: number;
+        };
+        if (parsed.error) throw new Error(parsed.error);
+        if (typeof parsed.eval_count === 'number') {
+          evalCount = parsed.eval_count;
+        }
+        if (parsed.response) {
+          tokenChunks += 1;
+          fullResponse += parsed.response;
+          const cutIdx = detectBrowserRepetitiveLoop(fullResponse);
+          if (cutIdx !== null) {
+            fullResponse = fullResponse.slice(0, cutIdx);
+            await reader.cancel().catch(() => {});
+            return {
+              jobId,
+              fullResponse,
+              tokensGenerated: evalCount ?? tokenChunks,
+              durationMs: Math.round(performance.now() - startedAt),
+              model: targetModel,
+            };
+          }
+          onChunk?.({
+            jobId,
+            token: parsed.response,
+            done: Boolean(parsed.done),
+            model: targetModel,
+          });
+        }
+      }
+    }
+  } finally {
+    browserWorkerAbortControllers.delete(jobId);
+  }
+
+  return {
+    jobId,
+    fullResponse,
+    tokensGenerated: evalCount ?? tokenChunks,
+    durationMs: Math.round(performance.now() - startedAt),
+    model: targetModel,
+  };
 }
 
 /**
@@ -348,6 +528,8 @@ export async function startSharingMode(params: {
   serverUrl: string;
   nodeName: string;
   existingNodeId: string | null;
+  authToken?: string | null;
+  signedAuth?: { publicKey: string; authTimestamp: number; signature: string } | null;
   specs: HardwareSpecs | null;
   onBrowserHeartbeat?: (payload: HeartbeatPayload) => void;
   onBrowserError?: (message: string) => void;
@@ -357,6 +539,10 @@ export async function startSharingMode(params: {
       serverUrl: params.serverUrl,
       nodeName: params.nodeName,
       existingNodeId: params.existingNodeId,
+      authToken: params.authToken ?? null,
+      publicKey: params.signedAuth?.publicKey ?? null,
+      authTimestamp: params.signedAuth?.authTimestamp ?? null,
+      signature: params.signedAuth?.signature ?? null,
     });
   }
 
@@ -376,6 +562,7 @@ export async function startSharingMode(params: {
       gpuName: specs.gpuName,
       gpuVramGb: specs.gpuVramGb,
       measuredCpuGflops: specs.measuredCpuGflops,
+      ...(params.signedAuth || {}),
     }),
   });
 
@@ -387,13 +574,19 @@ export async function startSharingMode(params: {
     nodeId: string;
     tier: 'S' | 'A' | 'B' | 'C';
     credits: number;
+    authToken?: string;
   };
+  const resolvedToken = reg.authToken || params.authToken || null;
 
   const sendTick = async () => {
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (resolvedToken) {
+        headers['X-Synd-Token'] = resolvedToken;
+      }
       const hbRes = await fetch(`${baseUrl}/heartbeat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ nodeId: reg.nodeId, sharing: true }),
       });
       if (hbRes.ok) {
@@ -418,6 +611,7 @@ export async function startSharingMode(params: {
     credits: reg.credits,
     serverUrl: baseUrl,
     message: 'Sharing Mode attiva (modalita Web Preview).',
+    authToken: resolvedToken,
   };
 }
 
@@ -426,7 +620,8 @@ export async function startSharingMode(params: {
  */
 export async function stopSharingMode(
   serverUrl: string,
-  nodeId: string | null
+  nodeId: string | null,
+  authToken?: string | null
 ): Promise<SharingStatus> {
   if (isTauriRuntime()) {
     return invoke<SharingStatus>('stop_sharing_mode');
@@ -443,9 +638,13 @@ export async function stopSharingMode(
 
   if (nodeId) {
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) {
+        headers['X-Synd-Token'] = authToken;
+      }
       const res = await fetch(`${baseUrl}/heartbeat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ nodeId, sharing: false }),
       });
       if (res.ok) {
@@ -465,18 +664,27 @@ export async function stopSharingMode(
     credits,
     serverUrl: baseUrl,
     message: 'Sharing Mode disattivata.',
+    authToken: authToken ?? null,
   };
 }
 
 /**
- * Registra il nodo al primo avvio (senza attivare necessariamente la Sharing Mode) per ottenere Node ID e Tier.
+ * Registra il nodo al primo avvio (senza attivare necessariamente la Sharing Mode) per ottenere Node ID, Tier e authToken.
  */
 export async function registerNodeOnServer(
   serverUrl: string,
   specs: HardwareSpecs,
   nodeName: string,
-  existingNodeId: string | null
-): Promise<{ nodeId: string; name: string; tier: 'S' | 'A' | 'B' | 'C'; credits: number }> {
+  existingNodeId: string | null,
+  signedAuth?: { publicKey: string; authTimestamp: number; signature: string } | null
+): Promise<{
+  nodeId: string;
+  name: string;
+  tier: 'S' | 'A' | 'B' | 'C';
+  credits: number;
+  authToken?: string;
+  verifiedIdentity?: boolean;
+}> {
   const baseUrl = serverUrl.replace(/\/+$/, '');
   const res = await fetch(`${baseUrl}/register`, {
     method: 'POST',
@@ -490,6 +698,7 @@ export async function registerNodeOnServer(
       gpuName: specs.gpuName,
       gpuVramGb: specs.gpuVramGb,
       measuredCpuGflops: specs.measuredCpuGflops,
+      ...(signedAuth || {}),
     }),
   });
 
@@ -506,6 +715,8 @@ export async function registerNodeOnServer(
 export async function fetchLeaderboardFromServer(serverUrl: string): Promise<{
   leaderboard: LeaderboardEntry[];
   stats: NetworkStats;
+  networkModels?: NetworkModelInfo[];
+  recentSettlements?: TaskSettlement[];
 }> {
   const baseUrl = serverUrl.replace(/\/+$/, '');
   const res = await fetch(`${baseUrl}/leaderboard`);
@@ -523,17 +734,27 @@ export async function subscribeTauriEvents(handlers: {
   onOllamaError: (error: string) => void;
   onHeartbeat: (payload: HeartbeatPayload) => void;
   onSyndError: (error: string) => void;
+  onWorkerChunk?: (payload: WorkerJobChunkPayload) => void;
 }): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
   }
 
-  const unlisteners = await Promise.all([
+  const promises: Array<Promise<UnlistenFn>> = [
     listen<OllamaStreamPayload>('ollama-chunk', (e) => handlers.onOllamaChunk(e.payload)),
     listen<string>('ollama-error', (e) => handlers.onOllamaError(e.payload)),
     listen<HeartbeatPayload>('synd-heartbeat', (e) => handlers.onHeartbeat(e.payload)),
     listen<string>('synd-error', (e) => handlers.onSyndError(e.payload)),
-  ]);
+  ];
+
+  if (handlers.onWorkerChunk) {
+    const workerChunkHandler = handlers.onWorkerChunk;
+    promises.push(
+      listen<WorkerJobChunkPayload>('worker-job-chunk', (e) => workerChunkHandler(e.payload))
+    );
+  }
+
+  const unlisteners = await Promise.all(promises);
 
   return () => {
     for (const unlisten of unlisteners) {

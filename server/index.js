@@ -6,11 +6,27 @@ const cors = require('cors');
 const Database = require('better-sqlite3');
 const { WebSocketServer } = require('ws');
 
-// Configurazione porta e soglie temporali (in millisecondi)
+// Configurazione host/porta, CORS e soglie temporali (in millisecondi)
+const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3001;
+const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '2mb';
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
 const CREDITS_PER_MINUTE = 0.01; // Regola MVP: 0.01 Crediti SYND ogni minuto in Sharing Mode
+const WS_PING_INTERVAL_MS = 25_000; // Keepalive WS per reverse proxy (Cloudflare/Nginx/Railway)
+const AUTH_TIMESTAMP_WINDOW_MS = 300_000; // Finestra replay +/- 5 min per firme /register
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_PER_MIN = 30;
+
+// Regole Task Routing distribuito & accredito proporzionale alla potenza di calcolo usata
+const COMPUTE_RATE_PER_TFLOP_SEC = 0.0001; // 0.0001 SYND per (TFLOPS * secondo)
+const MIN_TASK_COST = 0.0001; // Costo minimo per task remoto completato
+const MIN_CREDITS_TO_ROUTE = 0.0001; // Saldo minimo richiesto per inviare un task sulla rete
+const MIN_NODE_TFLOPS = 0.1; // Soglia minima per dare peso anche a nodi solo CPU
+const PAYLOAD_TIMEOUT_MS = 15_000; // Finestra per ricevere il payload sigillato E2E dopo l'allocazione
+const JOB_TIMEOUT_MS = 120_000; // Timeout massimo per singolo task remoto (120s)
+const TIER_RANK = { S: 4, A: 3, B: 2, C: 1 };
 
 // Inizializzazione database SQLite locale (DB_PATH opzionale per test isolati)
 const dbPath = process.env.DB_PATH || path.join(__dirname, 'db.sqlite');
@@ -39,6 +55,27 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_nodes_credits ON nodes(credits DESC);
   CREATE INDEX IF NOT EXISTS idx_nodes_heartbeat ON nodes(last_heartbeat DESC);
+
+  CREATE TABLE IF NOT EXISTS task_settlements (
+    id TEXT PRIMARY KEY,
+    session_id TEXT,
+    requester_node_id TEXT NOT NULL,
+    worker_node_id TEXT NOT NULL,
+    worker_name TEXT NOT NULL,
+    worker_tier TEXT NOT NULL,
+    model TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT 'draft',
+    worker_tflops REAL NOT NULL,
+    duration_sec REAL NOT NULL,
+    tokens_generated INTEGER NOT NULL DEFAULT 0,
+    compute_units REAL NOT NULL,
+    credits_transferred REAL NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_settlements_created ON task_settlements(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_settlements_requester ON task_settlements(requester_node_id);
+  CREATE INDEX IF NOT EXISTS idx_settlements_worker ON task_settlements(worker_node_id);
 `);
 
 // Migrazione sicura per database esistenti creati prima dell'aggiunta delle metriche calibrate
@@ -48,6 +85,66 @@ if (!existingColumns.has('measured_cpu_gflops')) {
 }
 if (!existingColumns.has('estimated_tflops')) {
   db.exec('ALTER TABLE nodes ADD COLUMN estimated_tflops REAL NOT NULL DEFAULT 0;');
+}
+if (!existingColumns.has('public_key')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN public_key TEXT;');
+}
+if (!existingColumns.has('auth_token_hash')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN auth_token_hash TEXT;');
+}
+
+/**
+ * Calcola hash SHA-256 esadecimale del token di sessione nodo.
+ */
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+/**
+ * Verifica una firma ECDSA P-256 (SHA-256, IEEE P1363) contro chiave pubblica SPKI base64.
+ */
+function verifyEcdsaSignature(publicKeyB64, message, signatureB64) {
+  if (
+    typeof publicKeyB64 !== 'string' ||
+    typeof signatureB64 !== 'string' ||
+    !publicKeyB64.trim() ||
+    !signatureB64.trim()
+  ) {
+    return false;
+  }
+  try {
+    const pubDer = Buffer.from(publicKeyB64.trim(), 'base64');
+    const sigBuf = Buffer.from(signatureB64.trim(), 'base64');
+    const keyObj = crypto.createPublicKey({ key: pubDer, format: 'der', type: 'spki' });
+    return crypto.verify(
+      'sha256',
+      Buffer.from(message, 'utf8'),
+      { key: keyObj, dsaEncoding: 'ieee-p1363' },
+      sigBuf
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verifica che il richiedente possieda il token valido per i nodi con identità firmata.
+ * I nodi legacy senza `public_key` restano compatibili.
+ */
+function verifyNodeAuth(nodeRow, authToken) {
+  if (!nodeRow) return false;
+  if (!nodeRow.public_key) return true;
+  if (typeof authToken !== 'string' || !authToken.trim() || !nodeRow.auth_token_hash) {
+    return false;
+  }
+  try {
+    const providedHash = Buffer.from(hashToken(authToken.trim()), 'hex');
+    const storedHash = Buffer.from(nodeRow.auth_token_hash, 'hex');
+    if (providedHash.length !== storedHash.length) return false;
+    return crypto.timingSafeEqual(providedHash, storedHash);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -169,11 +266,13 @@ const stmtInsertNode = db.prepare(`
   INSERT INTO nodes (
     id, name, cpu_model, cpu_cores, ram_gb, gpu_name, gpu_vram_gb,
     measured_cpu_gflops, estimated_tflops,
-    tier, credits, is_sharing, last_heartbeat, last_credit_at, created_at
+    tier, credits, is_sharing, last_heartbeat, last_credit_at, created_at,
+    public_key, auth_token_hash
   ) VALUES (
     @id, @name, @cpu_model, @cpu_cores, @ram_gb, @gpu_name, @gpu_vram_gb,
     @measured_cpu_gflops, @estimated_tflops,
-    @tier, @credits, @is_sharing, @last_heartbeat, @last_credit_at, @created_at
+    @tier, @credits, @is_sharing, @last_heartbeat, @last_credit_at, @created_at,
+    @public_key, @auth_token_hash
   )
 `);
 const stmtUpdateNodeSpecs = db.prepare(`
@@ -188,6 +287,12 @@ const stmtUpdateNodeSpecs = db.prepare(`
     estimated_tflops = @estimated_tflops,
     tier = @tier,
     last_heartbeat = @last_heartbeat
+  WHERE id = @id
+`);
+const stmtUpdateNodeAuth = db.prepare(`
+  UPDATE nodes SET
+    public_key = @public_key,
+    auth_token_hash = @auth_token_hash
   WHERE id = @id
 `);
 const stmtUpdateHeartbeat = db.prepare(`
@@ -212,6 +317,7 @@ const stmtLeaderboard = db.prepare(`
     tier,
     credits,
     is_sharing,
+    public_key,
     last_heartbeat,
     created_at
   FROM nodes
@@ -238,12 +344,449 @@ const stmtStats = db.prepare(`
   FROM nodes
 `);
 
+// Query per tracciamento settlement proporzionali tra nodi
+const stmtInsertSettlement = db.prepare(`
+  INSERT INTO task_settlements (
+    id, session_id, requester_node_id, worker_node_id, worker_name, worker_tier,
+    model, phase, worker_tflops, duration_sec, tokens_generated,
+    compute_units, credits_transferred, created_at
+  ) VALUES (
+    @id, @session_id, @requester_node_id, @worker_node_id, @worker_name, @worker_tier,
+    @model, @phase, @worker_tflops, @duration_sec, @tokens_generated,
+    @compute_units, @credits_transferred, @created_at
+  )
+`);
+const stmtRecentSettlements = db.prepare(`
+  SELECT
+    id AS jobId,
+    session_id AS sessionId,
+    requester_node_id AS requesterNodeId,
+    worker_node_id AS workerNodeId,
+    worker_name AS workerName,
+    worker_tier AS workerTier,
+    model,
+    phase,
+    worker_tflops AS workerTflops,
+    duration_sec AS durationSec,
+    tokens_generated AS tokensGenerated,
+    compute_units AS computeUnits,
+    credits_transferred AS creditsTransferred,
+    created_at AS createdAt
+  FROM task_settlements
+  ORDER BY created_at DESC
+  LIMIT ?
+`);
+const stmtNodeSettlements = db.prepare(`
+  SELECT
+    id AS jobId,
+    session_id AS sessionId,
+    requester_node_id AS requesterNodeId,
+    worker_node_id AS workerNodeId,
+    worker_name AS workerName,
+    worker_tier AS workerTier,
+    model,
+    phase,
+    worker_tflops AS workerTflops,
+    duration_sec AS durationSec,
+    tokens_generated AS tokensGenerated,
+    compute_units AS computeUnits,
+    credits_transferred AS creditsTransferred,
+    created_at AS createdAt
+  FROM task_settlements
+  WHERE requester_node_id = @nodeId OR worker_node_id = @nodeId
+  ORDER BY created_at DESC
+  LIMIT @limit
+`);
+const stmtSettlementStats = db.prepare(`
+  SELECT
+    COUNT(*) AS totalSettledTasks,
+    COALESCE(SUM(credits_transferred), 0) AS totalComputeCreditsSettled
+  FROM task_settlements
+`);
+const stmtNodeSettlementSummary = db.prepare(`
+  SELECT
+    COALESCE(SUM(CASE WHEN worker_node_id = @nodeId THEN 1 ELSE 0 END), 0) AS jobsServed,
+    COALESCE(SUM(CASE WHEN requester_node_id = @nodeId THEN 1 ELSE 0 END), 0) AS jobsRequested,
+    COALESCE(SUM(CASE WHEN worker_node_id = @nodeId THEN credits_transferred ELSE 0 END), 0) AS creditsEarnedFromCompute,
+    COALESCE(SUM(CASE WHEN requester_node_id = @nodeId THEN credits_transferred ELSE 0 END), 0) AS creditsSpentOnCompute
+  FROM task_settlements
+`);
+const stmtDeductCredits = db.prepare(
+  'UPDATE nodes SET credits = MAX(0, ROUND(credits - @amount, 6)) WHERE id = @id'
+);
+const stmtAddCredits = db.prepare(
+  'UPDATE nodes SET credits = ROUND(credits + @amount, 6) WHERE id = @id'
+);
+
+// Registri in memoria per worker WebSocket attivi, job distribuiti e swarm paralleli
+const activeWorkers = new Map(); // nodeId -> { ws, nodeId, isSharing, ollamaRunning, models, busyJobs: Set<string>, updatedAt }
+const wsToNodeId = new WeakMap(); // WebSocket -> nodeId
+const wsAuthTokens = new WeakMap(); // WebSocket -> authToken
+const activeJobs = new Map(); // jobId -> { jobId, requestId, swarmId?, subtaskId?, subtaskLabel?, sessionId, requesterWs, requesterNodeId, workerWs, workerNodeId, model, phase, startedAt, timeoutHandle }
+const requestIdToJobId = new Map(); // requestId -> jobId
+const activeSwarms = new Map(); // swarmId -> { swarmId, sessionId, requesterWs, requesterNodeId, jobIds: Set<string>, totalSubtasks, results: Array, errors: Array }
+const rateLimitBuckets = new Map(); // nodeId -> number[] timestamps
+
+/**
+ * Rate limiter sliding-window (30 richieste/min per nodo richiedente).
+ */
+function checkRateLimit(nodeId) {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  const recent = (rateLimitBuckets.get(nodeId) || []).filter((ts) => ts >= cutoff);
+  if (recent.length >= RATE_LIMIT_MAX_PER_MIN) {
+    rateLimitBuckets.set(nodeId, recent);
+    return false;
+  }
+  recent.push(now);
+  rateLimitBuckets.set(nodeId, recent);
+  return true;
+}
+
+/**
+ * Confronta il modello richiesto con quelli installati sul worker (gestisce il tag `:latest` implicito di Ollama).
+ */
+function matchWorkerModel(workerModels, requestedModel) {
+  if (!Array.isArray(workerModels) || workerModels.length === 0 || !requestedModel) {
+    return null;
+  }
+  const req = String(requestedModel).trim();
+  if (!req) return null;
+
+  if (workerModels.includes(req)) {
+    return req;
+  }
+  if (!req.includes(':')) {
+    const withLatest = `${req}:latest`;
+    if (workerModels.includes(withLatest)) {
+      return withLatest;
+    }
+  }
+  if (req.endsWith(':latest')) {
+    const base = req.slice(0, -7);
+    if (workerModels.includes(base)) {
+      return base;
+    }
+  }
+  for (const candidate of workerModels) {
+    if (candidate.endsWith(':latest') && candidate.slice(0, -7) === req) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Aggrega i modelli esposti dai worker attualmente pronti sulla rete SYND.
+ */
+function getNetworkModels(excludeNodeId = null) {
+  const modelMap = new Map();
+
+  for (const worker of activeWorkers.values()) {
+    if (
+      !worker.ws ||
+      worker.ws.readyState !== 1 ||
+      !worker.isSharing ||
+      !worker.ollamaRunning
+    ) {
+      continue;
+    }
+    if (excludeNodeId && worker.nodeId === excludeNodeId) {
+      continue;
+    }
+
+    const row = stmtFindNodeById.get(worker.nodeId);
+    if (!row) continue;
+
+    const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+    const tier = row.tier || 'C';
+    const seen = new Set();
+
+    for (const rawModel of worker.models || []) {
+      const modelName = String(rawModel || '').trim();
+      if (!modelName || seen.has(modelName)) continue;
+      seen.add(modelName);
+
+      const prev = modelMap.get(modelName) || {
+        name: modelName,
+        workerCount: 0,
+        maxTier: 'C',
+        totalTflops: 0,
+      };
+      prev.workerCount += 1;
+      prev.totalTflops = Number((prev.totalTflops + tflops).toFixed(2));
+      if ((TIER_RANK[tier] || 0) > (TIER_RANK[prev.maxTier] || 0)) {
+        prev.maxTier = tier;
+      }
+      modelMap.set(modelName, prev);
+    }
+  }
+
+  return Array.from(modelMap.values()).sort(
+    (a, b) => b.workerCount - a.workerCount || b.totalTflops - a.totalTflops
+  );
+}
+
+/**
+ * Seleziona il miglior worker live disponibile per un modello e un richiedente.
+ */
+function selectBestWorker({
+  requesterNodeId,
+  requestedModel,
+  excludeNodeIds = [],
+  requireE2e = false,
+}) {
+  const excludedSet = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds : []);
+  const allCandidates = [];
+  const preferredCandidates = [];
+
+  for (const worker of activeWorkers.values()) {
+    if (
+      !worker.ws ||
+      worker.ws.readyState !== 1 ||
+      !worker.isSharing ||
+      !worker.ollamaRunning
+    ) {
+      continue;
+    }
+    if (requireE2e && !worker.e2ePublicKey) {
+      continue;
+    }
+    if (worker.nodeId === requesterNodeId) {
+      continue;
+    }
+
+    const matchedModel = matchWorkerModel(worker.models, requestedModel);
+    if (!matchedModel) {
+      continue;
+    }
+
+    const row = stmtFindNodeById.get(worker.nodeId);
+    if (!row || !row.is_sharing) {
+      continue;
+    }
+
+    const candidate = {
+      worker,
+      row,
+      matchedModel,
+      busyCount: worker.busyJobs.size,
+      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tierRank: TIER_RANK[row.tier] || 0,
+    };
+
+    allCandidates.push(candidate);
+    if (!excludedSet.has(worker.nodeId)) {
+      preferredCandidates.push(candidate);
+    }
+  }
+
+  const pool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
+  if (pool.length === 0) return null;
+
+  pool.sort(
+    (a, b) =>
+      a.busyCount - b.busyCount ||
+      b.tflops - a.tflops ||
+      b.tierRank - a.tierRank
+  );
+
+  return pool[0];
+}
+
+/**
+ * Seleziona piu' worker distinti simultaneamente per il Parallel Swarm Fan-Out.
+ */
+function selectDistinctWorkers({
+  requesterNodeId,
+  requestedModel,
+  count,
+  autoTrimToWorkers = true,
+  requireE2e = false,
+}) {
+  const candidates = [];
+
+  for (const worker of activeWorkers.values()) {
+    if (
+      !worker.ws ||
+      worker.ws.readyState !== 1 ||
+      !worker.isSharing ||
+      !worker.ollamaRunning
+    ) {
+      continue;
+    }
+    if (requireE2e && !worker.e2ePublicKey) {
+      continue;
+    }
+    if (worker.nodeId === requesterNodeId) {
+      continue;
+    }
+
+    const matchedModel = matchWorkerModel(worker.models, requestedModel);
+    if (!matchedModel) {
+      continue;
+    }
+
+    const row = stmtFindNodeById.get(worker.nodeId);
+    if (!row || !row.is_sharing) {
+      continue;
+    }
+
+    candidates.push({
+      worker,
+      row,
+      matchedModel,
+      busyCount: worker.busyJobs.size,
+      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tierRank: TIER_RANK[row.tier] || 0,
+    });
+  }
+
+  if (candidates.length === 0) return [];
+
+  candidates.sort(
+    (a, b) =>
+      a.busyCount - b.busyCount ||
+      b.tflops - a.tflops ||
+      b.tierRank - a.tierRank
+  );
+
+  if (autoTrimToWorkers || count <= candidates.length) {
+    return candidates.slice(0, Math.min(count, candidates.length));
+  }
+
+  const assigned = [];
+  for (let i = 0; i < count; i += 1) {
+    assigned.push(candidates[i % candidates.length]);
+  }
+  return assigned;
+}
+
+/**
+ * Transazione atomica SQLite per trasferire crediti SYND dal richiedente al worker
+ * in proporzione esatta a (potenza_nodo_TFLOPS * durata_sec).
+ */
+const settleTaskCreditsTx = db.transaction((params) => {
+  const {
+    jobId,
+    sessionId,
+    requesterNodeId,
+    workerNodeId,
+    model,
+    phase,
+    durationSec,
+    tokensGenerated,
+    now,
+  } = params;
+
+  const requester = stmtFindNodeById.get(requesterNodeId);
+  const worker = stmtFindNodeById.get(workerNodeId);
+  if (!requester || !worker) {
+    throw new Error('Nodo richiedente o worker non trovato durante il settlement.');
+  }
+
+  const safeDuration = Math.max(Number(durationSec) || 0, 0.1);
+  const workerTflops = Math.max(Number(worker.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+  const computeUnits = Number((workerTflops * safeDuration).toFixed(4));
+  const rawCost = Math.max(MIN_TASK_COST, computeUnits * COMPUTE_RATE_PER_TFLOP_SEC);
+  const requesterCredits = Math.max(0, Number(requester.credits) || 0);
+  const creditsTransferred = Number(Math.min(rawCost, requesterCredits).toFixed(6));
+
+  if (creditsTransferred > 0) {
+    stmtDeductCredits.run({ id: requesterNodeId, amount: creditsTransferred });
+    stmtAddCredits.run({ id: workerNodeId, amount: creditsTransferred });
+  }
+
+  const updatedRequester = stmtFindNodeById.get(requesterNodeId);
+  const updatedWorker = stmtFindNodeById.get(workerNodeId);
+
+  stmtInsertSettlement.run({
+    id: jobId,
+    session_id: sessionId || null,
+    requester_node_id: requesterNodeId,
+    worker_node_id: workerNodeId,
+    worker_name: worker.name,
+    worker_tier: worker.tier,
+    model,
+    phase: phase || 'draft',
+    worker_tflops: Number(workerTflops.toFixed(2)),
+    duration_sec: Number(safeDuration.toFixed(2)),
+    tokens_generated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
+    compute_units: computeUnits,
+    credits_transferred: creditsTransferred,
+    created_at: now,
+  });
+
+  return {
+    jobId,
+    sessionId: sessionId || null,
+    requesterNodeId,
+    workerNodeId,
+    workerName: worker.name,
+    workerTier: worker.tier,
+    model,
+    phase: phase || 'draft',
+    workerTflops: Number(workerTflops.toFixed(2)),
+    durationSec: Number(safeDuration.toFixed(2)),
+    tokensGenerated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
+    computeUnits,
+    creditsTransferred,
+    requesterBalanceAfter: Number(Number(updatedRequester.credits).toFixed(6)),
+    workerBalanceAfter: Number(Number(updatedWorker.credits).toFixed(6)),
+    createdAt: now,
+  };
+});
+
+/**
+ * Invia un payload JSON sicuro su un socket WebSocket aperto.
+ */
+function sendWsJson(ws, data) {
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify(data));
+  }
+}
+
+/**
+ * Rimuove un job attivo e pulisce timeout e riferimenti.
+ */
+function releaseActiveJob(jobId) {
+  const job = activeJobs.get(jobId);
+  if (!job) return null;
+  if (job.timeoutHandle) {
+    clearTimeout(job.timeoutHandle);
+  }
+  activeJobs.delete(jobId);
+  if (job.requestId) {
+    requestIdToJobId.delete(job.requestId);
+  }
+  const worker = activeWorkers.get(job.workerNodeId);
+  if (worker) {
+    worker.busyJobs.delete(jobId);
+  }
+  return job;
+}
+
 /**
  * Ritorna le statistiche aggregate correnti della rete SYND, inclusa la potenza di calcolo live calibrata.
  */
 function getNetworkStats(now = Date.now()) {
   const cutoff = now - ONLINE_THRESHOLD_MS;
   const row = stmtStats.get({ cutoff });
+  const settlementTotals = stmtSettlementStats.get();
+
+  let readyWorkerNodes = 0;
+  for (const worker of activeWorkers.values()) {
+    if (
+      worker.ws &&
+      worker.ws.readyState === 1 &&
+      worker.isSharing &&
+      worker.ollamaRunning &&
+      Array.isArray(worker.models) &&
+      worker.models.length > 0
+    ) {
+      readyWorkerNodes += 1;
+    }
+  }
 
   const liveCpuCores = Number(row.liveCpuCores) || 0;
   const liveRamGb = Number(Number(row.liveRamGb || 0).toFixed(1));
@@ -261,6 +804,12 @@ function getNetworkStats(now = Date.now()) {
     totalNodes: row.totalNodes,
     onlineNodes: row.onlineNodes,
     sharingNodes: row.sharingNodes,
+    readyWorkerNodes,
+    activeRemoteJobs: activeJobs.size,
+    totalSettledTasks: Number(settlementTotals?.totalSettledTasks || 0),
+    totalComputeCreditsSettled: Number(
+      Number(settlementTotals?.totalComputeCreditsSettled || 0).toFixed(6)
+    ),
     totalCredits: Number(Number(row.totalCredits).toFixed(6)),
     liveCpuCores,
     liveRamGb,
@@ -280,6 +829,16 @@ function getNetworkStats(now = Date.now()) {
  */
 function serializeNode(row, now = Date.now()) {
   const isOnline = now - row.last_heartbeat <= ONLINE_THRESHOLD_MS;
+  const liveWorker = activeWorkers.get(row.id);
+  const workerReady = Boolean(
+    liveWorker &&
+      liveWorker.ws &&
+      liveWorker.ws.readyState === 1 &&
+      liveWorker.isSharing &&
+      liveWorker.ollamaRunning &&
+      liveWorker.models.length > 0
+  );
+
   return {
     nodeId: row.id,
     name: row.name,
@@ -294,17 +853,53 @@ function serializeNode(row, now = Date.now()) {
     credits: Number(Number(row.credits).toFixed(6)),
     isSharing: Boolean(row.is_sharing),
     isOnline,
+    verifiedIdentity: Boolean(row.public_key),
+    e2eReady: Boolean(liveWorker && liveWorker.e2ePublicKey),
+    workerReady,
+    models: liveWorker ? liveWorker.models : [],
+    busyJobs: liveWorker ? liveWorker.busyJobs.size : 0,
     lastHeartbeat: row.last_heartbeat,
     createdAt: row.created_at,
   };
 }
 
+const allowedOrigins =
+  CORS_ORIGIN === '*'
+    ? '*'
+    : CORS_ORIGIN.split(',')
+        .map((o) => o.trim())
+        .filter(Boolean);
+
 const app = express();
-app.use(cors());
-app.use(express.json());
+app.use(
+  cors({
+    origin: allowedOrigins === '*' ? true : allowedOrigins,
+  })
+);
+app.use(express.json({ limit: MAX_BODY_SIZE }));
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
+
+// Keepalive ping/pong ogni 25s per evitare timeout su proxy HTTPS/WSS pubblici
+const wsKeepaliveTimer = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    try {
+      client.ping();
+    } catch {
+      // Ignora errori su socket in chiusura
+    }
+  }
+}, WS_PING_INTERVAL_MS);
+
+server.on('close', () => {
+  clearInterval(wsKeepaliveTimer);
+});
 
 /**
  * Invia in broadcast gli aggiornamenti di stato rete ai client connessi via WebSocket.
@@ -318,6 +913,8 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
     type: eventType,
     stats: getNetworkStats(now),
     leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
+    networkModels: getNetworkModels(),
+    recentSettlements: stmtRecentSettlements.all(15),
     timestamp: now,
   });
 
@@ -328,7 +925,135 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
   }
 }
 
+/**
+ * Finalizza uno Swarm parallelo quando tutte le sue subtask sono completate o fallite.
+ */
+function finalizeSwarmIfDone(swarmId) {
+  const swarm = activeSwarms.get(swarmId);
+  if (!swarm) return;
+
+  if (swarm.results.length + swarm.errors.length < swarm.totalSubtasks) {
+    return;
+  }
+
+  activeSwarms.delete(swarmId);
+
+  if (swarm.results.length === 0) {
+    sendWsJson(swarm.requesterWs, {
+      type: 'swarm-error',
+      swarmId,
+      code: 'ALL_SUBTASKS_FAILED',
+      error: swarm.errors[0]?.error || 'Tutti i nodi dello Swarm hanno restituito un errore.',
+    });
+    return;
+  }
+
+  let totalComputeUnits = 0;
+  let totalCreditsTransferred = 0;
+  for (const res of swarm.results) {
+    totalComputeUnits += res.settlement.computeUnits || 0;
+    totalCreditsTransferred += res.settlement.creditsTransferred || 0;
+  }
+
+  const requesterRow = stmtFindNodeById.get(swarm.requesterNodeId);
+  sendWsJson(swarm.requesterWs, {
+    type: 'swarm-complete',
+    swarmId,
+    results: swarm.results,
+    errors: swarm.errors,
+    totalComputeUnits: Number(totalComputeUnits.toFixed(4)),
+    totalCreditsTransferred: Number(totalCreditsTransferred.toFixed(6)),
+    requesterBalanceAfter: requesterRow
+      ? Number(Number(requesterRow.credits).toFixed(6))
+      : undefined,
+  });
+}
+
+/**
+ * Registra il fallimento di una singola subtask appartenente a uno Swarm.
+ */
+function handleSwarmSubtaskFailure(job, code, error) {
+  const swarm = activeSwarms.get(job.swarmId);
+  if (!swarm) return;
+  swarm.jobIds.delete(job.jobId);
+  swarm.errors.push({
+    subtaskId: job.subtaskId,
+    jobId: job.jobId,
+    code,
+    error,
+  });
+  sendWsJson(job.requesterWs, {
+    type: 'swarm-subtask-error',
+    swarmId: job.swarmId,
+    subtaskId: job.subtaskId,
+    jobId: job.jobId,
+    code,
+    error,
+  });
+  finalizeSwarmIfDone(job.swarmId);
+}
+
+/**
+ * Pulisce lo stato quando un socket WebSocket si disconnette (worker o richiedente).
+ */
+function cleanupWorkerDisconnect(ws) {
+  const disconnectedNodeId = wsToNodeId.get(ws);
+  let stateChanged = false;
+
+  if (disconnectedNodeId) {
+    const existing = activeWorkers.get(disconnectedNodeId);
+    if (existing && existing.ws === ws) {
+      activeWorkers.delete(disconnectedNodeId);
+      stateChanged = true;
+    }
+  }
+
+  for (const [swarmId, swarm] of Array.from(activeSwarms.entries())) {
+    if (swarm.requesterWs === ws) {
+      activeSwarms.delete(swarmId);
+    }
+  }
+
+  for (const [jobId, job] of Array.from(activeJobs.entries())) {
+    if (job.workerWs === ws) {
+      releaseActiveJob(jobId);
+      if (job.swarmId) {
+        handleSwarmSubtaskFailure(
+          job,
+          'WORKER_DISCONNECTED',
+          'Il nodo worker remoto si è disconnesso durante l’elaborazione.'
+        );
+      } else {
+        sendWsJson(job.requesterWs, {
+          type: 'task-error',
+          requestId: job.requestId,
+          jobId,
+          code: 'WORKER_DISCONNECTED',
+          error: 'Il nodo worker remoto si è disconnesso durante l’elaborazione.',
+        });
+      }
+      stateChanged = true;
+    } else if (job.requesterWs === ws) {
+      releaseActiveJob(jobId);
+      sendWsJson(job.workerWs, {
+        type: 'worker-task-cancel',
+        jobId,
+      });
+      stateChanged = true;
+    }
+  }
+
+  if (stateChanged) {
+    broadcastNetworkUpdate('network-update');
+  }
+}
+
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
   const now = Date.now();
   const cutoff = now - ONLINE_THRESHOLD_MS;
   ws.send(
@@ -336,9 +1061,765 @@ wss.on('connection', (ws) => {
       type: 'network-snapshot',
       stats: getNetworkStats(now),
       leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
+      networkModels: getNetworkModels(),
+      recentSettlements: stmtRecentSettlements.all(15),
       timestamp: now,
     })
   );
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.type !== 'string') return;
+
+    // 1. Annuncio capacità worker live
+    if (msg.type === 'worker-hello') {
+      const nodeId = typeof msg.nodeId === 'string' ? msg.nodeId.trim() : '';
+      if (!nodeId) return;
+
+      const nodeRow = stmtFindNodeById.get(nodeId);
+      if (!nodeRow) return;
+
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (!verifyNodeAuth(nodeRow, token)) {
+        sendWsJson(ws, {
+          type: 'auth-error',
+          code: 'UNAUTHORIZED',
+          error: 'Token di autenticazione nodo non valido per worker-hello.',
+        });
+        return;
+      }
+      if (token) {
+        wsAuthTokens.set(ws, token);
+      }
+
+      const models = Array.isArray(msg.models)
+        ? Array.from(new Set(msg.models.map((m) => String(m).trim()).filter(Boolean)))
+        : [];
+      const prev = activeWorkers.get(nodeId);
+      const busyJobs = prev && prev.ws === ws ? prev.busyJobs : new Set();
+
+      const e2ePublicKey =
+        typeof msg.e2ePublicKey === 'string' && msg.e2ePublicKey.trim()
+          ? msg.e2ePublicKey.trim()
+          : null;
+
+      wsToNodeId.set(ws, nodeId);
+      activeWorkers.set(nodeId, {
+        ws,
+        nodeId,
+        isSharing: Boolean(msg.isSharing) && Boolean(nodeRow.is_sharing),
+        ollamaRunning: Boolean(msg.ollamaRunning),
+        models,
+        e2ePublicKey,
+        busyJobs,
+        updatedAt: Date.now(),
+      });
+
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 2. Richiesta di Task Routing singolo da un nodo richiedente
+    if (msg.type === 'task-request') {
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+      const requesterNodeId =
+        typeof msg.requesterNodeId === 'string' ? msg.requesterNodeId.trim() : '';
+      const isE2e = msg.e2e === true;
+      const requesterE2ePublicKey =
+        typeof msg.requesterE2ePublicKey === 'string'
+          ? msg.requesterE2ePublicKey.trim()
+          : '';
+      const prompt = typeof msg.prompt === 'string' ? msg.prompt : '';
+      const requestedModel = typeof msg.model === 'string' ? msg.model.trim() : '';
+
+      if (
+        !requestId ||
+        !requesterNodeId ||
+        !requestedModel ||
+        (isE2e ? !requesterE2ePublicKey : !prompt.trim())
+      ) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'INVALID_REQUEST',
+          error: 'Parametri task-request non validi o incompleti.',
+        });
+        return;
+      }
+
+      const requester = stmtFindNodeById.get(requesterNodeId);
+      if (!requester) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'NODE_NOT_REGISTERED',
+          error: 'Nodo richiedente non registrato sul server SYND.',
+        });
+        return;
+      }
+
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (!verifyNodeAuth(requester, token)) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'UNAUTHORIZED',
+          error: 'Identità nodo non autorizzata (token mancante o non valido).',
+        });
+        return;
+      }
+
+      if (!checkRateLimit(requesterNodeId)) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'RATE_LIMITED',
+          error: 'Limite richieste al minuto superato. Riprova tra qualche secondo.',
+        });
+        return;
+      }
+
+      if ((Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'INSUFFICIENT_CREDITS',
+          error: `Crediti SYND insufficienti (${Number(requester.credits || 0).toFixed(4)} SYND). Attiva la Sharing Mode per accumulare almeno ${MIN_CREDITS_TO_ROUTE} SYND.`,
+        });
+        return;
+      }
+
+      const selected = selectBestWorker({
+        requesterNodeId,
+        requestedModel,
+        excludeNodeIds: msg.excludeNodeIds,
+        requireE2e: isE2e,
+      });
+
+      if (!selected) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: isE2e ? 'NO_E2E_WORKERS_AVAILABLE' : 'NO_WORKERS_AVAILABLE',
+          error: isE2e
+            ? `Nessun nodo worker E2E in Sharing Mode ha il modello '${requestedModel}' disponibile al momento.`
+            : `Nessun nodo worker in Sharing Mode ha il modello '${requestedModel}' disponibile al momento.`,
+        });
+        return;
+      }
+
+      const jobId = crypto.randomUUID();
+      const startedAt = Date.now();
+      const timeoutHandle = setTimeout(() => {
+        const timedOut = releaseActiveJob(jobId);
+        if (!timedOut) return;
+        if (timedOut.state === 'running') {
+          sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+        }
+        sendWsJson(timedOut.requesterWs, {
+          type: 'task-error',
+          requestId: timedOut.requestId,
+          jobId,
+          code: timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+          error:
+            timedOut.state === 'awaiting-payload'
+              ? 'Timeout invio payload cifrato E2E.'
+              : 'Timeout esecuzione task sul nodo remoto.',
+        });
+        broadcastNetworkUpdate('network-update');
+      }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
+
+      selected.worker.busyJobs.add(jobId);
+      activeJobs.set(jobId, {
+        jobId,
+        requestId,
+        sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
+        requesterWs: ws,
+        requesterNodeId,
+        workerWs: selected.worker.ws,
+        workerNodeId: selected.worker.nodeId,
+        model: selected.matchedModel,
+        phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
+        e2e: isE2e,
+        state: isE2e ? 'awaiting-payload' : 'running',
+        requesterE2ePublicKey: isE2e ? requesterE2ePublicKey : null,
+        startedAt,
+        timeoutHandle,
+      });
+      requestIdToJobId.set(requestId, jobId);
+
+      const workerTflops = Math.max(
+        Number(selected.row.estimated_tflops) || 0,
+        MIN_NODE_TFLOPS
+      );
+
+      sendWsJson(ws, {
+        type: 'task-assigned',
+        requestId,
+        jobId,
+        workerNodeId: selected.row.id,
+        workerName: selected.row.name,
+        workerTier: selected.row.tier,
+        workerTflops: Number(workerTflops.toFixed(2)),
+        model: selected.matchedModel,
+        ...(isE2e
+          ? { e2e: true, workerE2ePublicKey: selected.worker.e2ePublicKey }
+          : {}),
+      });
+
+      if (!isE2e) {
+        sendWsJson(selected.worker.ws, {
+          type: 'worker-task-assign',
+          jobId,
+          model: selected.matchedModel,
+          prompt,
+          language: msg.language === 'en' ? 'en' : 'it',
+          systemOverride:
+            typeof msg.systemOverride === 'string' ? msg.systemOverride : undefined,
+          temperature:
+            typeof msg.temperature === 'number' ? msg.temperature : undefined,
+          maxTokens: typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined,
+        });
+      }
+
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 2a. Consegna payload cifrato E2E dopo l'allocazione cieca del worker
+    if (msg.type === 'task-payload') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const job = activeJobs.get(jobId);
+      if (
+        !job ||
+        job.requesterWs !== ws ||
+        !job.e2e ||
+        job.state !== 'awaiting-payload'
+      ) {
+        return;
+      }
+
+      const env = msg.encryptedPayload;
+      if (!env || typeof env.iv !== 'string' || typeof env.ciphertext !== 'string') {
+        releaseActiveJob(jobId);
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId: job.requestId,
+          jobId,
+          code: 'INVALID_ENCRYPTED_PAYLOAD',
+          error: 'Payload E2E mancante o non valido.',
+        });
+        return;
+      }
+
+      if (job.timeoutHandle) {
+        clearTimeout(job.timeoutHandle);
+      }
+      job.state = 'running';
+      job.startedAt = Date.now();
+      job.timeoutHandle = setTimeout(() => {
+        const timedOut = releaseActiveJob(jobId);
+        if (!timedOut) return;
+        sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+        sendWsJson(timedOut.requesterWs, {
+          type: 'task-error',
+          requestId: timedOut.requestId,
+          jobId,
+          code: 'JOB_TIMEOUT',
+          error: 'Timeout esecuzione task sul nodo remoto.',
+        });
+        broadcastNetworkUpdate('network-update');
+      }, JOB_TIMEOUT_MS);
+
+      sendWsJson(job.workerWs, {
+        type: 'worker-task-assign',
+        jobId,
+        model: job.model,
+        e2e: true,
+        requesterE2ePublicKey:
+          typeof msg.requesterE2ePublicKey === 'string' && msg.requesterE2ePublicKey
+            ? msg.requesterE2ePublicKey
+            : job.requesterE2ePublicKey,
+        encryptedPayload: {
+          iv: env.iv,
+          ciphertext: env.ciphertext,
+        },
+      });
+      return;
+    }
+
+    // 2b. Richiesta Parallel Swarm Fan-Out su piu' worker simultanei
+    if (msg.type === 'swarm-request') {
+      const swarmId = typeof msg.swarmId === 'string' ? msg.swarmId.trim() : '';
+      const requesterNodeId =
+        typeof msg.requesterNodeId === 'string' ? msg.requesterNodeId.trim() : '';
+      const requestedModel = typeof msg.model === 'string' ? msg.model.trim() : '';
+      const rawSubtasks = Array.isArray(msg.subtasks) ? msg.subtasks : [];
+      const isE2e = msg.e2e === true;
+
+      if (!swarmId || !requesterNodeId || !requestedModel || rawSubtasks.length === 0) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'INVALID_REQUEST',
+          error: 'Parametri swarm-request non validi o subtasks mancanti.',
+        });
+        return;
+      }
+
+      const requester = stmtFindNodeById.get(requesterNodeId);
+      if (!requester) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'NODE_NOT_REGISTERED',
+          error: 'Nodo richiedente non registrato sul server SYND.',
+        });
+        return;
+      }
+
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (!verifyNodeAuth(requester, token)) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'UNAUTHORIZED',
+          error: 'Identità nodo non autorizzata (token mancante o non valido).',
+        });
+        return;
+      }
+
+      if (!checkRateLimit(requesterNodeId)) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'RATE_LIMITED',
+          error: 'Limite richieste al minuto superato. Riprova tra qualche secondo.',
+        });
+        return;
+      }
+
+      if ((Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'INSUFFICIENT_CREDITS',
+          error: `Crediti SYND insufficienti (${Number(requester.credits || 0).toFixed(4)} SYND).`,
+        });
+        return;
+      }
+
+      const autoTrim = msg.autoTrimToWorkers !== false;
+      const selectedWorkers = selectDistinctWorkers({
+        requesterNodeId,
+        requestedModel,
+        count: rawSubtasks.length,
+        autoTrimToWorkers: autoTrim,
+        requireE2e: isE2e,
+      });
+
+      if (selectedWorkers.length === 0) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: isE2e ? 'NO_E2E_WORKERS_AVAILABLE' : 'NO_WORKERS_AVAILABLE',
+          error: isE2e
+            ? `Nessun nodo worker E2E in Sharing Mode ha il modello '${requestedModel}' disponibile per lo Swarm.`
+            : `Nessun nodo worker in Sharing Mode ha il modello '${requestedModel}' disponibile per lo Swarm.`,
+        });
+        return;
+      }
+
+      const activeSubtasks = rawSubtasks.slice(0, selectedWorkers.length);
+      const swarmState = {
+        swarmId,
+        sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
+        requesterWs: ws,
+        requesterNodeId,
+        e2e: isE2e,
+        jobIds: new Set(),
+        totalSubtasks: activeSubtasks.length,
+        results: [],
+        errors: [],
+      };
+      activeSwarms.set(swarmId, swarmState);
+
+      const assignments = [];
+      const dispatchPayloads = [];
+
+      for (let i = 0; i < activeSubtasks.length; i += 1) {
+        const sub = activeSubtasks[i] || {};
+        const selected = selectedWorkers[i];
+        const subtaskId =
+          typeof sub.subtaskId === 'string' && sub.subtaskId.trim()
+            ? sub.subtaskId.trim()
+            : `branch-${i + 1}`;
+        const subtaskLabel =
+          typeof sub.label === 'string' && sub.label.trim()
+            ? sub.label.trim()
+            : subtaskId;
+        const jobId = crypto.randomUUID();
+        const startedAt = Date.now();
+
+        const timeoutHandle = setTimeout(() => {
+          const timedOut = releaseActiveJob(jobId);
+          if (!timedOut) return;
+          if (timedOut.state === 'running') {
+            sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+          }
+          handleSwarmSubtaskFailure(
+            timedOut,
+            timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+            timedOut.state === 'awaiting-payload'
+              ? 'Timeout invio payload cifrato E2E.'
+              : 'Timeout esecuzione subtask nello Swarm.'
+          );
+          broadcastNetworkUpdate('network-update');
+        }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
+
+        selected.worker.busyJobs.add(jobId);
+        swarmState.jobIds.add(jobId);
+        activeJobs.set(jobId, {
+          jobId,
+          requestId: null,
+          swarmId,
+          subtaskId,
+          subtaskLabel,
+          sessionId: swarmState.sessionId,
+          requesterWs: ws,
+          requesterNodeId,
+          workerWs: selected.worker.ws,
+          workerNodeId: selected.worker.nodeId,
+          model: selected.matchedModel,
+          phase: typeof sub.phase === 'string' ? sub.phase : `swarm-${subtaskId}`,
+          e2e: isE2e,
+          state: isE2e ? 'awaiting-payload' : 'running',
+          requesterE2ePublicKey:
+            typeof sub.requesterE2ePublicKey === 'string'
+              ? sub.requesterE2ePublicKey.trim()
+              : null,
+          startedAt,
+          timeoutHandle,
+        });
+
+        const workerTflops = Math.max(
+          Number(selected.row.estimated_tflops) || 0,
+          MIN_NODE_TFLOPS
+        );
+
+        assignments.push({
+          subtaskId,
+          label: subtaskLabel,
+          jobId,
+          workerNodeId: selected.row.id,
+          workerName: selected.row.name,
+          workerTier: selected.row.tier,
+          workerTflops: Number(workerTflops.toFixed(2)),
+          model: selected.matchedModel,
+          ...(isE2e ? { workerE2ePublicKey: selected.worker.e2ePublicKey } : {}),
+        });
+
+        if (!isE2e) {
+          dispatchPayloads.push({
+            workerWs: selected.worker.ws,
+            payload: {
+              type: 'worker-task-assign',
+              jobId,
+              model: selected.matchedModel,
+              prompt: String(sub.prompt || ''),
+              language: msg.language === 'en' ? 'en' : 'it',
+              systemOverride:
+                typeof sub.systemOverride === 'string' ? sub.systemOverride : undefined,
+              temperature:
+                typeof sub.temperature === 'number' ? sub.temperature : undefined,
+              maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
+            },
+          });
+        }
+      }
+
+      sendWsJson(ws, {
+        type: 'swarm-assigned',
+        swarmId,
+        ...(isE2e ? { e2e: true } : {}),
+        assignments,
+      });
+
+      if (!isE2e) {
+        for (const item of dispatchPayloads) {
+          sendWsJson(item.workerWs, item.payload);
+        }
+      }
+
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 2b-bis. Consegna payload cifrati E2E per tutti i branch dello Swarm
+    if (msg.type === 'swarm-payload') {
+      const swarmId = typeof msg.swarmId === 'string' ? msg.swarmId.trim() : '';
+      const swarm = activeSwarms.get(swarmId);
+      if (!swarm || swarm.requesterWs !== ws || !swarm.e2e || !Array.isArray(msg.payloads)) {
+        return;
+      }
+
+      for (const item of msg.payloads) {
+        const jobId = typeof item?.jobId === 'string' ? item.jobId.trim() : '';
+        const job = activeJobs.get(jobId);
+        if (
+          !job ||
+          job.swarmId !== swarmId ||
+          job.requesterWs !== ws ||
+          job.state !== 'awaiting-payload'
+        ) {
+          continue;
+        }
+        const env = item?.encryptedPayload;
+        if (!env || typeof env.iv !== 'string' || typeof env.ciphertext !== 'string') {
+          releaseActiveJob(jobId);
+          handleSwarmSubtaskFailure(
+            job,
+            'INVALID_ENCRYPTED_PAYLOAD',
+            'Payload cifrato E2E non valido.'
+          );
+          continue;
+        }
+
+        if (job.timeoutHandle) {
+          clearTimeout(job.timeoutHandle);
+        }
+        job.state = 'running';
+        job.startedAt = Date.now();
+        job.timeoutHandle = setTimeout(() => {
+          const timedOut = releaseActiveJob(jobId);
+          if (!timedOut) return;
+          sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+          handleSwarmSubtaskFailure(
+            timedOut,
+            'JOB_TIMEOUT',
+            'Timeout esecuzione subtask nello Swarm.'
+          );
+          broadcastNetworkUpdate('network-update');
+        }, JOB_TIMEOUT_MS);
+
+        sendWsJson(job.workerWs, {
+          type: 'worker-task-assign',
+          jobId,
+          model: job.model,
+          e2e: true,
+          requesterE2ePublicKey:
+            typeof item.requesterE2ePublicKey === 'string' && item.requesterE2ePublicKey
+              ? item.requesterE2ePublicKey
+              : job.requesterE2ePublicKey,
+          encryptedPayload: {
+            iv: env.iv,
+            ciphertext: env.ciphertext,
+          },
+        });
+      }
+      return;
+    }
+
+    // 2c. Cancellazione intero Swarm parallelo
+    if (msg.type === 'swarm-cancel') {
+      const swarmId = typeof msg.swarmId === 'string' ? msg.swarmId.trim() : '';
+      const swarm = activeSwarms.get(swarmId);
+      if (!swarm || swarm.requesterWs !== ws) return;
+
+      activeSwarms.delete(swarmId);
+      for (const jobId of Array.from(swarm.jobIds)) {
+        const job = releaseActiveJob(jobId);
+        if (job) {
+          sendWsJson(job.workerWs, { type: 'worker-task-cancel', jobId });
+        }
+      }
+      sendWsJson(swarm.requesterWs, {
+        type: 'swarm-error',
+        swarmId,
+        code: 'CANCELLED',
+        error: 'Esecuzione Swarm interrotta.',
+      });
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 3. Cancellazione richiesta dal client richiedente
+    if (msg.type === 'task-cancel') {
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+      const jobId = requestIdToJobId.get(requestId);
+      if (!jobId) return;
+      const job = activeJobs.get(jobId);
+      if (!job || job.requesterWs !== ws) return;
+
+      releaseActiveJob(jobId);
+      sendWsJson(job.workerWs, { type: 'worker-task-cancel', jobId });
+      sendWsJson(job.requesterWs, {
+        type: 'task-error',
+        requestId,
+        jobId,
+        code: 'CANCELLED',
+        error: 'Generazione remota interrotta.',
+      });
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 4. Streaming token dal worker verso il richiedente (singolo task o swarm branch)
+    if (msg.type === 'worker-task-chunk') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
+      const job = activeJobs.get(jobId);
+      if (!job || job.workerWs !== ws) return;
+
+      const chunkData = job.e2e
+        ? { e2e: true, encryptedChunk: msg.encryptedChunk || null }
+        : { token: typeof msg.token === 'string' ? msg.token : '' };
+
+      if (job.swarmId) {
+        sendWsJson(job.requesterWs, {
+          type: 'swarm-chunk',
+          swarmId: job.swarmId,
+          subtaskId: job.subtaskId,
+          jobId,
+          ...chunkData,
+          done: Boolean(msg.done),
+          workerNodeId: job.workerNodeId,
+        });
+      } else {
+        sendWsJson(job.requesterWs, {
+          type: 'task-chunk',
+          requestId: job.requestId,
+          jobId,
+          ...chunkData,
+          done: Boolean(msg.done),
+          workerNodeId: job.workerNodeId,
+        });
+      }
+      return;
+    }
+
+    // 5. Completamento job & accredito proporzionale alla potenza di calcolo usata
+    if (msg.type === 'worker-task-complete') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
+      const job = activeJobs.get(jobId);
+      if (!job || job.workerWs !== ws) return;
+
+      releaseActiveJob(jobId);
+      const nowTs = Date.now();
+      const durationSec = Math.max((nowTs - job.startedAt) / 1000, 0.1);
+
+      try {
+        const settlement = settleTaskCreditsTx({
+          jobId,
+          sessionId: job.sessionId,
+          requesterNodeId: job.requesterNodeId,
+          workerNodeId: job.workerNodeId,
+          model: typeof msg.model === 'string' && msg.model ? msg.model : job.model,
+          phase: job.phase,
+          durationSec,
+          tokensGenerated: Number(msg.tokensGenerated) || 0,
+          now: nowTs,
+        });
+
+        const responsePayload = job.e2e
+          ? { e2e: true, encryptedResponse: msg.encryptedResponse || null }
+          : { fullResponse: typeof msg.fullResponse === 'string' ? msg.fullResponse : '' };
+
+        if (job.swarmId) {
+          const swarm = activeSwarms.get(job.swarmId);
+          if (swarm) {
+            swarm.jobIds.delete(jobId);
+            swarm.results.push({
+              subtaskId: job.subtaskId,
+              label: job.subtaskLabel || job.subtaskId,
+              jobId,
+              workerNodeId: job.workerNodeId,
+              workerName: settlement.workerName,
+              workerTier: settlement.workerTier,
+              model: settlement.model,
+              ...responsePayload,
+              settlement,
+            });
+            sendWsJson(job.requesterWs, {
+              type: 'swarm-subtask-complete',
+              swarmId: job.swarmId,
+              subtaskId: job.subtaskId,
+              jobId,
+              ...responsePayload,
+              model: settlement.model,
+              settlement,
+            });
+            finalizeSwarmIfDone(job.swarmId);
+          }
+        } else {
+          sendWsJson(job.requesterWs, {
+            type: 'task-complete',
+            requestId: job.requestId,
+            jobId,
+            ...responsePayload,
+            model: settlement.model,
+            settlement,
+          });
+        }
+
+        broadcastNetworkUpdate('task-settled');
+      } catch (err) {
+        if (job.swarmId) {
+          handleSwarmSubtaskFailure(
+            job,
+            'SETTLEMENT_ERROR',
+            err instanceof Error ? err.message : 'Errore nel settlement crediti.'
+          );
+        } else {
+          sendWsJson(job.requesterWs, {
+            type: 'task-error',
+            requestId: job.requestId,
+            jobId,
+            code: 'SETTLEMENT_ERROR',
+            error: err instanceof Error ? err.message : 'Errore nel settlement crediti.',
+          });
+        }
+      }
+      return;
+    }
+
+    // 6. Errore di esecuzione dal worker
+    if (msg.type === 'worker-task-error') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
+      const job = activeJobs.get(jobId);
+      if (!job || job.workerWs !== ws) return;
+
+      releaseActiveJob(jobId);
+      const errMsg =
+        typeof msg.error === 'string' && msg.error
+          ? msg.error
+          : 'Errore esecuzione Ollama sul nodo worker.';
+
+      if (job.swarmId) {
+        handleSwarmSubtaskFailure(job, 'WORKER_EXECUTION_ERROR', errMsg);
+      } else {
+        sendWsJson(job.requesterWs, {
+          type: 'task-error',
+          requestId: job.requestId,
+          jobId,
+          code: 'WORKER_EXECUTION_ERROR',
+          error: errMsg,
+        });
+      }
+      broadcastNetworkUpdate('network-update');
+    }
+  });
+
+  ws.on('close', () => {
+    cleanupWorkerDisconnect(ws);
+  });
 });
 
 // Endpoint di healthcheck rapido
@@ -347,6 +1828,10 @@ app.get('/health', (_req, res) => {
   const stats = getNetworkStats(now);
   res.json({
     ok: true,
+    protocolVersion: '2.1-swarm-e2e',
+    authEnabled: true,
+    swarmEnabled: true,
+    e2eEnabled: true,
     ...stats,
     timestamp: now,
   });
@@ -355,7 +1840,7 @@ app.get('/health', (_req, res) => {
 /**
  * POST /register
  * Registra un nuovo nodo o aggiorna le specifiche hardware di un nodo esistente.
- * Ritorna Node ID, Tier assegnato e crediti accumulati.
+ * Supporta identita' crittografica anonima ECDSA P-256 + emissione authToken.
  */
 app.post('/register', (req, res) => {
   try {
@@ -368,6 +1853,9 @@ app.post('/register', (req, res) => {
       gpuName,
       gpuVramGb,
       measuredCpuGflops,
+      publicKey,
+      authTimestamp,
+      signature,
     } = req.body || {};
 
     const parsedRam = Number(ramGb);
@@ -389,12 +1877,64 @@ app.post('/register', (req, res) => {
         ? name.trim().slice(0, 64)
         : `SYND-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
+    const hasSignedPayload =
+      typeof publicKey === 'string' &&
+      publicKey.trim().length > 0 &&
+      typeof signature === 'string' &&
+      signature.trim().length > 0 &&
+      Number.isFinite(Number(authTimestamp));
+
+    if (hasSignedPayload) {
+      const tsDiff = Math.abs(now - Number(authTimestamp));
+      if (tsDiff > AUTH_TIMESTAMP_WINDOW_MS) {
+        return res.status(401).json({
+          error: 'Timestamp firma scaduto (fuori dalla finestra di +/- 5 minuti).',
+        });
+      }
+    }
+
     const existing =
       typeof requestedId === 'string' && requestedId.trim().length > 0
         ? stmtFindNodeById.get(requestedId.trim())
         : null;
 
     if (existing) {
+      let issuedAuthToken = null;
+
+      if (existing.public_key) {
+        if (!hasSignedPayload) {
+          return res.status(401).json({
+            error: 'Firma crittografica richiesta per aggiornare questo nodo verificato.',
+          });
+        }
+        const expectedMsg = `register:${existing.id}:${Number(authTimestamp)}`;
+        if (!verifyEcdsaSignature(existing.public_key, expectedMsg, signature)) {
+          return res.status(401).json({
+            error: 'Firma crittografica non valida per questo nodeId.',
+          });
+        }
+        issuedAuthToken = crypto.randomBytes(32).toString('hex');
+        stmtUpdateNodeAuth.run({
+          id: existing.id,
+          public_key: existing.public_key,
+          auth_token_hash: hashToken(issuedAuthToken),
+        });
+      } else if (hasSignedPayload) {
+        // Permette a un nodo legacy di associare la sua prima chiave pubblica verificata
+        const expectedMsg = `register:${existing.id}:${Number(authTimestamp)}`;
+        if (!verifyEcdsaSignature(publicKey, expectedMsg, signature)) {
+          return res.status(401).json({
+            error: 'Firma crittografica non valida.',
+          });
+        }
+        issuedAuthToken = crypto.randomBytes(32).toString('hex');
+        stmtUpdateNodeAuth.run({
+          id: existing.id,
+          public_key: publicKey.trim(),
+          auth_token_hash: hashToken(issuedAuthToken),
+        });
+      }
+
       const nextCores = Number.isFinite(Number(cpuCores)) ? Number(cpuCores) : existing.cpu_cores;
       const nextCpuGflops = parsedCpuGflops > 0 ? parsedCpuGflops : existing.measured_cpu_gflops || 0;
       const nextGpuName = gpuName ? String(gpuName) : null;
@@ -430,7 +1970,22 @@ app.post('/register', (req, res) => {
         measuredCpuGflops: updated.measured_cpu_gflops,
         estimatedTflops: updated.estimated_tflops,
         isSharing: Boolean(updated.is_sharing),
+        verifiedIdentity: Boolean(updated.public_key),
+        ...(issuedAuthToken ? { authToken: issuedAuthToken } : {}),
       });
+    }
+
+    let storedPublicKey = null;
+    let issuedAuthToken = null;
+    if (hasSignedPayload) {
+      const expectedMsg = `register:new:${Number(authTimestamp)}`;
+      if (!verifyEcdsaSignature(publicKey, expectedMsg, signature)) {
+        return res.status(401).json({
+          error: 'Firma crittografica di registrazione non valida.',
+        });
+      }
+      storedPublicKey = publicKey.trim();
+      issuedAuthToken = crypto.randomBytes(32).toString('hex');
     }
 
     const newNodeId = crypto.randomUUID();
@@ -458,6 +2013,8 @@ app.post('/register', (req, res) => {
       last_heartbeat: now,
       last_credit_at: null,
       created_at: now,
+      public_key: storedPublicKey,
+      auth_token_hash: issuedAuthToken ? hashToken(issuedAuthToken) : null,
     });
 
     broadcastNetworkUpdate('node-registered');
@@ -470,6 +2027,8 @@ app.post('/register', (req, res) => {
       measuredCpuGflops: parsedCpuGflops,
       estimatedTflops,
       isSharing: false,
+      verifiedIdentity: Boolean(storedPublicKey),
+      ...(issuedAuthToken ? { authToken: issuedAuthToken } : {}),
     });
   } catch (err) {
     console.error('[POST /register] Errore:', err);
@@ -484,7 +2043,7 @@ app.post('/register', (req, res) => {
  */
 app.post('/heartbeat', (req, res) => {
   try {
-    const { nodeId, sharing } = req.body || {};
+    const { nodeId, sharing, authToken } = req.body || {};
 
     if (!nodeId || typeof nodeId !== 'string') {
       return res.status(400).json({ error: 'nodeId obbligatorio.' });
@@ -494,6 +2053,20 @@ app.post('/heartbeat', (req, res) => {
     if (!node) {
       return res.status(404).json({
         error: 'Nodo non registrato. Eseguire prima POST /register.',
+      });
+    }
+
+    const headerToken = req.headers['x-synd-token'];
+    const resolvedToken =
+      typeof headerToken === 'string' && headerToken.trim()
+        ? headerToken.trim()
+        : typeof authToken === 'string'
+          ? authToken.trim()
+          : '';
+
+    if (!verifyNodeAuth(node, resolvedToken)) {
+      return res.status(401).json({
+        error: 'Token di autenticazione nodo non valido o mancante.',
       });
     }
 
@@ -525,6 +2098,13 @@ app.post('/heartbeat', (req, res) => {
       last_credit_at: nextCreditAt,
     });
 
+    // Sincronizza subito lo stato di sharing del worker WebSocket connesso
+    const liveWorker = activeWorkers.get(node.id);
+    if (liveWorker) {
+      liveWorker.isSharing = isSharingNow;
+      liveWorker.updatedAt = now;
+    }
+
     const stats = getNetworkStats(now);
     broadcastNetworkUpdate('heartbeat');
 
@@ -536,6 +2116,8 @@ app.post('/heartbeat', (req, res) => {
       isSharing: isSharingNow,
       onlineNodes: stats.onlineNodes,
       sharingNodes: stats.sharingNodes,
+      readyWorkerNodes: stats.readyWorkerNodes,
+      activeRemoteJobs: stats.activeRemoteJobs,
       liveCpuCores: stats.liveCpuCores,
       liveRamGb: stats.liveRamGb,
       liveVramGb: stats.liveVramGb,
@@ -569,11 +2151,84 @@ app.get('/leaderboard', (_req, res) => {
     return res.json({
       leaderboard,
       stats,
+      networkModels: getNetworkModels(),
+      recentSettlements: stmtRecentSettlements.all(15),
       timestamp: now,
     });
   } catch (err) {
     console.error('[GET /leaderboard] Errore:', err);
     return res.status(500).json({ error: 'Errore interno nel recupero classifica.' });
+  }
+});
+
+/**
+ * GET /network/workers
+ * Restituisce i worker anonimi pronti ad eseguire task remoti e l'elenco modelli aggregati.
+ */
+app.get('/network/workers', (_req, res) => {
+  try {
+    const now = Date.now();
+    const workers = [];
+    for (const worker of activeWorkers.values()) {
+      if (
+        !worker.ws ||
+        worker.ws.readyState !== 1 ||
+        !worker.isSharing ||
+        !worker.ollamaRunning
+      ) {
+        continue;
+      }
+      const row = stmtFindNodeById.get(worker.nodeId);
+      if (!row) continue;
+      workers.push(serializeNode(row, now));
+    }
+
+    return res.json({
+      workers,
+      networkModels: getNetworkModels(),
+      stats: getNetworkStats(now),
+      timestamp: now,
+    });
+  } catch (err) {
+    console.error('[GET /network/workers] Errore:', err);
+    return res.status(500).json({ error: 'Errore interno nel recupero worker.' });
+  }
+});
+
+/**
+ * GET /settlements
+ * Restituisce gli ultimi accrediti proporzionali (opzionalmente filtrati per nodeId).
+ */
+app.get('/settlements', (req, res) => {
+  try {
+    const nodeId = typeof req.query.nodeId === 'string' ? req.query.nodeId.trim() : '';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+
+    if (nodeId) {
+      const settlements = stmtNodeSettlements.all({ nodeId, limit });
+      const rawSummary = stmtNodeSettlementSummary.get({ nodeId });
+      return res.json({
+        settlements,
+        summary: {
+          jobsServed: Number(rawSummary?.jobsServed || 0),
+          jobsRequested: Number(rawSummary?.jobsRequested || 0),
+          creditsEarnedFromCompute: Number(
+            Number(rawSummary?.creditsEarnedFromCompute || 0).toFixed(6)
+          ),
+          creditsSpentOnCompute: Number(
+            Number(rawSummary?.creditsSpentOnCompute || 0).toFixed(6)
+          ),
+        },
+      });
+    }
+
+    return res.json({
+      settlements: stmtRecentSettlements.all(limit),
+      summary: null,
+    });
+  } catch (err) {
+    console.error('[GET /settlements] Errore:', err);
+    return res.status(500).json({ error: 'Errore interno nel recupero settlements.' });
   }
 });
 
@@ -594,9 +2249,9 @@ app.get('/nodes/:id', (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`[Synd AI Server] Coordinatore attivo su http://localhost:${PORT}`);
-  console.log(`[Synd AI Server] WebSocket attivo su ws://localhost:${PORT}/ws`);
+server.listen(PORT, HOST, () => {
+  console.log(`[Synd AI Server] Coordinatore attivo su http://${HOST}:${PORT}`);
+  console.log(`[Synd AI Server] WebSocket attivo su ws://${HOST}:${PORT}/ws`);
   console.log(`[Synd AI Server] Database SQLite: ${dbPath}`);
 });
 

@@ -1,11 +1,16 @@
 import React from 'react';
 import {
   Activity,
+  ArrowDownLeft,
+  ArrowUpRight,
   Coins,
+  Cpu,
+  Lock,
   Power,
   RefreshCw,
   Server,
   Share2,
+  ShieldCheck,
   Trophy,
   Wifi,
   WifiOff,
@@ -22,8 +27,12 @@ export const NetworkPanel: React.FC = () => {
     isSharing,
     isTogglingShare,
     serverConnected,
+    ollamaStatus,
+    models,
+    activeWorkerJobs,
     leaderboard,
     networkStats,
+    recentSettlements,
     lastHeartbeat,
     networkError,
     toggleSharingMode,
@@ -125,6 +134,23 @@ export const NetworkPanel: React.FC = () => {
               {t.lastHeartbeat} {new Date(lastHeartbeat).toLocaleTimeString(locale)}
             </p>
           )}
+
+          {isSharing && (
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+              {ollamaStatus.running && models.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-300 ring-1 ring-cyan-500/30">
+                  <Cpu className="h-3 w-3" />
+                  {t.workerReadyBadge(models.length)}
+                </span>
+              )}
+              {activeWorkerJobs > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/40">
+                  <Zap className="h-3 w-3 animate-pulse" />
+                  {t.workerBusyBadge(activeWorkerJobs)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Eventuale avviso di errore rete */}
@@ -212,6 +238,87 @@ export const NetworkPanel: React.FC = () => {
               {networkStats.sharingVramGb.toFixed(1)} GB VRAM
             </span>
           </p>
+          <div className="mt-2 flex items-center justify-between border-t border-slate-800/80 pt-2 text-[10px] text-slate-400">
+            <span>
+              {t.readyWorkersLabel}:{' '}
+              <strong className="font-mono text-cyan-300">
+                {networkStats.readyWorkerNodes ?? 0}
+              </strong>
+            </span>
+            <span>
+              {t.activeJobsLabel}:{' '}
+              <strong className="font-mono text-amber-300">
+                {networkStats.activeRemoteJobs ?? 0}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Feed live degli ultimi Task Distribuiti & Accrediti Proporzionali */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+              <Zap className="h-3.5 w-3.5 text-cyan-400" />
+              {t.settlementsTitle}
+            </span>
+            <span className="font-mono text-[10px] text-slate-400">
+              {networkStats.totalSettledTasks ?? recentSettlements.length}
+            </span>
+          </div>
+
+          {recentSettlements.length === 0 ? (
+            <p className="py-2 text-center text-[11px] text-slate-500">
+              {t.settlementsEmpty}
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {recentSettlements.slice(0, 6).map((item) => {
+                const earnedByMe = Boolean(nodeId && item.workerNodeId === nodeId);
+                const spentByMe = Boolean(nodeId && item.requesterNodeId === nodeId);
+                return (
+                  <div
+                    key={item.jobId}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/70 px-2.5 py-1.5 text-[10px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-200">
+                        {item.workerName} • T{item.workerTier} •{' '}
+                        <span className="text-slate-400">{item.model}</span>
+                      </p>
+                      <p className="font-mono text-[9px] text-slate-500">
+                        {item.workerTflops.toFixed(1)} TF × {item.durationSec.toFixed(1)}s ={' '}
+                        {item.computeUnits.toFixed(2)} TF·s
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right font-mono">
+                      {earnedByMe ? (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-300">
+                          <ArrowDownLeft className="h-3 w-3" />+
+                          {item.creditsTransferred.toFixed(4)}
+                        </span>
+                      ) : spentByMe ? (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-amber-300">
+                          <ArrowUpRight className="h-3 w-3" />-
+                          {item.creditsTransferred.toFixed(4)}
+                        </span>
+                      ) : (
+                        <span className="text-cyan-300">
+                          {item.creditsTransferred.toFixed(4)}
+                        </span>
+                      )}
+                      <p className="text-[9px] text-slate-500">
+                        {earnedByMe
+                          ? t.settlementEarned
+                          : spentByMe
+                            ? t.settlementSpent
+                            : t.settlementNetwork}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Leaderboard Nodi Attivi Live */}
@@ -255,8 +362,20 @@ export const NetworkPanel: React.FC = () => {
                         title={entry.isSharing ? t.statusSharing : t.statusOnline}
                       />
                       <div className="min-w-0">
-                        <p className="truncate font-medium text-slate-200">
-                          {entry.name} {isSelf && t.youSuffix}
+                        <p className="flex items-center gap-1 truncate font-medium text-slate-200">
+                          <span className="truncate">
+                            {entry.name} {isSelf && t.youSuffix}
+                          </span>
+                          {entry.verifiedIdentity && (
+                            <span title={t.verifiedIdentityBadge}>
+                              <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-400" />
+                            </span>
+                          )}
+                          {entry.e2eReady && (
+                            <span title={t.workerE2eBadge}>
+                              <Lock className="h-2.5 w-2.5 shrink-0 text-cyan-400" />
+                            </span>
+                          )}
                         </p>
                         <p className="text-[10px] text-slate-500">Tier {entry.tier}</p>
                       </div>

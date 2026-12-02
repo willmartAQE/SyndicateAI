@@ -1,0 +1,1174 @@
+import {
+  Language,
+  LeaderboardEntry,
+  NetworkModelInfo,
+  NetworkStats,
+  NodeTier,
+  TaskSettlement,
+} from '../types';
+import {
+  decryptJsonPayload,
+  deriveJobAesKey,
+  E2eKeyPair,
+  EncryptedEnvelope,
+  encryptJsonPayload,
+  generateEphemeralE2eKeyPair,
+  getOrCreateWorkerE2eKeyPair,
+  isE2eCryptoAvailable,
+} from '../utils/e2eCrypto';
+import {
+  cancelWorkerJob,
+  executeWorkerTask,
+  WorkerJobChunkPayload,
+} from './tauriBridge';
+
+export interface WorkerCapabilities {
+  nodeId: string | null;
+  authToken?: string | null;
+  isSharing: boolean;
+  ollamaRunning: boolean;
+  ollamaUrl: string;
+  models: string[];
+}
+
+export interface NetworkSnapshotHandlers {
+  onNetworkUpdate: (payload: {
+    stats: NetworkStats;
+    leaderboard: LeaderboardEntry[];
+    networkModels: NetworkModelInfo[];
+    recentSettlements: TaskSettlement[];
+  }) => void;
+  onWorkerJobsCountChange?: (activeCount: number) => void;
+  onWorkerJobSettled?: (settlement?: { creditsEarned?: number }) => void;
+}
+
+export interface RemoteTaskAssignedInfo {
+  jobId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  workerTflops: number;
+  model: string;
+  e2eEncrypted: boolean;
+}
+
+export interface DispatchRemoteTaskOptions {
+  sessionId: string;
+  requesterNodeId: string;
+  authToken?: string | null;
+  prompt: string;
+  model: string;
+  language: Language;
+  systemOverride?: string;
+  temperature?: number;
+  maxTokens?: number;
+  phase: 'draft' | 'audit' | 'refine' | 'synthesize';
+  excludeNodeIds?: string[];
+  emitStream: boolean;
+  onAssigned?: (info: RemoteTaskAssignedInfo) => void;
+  onChunk?: (token: string) => void;
+}
+
+export interface RemoteTaskResult {
+  fullResponse: string;
+  model: string;
+  settlement: TaskSettlement;
+  e2eEncrypted: boolean;
+}
+
+export interface SwarmSubtaskInput {
+  subtaskId: string;
+  label: string;
+  prompt: string;
+  systemOverride?: string;
+  temperature?: number;
+  maxTokens?: number;
+  phase?: string;
+}
+
+export interface SwarmAssignmentInfo {
+  subtaskId: string;
+  label: string;
+  jobId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  workerTflops: number;
+  model: string;
+  e2eEncrypted?: boolean;
+}
+
+export interface SwarmSubtaskResult {
+  subtaskId: string;
+  label: string;
+  jobId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  model: string;
+  fullResponse: string;
+  settlement: TaskSettlement;
+}
+
+export interface SwarmTaskResult {
+  swarmId: string;
+  results: SwarmSubtaskResult[];
+  totalComputeUnits: number;
+  totalCreditsTransferred: number;
+  requesterBalanceAfter?: number;
+  e2eEncrypted: boolean;
+}
+
+export interface DispatchSwarmTaskOptions {
+  sessionId: string;
+  requesterNodeId: string;
+  authToken?: string | null;
+  model: string;
+  language: Language;
+  autoTrimToWorkers?: boolean;
+  subtasks: SwarmSubtaskInput[];
+  onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskChunk?: (subtaskId: string, token: string) => void;
+  onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
+  onSubtaskError?: (subtaskId: string, error: string) => void;
+}
+
+interface SealedTaskPayload {
+  prompt: string;
+  language: Language;
+  systemOverride?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+interface PendingOutboundRequest {
+  requestId: string;
+  emitStream: boolean;
+  e2eKeyPair?: E2eKeyPair;
+  sealedPayload: SealedTaskPayload;
+  assignedJobId?: string;
+  e2eEncrypted: boolean;
+  onAssigned?: (info: RemoteTaskAssignedInfo) => void;
+  onChunk?: (token: string) => void;
+  resolve: (result: RemoteTaskResult) => void;
+  reject: (err: Error) => void;
+}
+
+interface PendingSwarmRequest {
+  swarmId: string;
+  language: Language;
+  subtaskMap: Map<
+    string,
+    { input: SwarmSubtaskInput; e2eKeyPair?: E2eKeyPair; jobId?: string }
+  >;
+  assignedJobIds: string[];
+  e2eEncrypted: boolean;
+  decryptedSubtasks: Map<string, SwarmSubtaskResult>;
+  onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskChunk?: (subtaskId: string, token: string) => void;
+  onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
+  onSubtaskError?: (subtaskId: string, error: string) => void;
+  resolve: (result: SwarmTaskResult) => void;
+  reject: (err: Error) => void;
+}
+
+class SyndNetworkClient {
+  private ws: WebSocket | null = null;
+  private serverUrl = 'http://localhost:3001';
+  private reconnectTimer: number | null = null;
+  private disposed = false;
+  private handlers: NetworkSnapshotHandlers | null = null;
+  private capabilities: WorkerCapabilities = {
+    nodeId: null,
+    authToken: null,
+    isSharing: false,
+    ollamaRunning: false,
+    ollamaUrl: 'http://localhost:11434',
+    models: [],
+  };
+  private workerE2eKeyPair: E2eKeyPair | null = null;
+  private pendingRequests = new Map<string, PendingOutboundRequest>();
+  private pendingSwarms = new Map<string, PendingSwarmRequest>();
+  private activeRequestIds = new Set<string>();
+  private activeSwarmIds = new Set<string>();
+  private activeWorkerJobs = new Set<string>();
+
+  // Chiavi AES-256-GCM effimere per singolo job e code FIFO per preservare ordine chunk
+  private workerJobKeys = new Map<string, CryptoKey>();
+  private workerSendQueues = new Map<string, Promise<void>>();
+  private requesterJobKeys = new Map<string, CryptoKey>();
+  private requesterDecryptQueues = new Map<string, Promise<void>>();
+
+  connect(serverUrl: string, handlers: NetworkSnapshotHandlers): () => void {
+    this.serverUrl = serverUrl.replace(/\/+$/, '') || 'http://localhost:3001';
+    this.handlers = handlers;
+    this.disposed = false;
+
+    void getOrCreateWorkerE2eKeyPair().then((kp) => {
+      if (kp) {
+        this.workerE2eKeyPair = kp;
+        this.sendWorkerHello();
+      }
+    });
+
+    this.openSocket();
+
+    return () => {
+      this.disposed = true;
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.failAllPending('Connessione WebSocket chiusa.');
+      this.ws?.close();
+      this.ws = null;
+    };
+  }
+
+  private openSocket() {
+    if (this.disposed) return;
+
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // Ignora errori di chiusura
+      }
+      this.ws = null;
+    }
+
+    const wsUrl = `${this.serverUrl.replace(/^http/i, 'ws')}/ws`;
+    try {
+      const socket = new WebSocket(wsUrl);
+      this.ws = socket;
+
+      socket.onopen = () => {
+        void this.ensureWorkerE2eAndHello();
+      };
+
+      socket.onmessage = (event) => {
+        this.handleMessage(String(event.data));
+      };
+
+      socket.onclose = () => {
+        this.failAllPending('Connessione al server di coordinamento interrotta.');
+        if (!this.disposed) {
+          this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
+        }
+      };
+
+      socket.onerror = () => {
+        // onclose gestisce il reconnect automatico
+      };
+    } catch {
+      if (!this.disposed) {
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
+      }
+    }
+  }
+
+  private async ensureWorkerE2eAndHello() {
+    if (!this.workerE2eKeyPair) {
+      this.workerE2eKeyPair = await getOrCreateWorkerE2eKeyPair();
+    }
+    this.sendWorkerHello();
+  }
+
+  updateWorkerCapabilities(next: WorkerCapabilities) {
+    this.capabilities = {
+      ...next,
+      models: Array.from(new Set(next.models.filter(Boolean))),
+    };
+    void this.ensureWorkerE2eAndHello();
+  }
+
+  forwardWorkerChunk(payload: WorkerJobChunkPayload) {
+    if (!this.activeWorkerJobs.has(payload.jobId)) return;
+
+    const jobKey = this.workerJobKeys.get(payload.jobId);
+    if (jobKey) {
+      const prevQueue = this.workerSendQueues.get(payload.jobId) || Promise.resolve();
+      const nextQueue = prevQueue
+        .then(async () => {
+          const currentKey = this.workerJobKeys.get(payload.jobId);
+          if (!currentKey) return;
+          const encryptedChunk = await encryptJsonPayload(currentKey, payload.jobId, {
+            token: payload.token,
+          });
+          this.sendJson({
+            type: 'worker-task-chunk',
+            jobId: payload.jobId,
+            encryptedChunk,
+            done: payload.done,
+          });
+        })
+        .catch(() => {});
+      this.workerSendQueues.set(payload.jobId, nextQueue);
+      return;
+    }
+
+    this.sendJson({
+      type: 'worker-task-chunk',
+      jobId: payload.jobId,
+      token: payload.token,
+      done: payload.done,
+    });
+  }
+
+  private sendWorkerHello() {
+    if (!this.capabilities.nodeId) return;
+    this.sendJson({
+      type: 'worker-hello',
+      nodeId: this.capabilities.nodeId,
+      authToken: this.capabilities.authToken ?? undefined,
+      isSharing: this.capabilities.isSharing,
+      ollamaRunning: this.capabilities.ollamaRunning,
+      models: this.capabilities.models,
+      e2ePublicKey: this.workerE2eKeyPair?.publicKeyB64 ?? undefined,
+    });
+  }
+
+  private sendJson(payload: unknown): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  private cleanupRequesterJob(jobId?: string) {
+    if (!jobId) return;
+    this.requesterJobKeys.delete(jobId);
+    this.requesterDecryptQueues.delete(jobId);
+  }
+
+  private failAllPending(reason: string) {
+    for (const [reqId, pending] of Array.from(this.pendingRequests.entries())) {
+      this.pendingRequests.delete(reqId);
+      this.cleanupRequesterJob(pending.assignedJobId);
+      pending.reject(new Error(reason));
+    }
+    this.activeRequestIds.clear();
+
+    for (const [swarmId, pending] of Array.from(this.pendingSwarms.entries())) {
+      this.pendingSwarms.delete(swarmId);
+      for (const jobId of pending.assignedJobIds) {
+        this.cleanupRequesterJob(jobId);
+      }
+      pending.reject(new Error(reason));
+    }
+    this.activeSwarmIds.clear();
+  }
+
+  async cancelActiveRemoteTask(): Promise<void> {
+    for (const reqId of Array.from(this.activeRequestIds)) {
+      this.sendJson({
+        type: 'task-cancel',
+        requestId: reqId,
+      });
+    }
+    for (const swarmId of Array.from(this.activeSwarmIds)) {
+      this.sendJson({
+        type: 'swarm-cancel',
+        swarmId,
+      });
+    }
+  }
+
+  async dispatchRemoteTask(
+    options: DispatchRemoteTaskOptions
+  ): Promise<RemoteTaskResult> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error(
+        'Server di coordinamento WebSocket non connesso per il Task Routing.'
+      );
+    }
+
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const useE2e = isE2eCryptoAvailable();
+    const e2eKeyPair = useE2e ? await generateEphemeralE2eKeyPair() : undefined;
+    const sealedPayload: SealedTaskPayload = {
+      prompt: options.prompt,
+      language: options.language,
+      systemOverride: options.systemOverride,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+    };
+
+    return new Promise<RemoteTaskResult>((resolve, reject) => {
+      this.activeRequestIds.add(requestId);
+      this.pendingRequests.set(requestId, {
+        requestId,
+        emitStream: options.emitStream,
+        e2eKeyPair,
+        sealedPayload,
+        e2eEncrypted: false,
+        onAssigned: options.onAssigned,
+        onChunk: options.onChunk,
+        resolve,
+        reject,
+      });
+
+      const sent = this.sendJson(
+        e2eKeyPair
+          ? {
+              type: 'task-request',
+              requestId,
+              sessionId: options.sessionId,
+              requesterNodeId: options.requesterNodeId,
+              authToken: options.authToken ?? this.capabilities.authToken ?? undefined,
+              model: options.model,
+              language: options.language,
+              phase: options.phase,
+              excludeNodeIds: options.excludeNodeIds || [],
+              e2e: true,
+              requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
+            }
+          : {
+              type: 'task-request',
+              requestId,
+              sessionId: options.sessionId,
+              requesterNodeId: options.requesterNodeId,
+              authToken: options.authToken ?? this.capabilities.authToken ?? undefined,
+              prompt: options.prompt,
+              model: options.model,
+              language: options.language,
+              systemOverride: options.systemOverride,
+              temperature: options.temperature,
+              maxTokens: options.maxTokens,
+              phase: options.phase,
+              excludeNodeIds: options.excludeNodeIds || [],
+            }
+      );
+
+      if (!sent) {
+        this.pendingRequests.delete(requestId);
+        this.activeRequestIds.delete(requestId);
+        reject(new Error('Impossibile inviare la richiesta sulla rete SYND.'));
+      }
+    });
+  }
+
+  async dispatchSwarmTask(options: DispatchSwarmTaskOptions): Promise<SwarmTaskResult> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error(
+        'Server di coordinamento WebSocket non connesso per lo Swarm.'
+      );
+    }
+
+    const swarmId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `swarm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const useE2e = isE2eCryptoAvailable();
+    const subtaskMap = new Map<
+      string,
+      { input: SwarmSubtaskInput; e2eKeyPair?: E2eKeyPair; jobId?: string }
+    >();
+
+    const wireSubtasks: Array<Record<string, unknown> | SwarmSubtaskInput> = [];
+    for (const sub of options.subtasks) {
+      const e2eKeyPair = useE2e ? await generateEphemeralE2eKeyPair() : undefined;
+      subtaskMap.set(sub.subtaskId, { input: sub, e2eKeyPair });
+      wireSubtasks.push(
+        e2eKeyPair
+          ? {
+              subtaskId: sub.subtaskId,
+              label: sub.label,
+              phase: sub.phase,
+              requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
+            }
+          : sub
+      );
+    }
+
+    return new Promise<SwarmTaskResult>((resolve, reject) => {
+      this.activeSwarmIds.add(swarmId);
+      this.pendingSwarms.set(swarmId, {
+        swarmId,
+        language: options.language,
+        subtaskMap,
+        assignedJobIds: [],
+        e2eEncrypted: false,
+        decryptedSubtasks: new Map(),
+        onAssigned: options.onAssigned,
+        onSubtaskChunk: options.onSubtaskChunk,
+        onSubtaskComplete: options.onSubtaskComplete,
+        onSubtaskError: options.onSubtaskError,
+        resolve,
+        reject,
+      });
+
+      const sent = this.sendJson({
+        type: 'swarm-request',
+        swarmId,
+        sessionId: options.sessionId,
+        requesterNodeId: options.requesterNodeId,
+        authToken: options.authToken ?? this.capabilities.authToken ?? undefined,
+        model: options.model,
+        language: options.language,
+        autoTrimToWorkers: options.autoTrimToWorkers ?? true,
+        ...(useE2e ? { e2e: true } : {}),
+        subtasks: wireSubtasks,
+      });
+
+      if (!sent) {
+        this.pendingSwarms.delete(swarmId);
+        this.activeSwarmIds.delete(swarmId);
+        reject(new Error('Impossibile inviare la richiesta Swarm sulla rete SYND.'));
+      }
+    });
+  }
+
+  private handleMessage(raw: string) {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = typeof msg.type === 'string' ? msg.type : '';
+
+    if (
+      type === 'network-snapshot' ||
+      type === 'network-update' ||
+      type === 'task-settled'
+    ) {
+      const stats = msg.stats as NetworkStats | undefined;
+      const leaderboard = msg.leaderboard as LeaderboardEntry[] | undefined;
+      const networkModels = (msg.networkModels as NetworkModelInfo[] | undefined) || [];
+      const recentSettlements =
+        (msg.recentSettlements as TaskSettlement[] | undefined) || [];
+
+      if (stats && leaderboard) {
+        this.handlers?.onNetworkUpdate({
+          stats,
+          leaderboard,
+          networkModels,
+          recentSettlements,
+        });
+      }
+      return;
+    }
+
+    if (type === 'task-assigned') {
+      void this.handleTaskAssigned(msg);
+      return;
+    }
+
+    if (type === 'task-chunk') {
+      this.handleTaskChunk(msg);
+      return;
+    }
+
+    if (type === 'task-complete') {
+      void this.handleTaskComplete(msg);
+      return;
+    }
+
+    if (type === 'task-error') {
+      const reqId = String(msg.requestId || '');
+      const pending = this.pendingRequests.get(reqId);
+      if (!pending) return;
+
+      this.pendingRequests.delete(reqId);
+      this.activeRequestIds.delete(reqId);
+      this.cleanupRequesterJob(pending.assignedJobId);
+      pending.reject(new Error(String(msg.error || 'Errore durante il task remoto.')));
+      return;
+    }
+
+    if (type === 'swarm-assigned') {
+      void this.handleSwarmAssigned(msg);
+      return;
+    }
+
+    if (type === 'swarm-chunk') {
+      this.handleSwarmChunk(msg);
+      return;
+    }
+
+    if (type === 'swarm-subtask-complete') {
+      void this.handleSwarmSubtaskComplete(msg);
+      return;
+    }
+
+    if (type === 'swarm-subtask-error') {
+      const swarmId = String(msg.swarmId || '');
+      const pending = this.pendingSwarms.get(swarmId);
+      if (pending) {
+        this.cleanupRequesterJob(String(msg.jobId || ''));
+        pending.onSubtaskError?.(
+          String(msg.subtaskId || ''),
+          String(msg.error || 'Subtask error')
+        );
+      }
+      return;
+    }
+
+    if (type === 'swarm-complete') {
+      void this.handleSwarmComplete(msg);
+      return;
+    }
+
+    if (type === 'swarm-error') {
+      const swarmId = String(msg.swarmId || '');
+      const pending = this.pendingSwarms.get(swarmId);
+      if (!pending) return;
+
+      this.pendingSwarms.delete(swarmId);
+      this.activeSwarmIds.delete(swarmId);
+      for (const jobId of pending.assignedJobIds) {
+        this.cleanupRequesterJob(jobId);
+      }
+      pending.reject(new Error(String(msg.error || 'Errore esecuzione Swarm.')));
+      return;
+    }
+
+    if (type === 'worker-task-assign') {
+      void this.handleIncomingWorkerTask(msg);
+      return;
+    }
+
+    if (type === 'worker-task-cancel') {
+      const jobId = String(msg.jobId || '');
+      if (jobId) {
+        this.activeWorkerJobs.delete(jobId);
+        this.workerJobKeys.delete(jobId);
+        this.workerSendQueues.delete(jobId);
+        this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
+        void cancelWorkerJob(jobId);
+      }
+    }
+  }
+
+  private async handleTaskAssigned(msg: Record<string, unknown>) {
+    const reqId = String(msg.requestId || '');
+    const pending = this.pendingRequests.get(reqId);
+    if (!pending) return;
+
+    const jobId = String(msg.jobId || '');
+    const isE2e = msg.e2e === true && typeof msg.workerE2ePublicKey === 'string';
+    pending.assignedJobId = jobId;
+    pending.e2eEncrypted = isE2e;
+
+    if (isE2e && pending.e2eKeyPair) {
+      try {
+        const aesKey = await deriveJobAesKey(
+          pending.e2eKeyPair.privateKey,
+          String(msg.workerE2ePublicKey),
+          jobId
+        );
+        this.requesterJobKeys.set(jobId, aesKey);
+        this.requesterDecryptQueues.set(jobId, Promise.resolve());
+
+        const encryptedPayload = await encryptJsonPayload(
+          aesKey,
+          jobId,
+          pending.sealedPayload
+        );
+        this.sendJson({
+          type: 'task-payload',
+          requestId: reqId,
+          jobId,
+          requesterE2ePublicKey: pending.e2eKeyPair.publicKeyB64,
+          encryptedPayload,
+        });
+      } catch (err) {
+        this.pendingRequests.delete(reqId);
+        this.activeRequestIds.delete(reqId);
+        this.cleanupRequesterJob(jobId);
+        pending.reject(
+          err instanceof Error
+            ? err
+            : new Error('Errore nella cifratura E2E del payload.')
+        );
+        return;
+      }
+    }
+
+    pending.onAssigned?.({
+      jobId,
+      workerNodeId: String(msg.workerNodeId || ''),
+      workerName: String(msg.workerName || ''),
+      workerTier: (msg.workerTier as NodeTier) || 'C',
+      workerTflops: Number(msg.workerTflops || 0),
+      model: String(msg.model || ''),
+      e2eEncrypted: isE2e,
+    });
+  }
+
+  private handleTaskChunk(msg: Record<string, unknown>) {
+    const reqId = String(msg.requestId || '');
+    const pending = this.pendingRequests.get(reqId);
+    if (!pending || !pending.emitStream) return;
+
+    if (msg.e2e === true && msg.encryptedChunk) {
+      const jobId = String(msg.jobId || pending.assignedJobId || '');
+      const env = msg.encryptedChunk as EncryptedEnvelope;
+      const prevQueue = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
+      const nextQueue = prevQueue
+        .then(async () => {
+          const aesKey = this.requesterJobKeys.get(jobId);
+          if (!aesKey) return;
+          const decrypted = await decryptJsonPayload<{ token: string }>(
+            aesKey,
+            jobId,
+            env
+          );
+          if (decrypted.token) {
+            pending.onChunk?.(decrypted.token);
+          }
+        })
+        .catch(() => {});
+      this.requesterDecryptQueues.set(jobId, nextQueue);
+      return;
+    }
+
+    const token = typeof msg.token === 'string' ? msg.token : '';
+    if (token) {
+      pending.onChunk?.(token);
+    }
+  }
+
+  private async handleTaskComplete(msg: Record<string, unknown>) {
+    const reqId = String(msg.requestId || '');
+    const pending = this.pendingRequests.get(reqId);
+    if (!pending) return;
+
+    this.pendingRequests.delete(reqId);
+    this.activeRequestIds.delete(reqId);
+
+    const jobId = String(msg.jobId || pending.assignedJobId || '');
+
+    try {
+      const queue = this.requesterDecryptQueues.get(jobId);
+      if (queue) {
+        await queue;
+      }
+
+      let fullResponse = String(msg.fullResponse || '');
+      if (msg.e2e === true && msg.encryptedResponse) {
+        const aesKey = this.requesterJobKeys.get(jobId);
+        if (!aesKey) {
+          throw new Error('Chiave E2E mancante per decifrare la risposta.');
+        }
+        const decrypted = await decryptJsonPayload<{ fullResponse: string }>(
+          aesKey,
+          jobId,
+          msg.encryptedResponse as EncryptedEnvelope
+        );
+        fullResponse = decrypted.fullResponse || '';
+      }
+
+      pending.resolve({
+        fullResponse,
+        model: String(msg.model || ''),
+        settlement: msg.settlement as TaskSettlement,
+        e2eEncrypted: pending.e2eEncrypted || msg.e2e === true,
+      });
+    } catch (err) {
+      pending.reject(
+        err instanceof Error
+          ? err
+          : new Error('Impossibile decifrare la risposta E2E.')
+      );
+    } finally {
+      this.cleanupRequesterJob(jobId);
+    }
+  }
+
+  private async handleSwarmAssigned(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    if (!pending || !Array.isArray(msg.assignments)) return;
+
+    const rawAssignments = msg.assignments as Array<
+      SwarmAssignmentInfo & { workerE2ePublicKey?: string }
+    >;
+    const isE2e = msg.e2e === true;
+    pending.e2eEncrypted = isE2e;
+
+    if (isE2e) {
+      try {
+        const sealedPayloads = [];
+        for (const a of rawAssignments) {
+          const entry = pending.subtaskMap.get(a.subtaskId);
+          if (!entry || !entry.e2eKeyPair || !a.workerE2ePublicKey) {
+            throw new Error(`Chiave E2E worker mancante per branch ${a.subtaskId}.`);
+          }
+          entry.jobId = a.jobId;
+          pending.assignedJobIds.push(a.jobId);
+
+          const aesKey = await deriveJobAesKey(
+            entry.e2eKeyPair.privateKey,
+            a.workerE2ePublicKey,
+            a.jobId
+          );
+          this.requesterJobKeys.set(a.jobId, aesKey);
+          this.requesterDecryptQueues.set(a.jobId, Promise.resolve());
+
+          const encryptedPayload = await encryptJsonPayload<SealedTaskPayload>(
+            aesKey,
+            a.jobId,
+            {
+              prompt: entry.input.prompt,
+              language: pending.language,
+              systemOverride: entry.input.systemOverride,
+              temperature: entry.input.temperature,
+              maxTokens: entry.input.maxTokens,
+            }
+          );
+
+          sealedPayloads.push({
+            subtaskId: a.subtaskId,
+            jobId: a.jobId,
+            requesterE2ePublicKey: entry.e2eKeyPair.publicKeyB64,
+            encryptedPayload,
+          });
+        }
+
+        this.sendJson({
+          type: 'swarm-payload',
+          swarmId,
+          payloads: sealedPayloads,
+        });
+      } catch (err) {
+        this.pendingSwarms.delete(swarmId);
+        this.activeSwarmIds.delete(swarmId);
+        for (const jobId of pending.assignedJobIds) {
+          this.cleanupRequesterJob(jobId);
+        }
+        pending.reject(
+          err instanceof Error
+            ? err
+            : new Error('Errore nella cifratura E2E dello Swarm.')
+        );
+        return;
+      }
+    } else {
+      for (const a of rawAssignments) {
+        pending.assignedJobIds.push(a.jobId);
+      }
+    }
+
+    pending.onAssigned?.(
+      rawAssignments.map((a) => ({
+        ...a,
+        e2eEncrypted: isE2e,
+      }))
+    );
+  }
+
+  private handleSwarmChunk(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    if (!pending) return;
+
+    const subtaskId = String(msg.subtaskId || '');
+    if (!subtaskId) return;
+
+    if (msg.e2e === true && msg.encryptedChunk) {
+      const jobId = String(msg.jobId || '');
+      const env = msg.encryptedChunk as EncryptedEnvelope;
+      const prevQueue = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
+      const nextQueue = prevQueue
+        .then(async () => {
+          const aesKey = this.requesterJobKeys.get(jobId);
+          if (!aesKey) return;
+          const dec = await decryptJsonPayload<{ token: string }>(aesKey, jobId, env);
+          if (dec.token) {
+            pending.onSubtaskChunk?.(subtaskId, dec.token);
+          }
+        })
+        .catch(() => {});
+      this.requesterDecryptQueues.set(jobId, nextQueue);
+      return;
+    }
+
+    const token = typeof msg.token === 'string' ? msg.token : '';
+    if (token) {
+      pending.onSubtaskChunk?.(subtaskId, token);
+    }
+  }
+
+  private async handleSwarmSubtaskComplete(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    if (!pending) return;
+
+    const jobId = String(msg.jobId || '');
+    const settlement = msg.settlement as TaskSettlement;
+    let fullResponse = String(msg.fullResponse || '');
+
+    try {
+      const queue = this.requesterDecryptQueues.get(jobId);
+      if (queue) {
+        await queue;
+      }
+      if (msg.e2e === true && msg.encryptedResponse) {
+        const aesKey = this.requesterJobKeys.get(jobId);
+        if (aesKey) {
+          const dec = await decryptJsonPayload<{ fullResponse: string }>(
+            aesKey,
+            jobId,
+            msg.encryptedResponse as EncryptedEnvelope
+          );
+          fullResponse = dec.fullResponse || '';
+        }
+      }
+    } catch {
+      // Fallback gestito in handleSwarmComplete se necessario
+    }
+
+    const subResult: SwarmSubtaskResult = {
+      subtaskId: String(msg.subtaskId || ''),
+      label:
+        pending.subtaskMap.get(String(msg.subtaskId || ''))?.input.label ||
+        String(msg.subtaskId || ''),
+      jobId,
+      workerNodeId: settlement?.workerNodeId || '',
+      workerName: settlement?.workerName || '',
+      workerTier: (settlement?.workerTier as NodeTier) || 'C',
+      model: String(msg.model || ''),
+      fullResponse,
+      settlement,
+    };
+
+    pending.decryptedSubtasks.set(jobId, subResult);
+    pending.onSubtaskComplete?.(subResult);
+  }
+
+  private async handleSwarmComplete(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    if (!pending) return;
+
+    this.pendingSwarms.delete(swarmId);
+    this.activeSwarmIds.delete(swarmId);
+
+    const rawResults =
+      (msg.results as Array<
+        SwarmSubtaskResult & {
+          e2e?: boolean;
+          encryptedResponse?: EncryptedEnvelope | null;
+        }
+      >) || [];
+
+    try {
+      const finalResults: SwarmSubtaskResult[] = [];
+      for (const r of rawResults) {
+        const cached = pending.decryptedSubtasks.get(r.jobId);
+        if (cached && cached.fullResponse) {
+          finalResults.push(cached);
+          continue;
+        }
+
+        const queue = this.requesterDecryptQueues.get(r.jobId);
+        if (queue) {
+          await queue;
+        }
+
+        let fullResponse = r.fullResponse || '';
+        if ((r.e2e || pending.e2eEncrypted) && r.encryptedResponse) {
+          const aesKey = this.requesterJobKeys.get(r.jobId);
+          if (!aesKey) {
+            throw new Error(`Chiave E2E mancante per branch ${r.subtaskId}.`);
+          }
+          const dec = await decryptJsonPayload<{ fullResponse: string }>(
+            aesKey,
+            r.jobId,
+            r.encryptedResponse
+          );
+          fullResponse = dec.fullResponse || '';
+        }
+
+        finalResults.push({
+          subtaskId: r.subtaskId,
+          label: r.label,
+          jobId: r.jobId,
+          workerNodeId: r.workerNodeId,
+          workerName: r.workerName,
+          workerTier: r.workerTier,
+          model: r.model,
+          fullResponse,
+          settlement: r.settlement,
+        });
+      }
+
+      pending.resolve({
+        swarmId,
+        results: finalResults,
+        totalComputeUnits: Number(msg.totalComputeUnits || 0),
+        totalCreditsTransferred: Number(msg.totalCreditsTransferred || 0),
+        requesterBalanceAfter:
+          typeof msg.requesterBalanceAfter === 'number'
+            ? msg.requesterBalanceAfter
+            : undefined,
+        e2eEncrypted: pending.e2eEncrypted,
+      });
+    } catch (err) {
+      pending.reject(
+        err instanceof Error
+          ? err
+          : new Error('Errore nella decifratura E2E dello Swarm.')
+      );
+    } finally {
+      for (const jobId of pending.assignedJobIds) {
+        this.cleanupRequesterJob(jobId);
+      }
+    }
+  }
+
+  private async handleIncomingWorkerTask(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    const model = String(msg.model || '');
+    const isE2e = msg.e2e === true;
+    if (!jobId || !model) return;
+
+    if (!this.capabilities.isSharing || !this.capabilities.ollamaRunning) {
+      this.sendJson({
+        type: 'worker-task-error',
+        jobId,
+        error: 'Worker non disponibile (Sharing Mode disattivata o Ollama offline).',
+      });
+      return;
+    }
+
+    let prompt = String(msg.prompt || '');
+    let language: Language = msg.language === 'en' ? 'en' : 'it';
+    let systemOverride =
+      typeof msg.systemOverride === 'string' ? msg.systemOverride : undefined;
+    let temperature =
+      typeof msg.temperature === 'number' ? msg.temperature : undefined;
+    let maxTokens = typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined;
+
+    if (isE2e) {
+      if (
+        !this.workerE2eKeyPair ||
+        typeof msg.requesterE2ePublicKey !== 'string' ||
+        !msg.encryptedPayload
+      ) {
+        this.sendJson({
+          type: 'worker-task-error',
+          jobId,
+          error: 'Chiave o payload E2E mancante sul worker.',
+        });
+        return;
+      }
+
+      try {
+        const aesKey = await deriveJobAesKey(
+          this.workerE2eKeyPair.privateKey,
+          msg.requesterE2ePublicKey,
+          jobId
+        );
+        const decrypted = await decryptJsonPayload<SealedTaskPayload>(
+          aesKey,
+          jobId,
+          msg.encryptedPayload as EncryptedEnvelope
+        );
+        prompt = decrypted.prompt || '';
+        language = decrypted.language === 'en' ? 'en' : 'it';
+        systemOverride = decrypted.systemOverride;
+        temperature = decrypted.temperature;
+        maxTokens = decrypted.maxTokens;
+
+        this.workerJobKeys.set(jobId, aesKey);
+        this.workerSendQueues.set(jobId, Promise.resolve());
+      } catch (err) {
+        this.sendJson({
+          type: 'worker-task-error',
+          jobId,
+          error:
+            err instanceof Error
+              ? `Decifratura E2E fallita: ${err.message}`
+              : 'Decifratura E2E fallita sul worker.',
+        });
+        return;
+      }
+    }
+
+    if (!prompt.trim()) {
+      this.workerJobKeys.delete(jobId);
+      this.workerSendQueues.delete(jobId);
+      return;
+    }
+
+    this.activeWorkerJobs.add(jobId);
+    this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
+
+    try {
+      const result = await executeWorkerTask({
+        jobId,
+        model,
+        prompt,
+        ollamaUrl: this.capabilities.ollamaUrl,
+        language,
+        systemOverride,
+        temperature,
+        maxTokens,
+        onChunk: (chunk) => {
+          // Modalita' Web Preview: i chunk arrivano dal callback invece che dall'evento Tauri
+          this.forwardWorkerChunk(chunk);
+        },
+      });
+
+      const sendQueue = this.workerSendQueues.get(jobId);
+      if (sendQueue) {
+        await sendQueue;
+      }
+
+      const aesKey = this.workerJobKeys.get(jobId);
+      if (isE2e && aesKey) {
+        const encryptedResponse = await encryptJsonPayload(aesKey, jobId, {
+          fullResponse: result.fullResponse,
+        });
+        this.sendJson({
+          type: 'worker-task-complete',
+          jobId: result.jobId,
+          e2e: true,
+          encryptedResponse,
+          tokensGenerated: result.tokensGenerated,
+          durationMs: result.durationMs,
+          model: result.model,
+        });
+      } else {
+        this.sendJson({
+          type: 'worker-task-complete',
+          jobId: result.jobId,
+          fullResponse: result.fullResponse,
+          tokensGenerated: result.tokensGenerated,
+          durationMs: result.durationMs,
+          model: result.model,
+        });
+      }
+      this.handlers?.onWorkerJobSettled?.();
+    } catch (err) {
+      this.sendJson({
+        type: 'worker-task-error',
+        jobId,
+        error: err instanceof Error ? err.message : 'Errore esecuzione worker Ollama.',
+      });
+    } finally {
+      this.activeWorkerJobs.delete(jobId);
+      this.workerJobKeys.delete(jobId);
+      this.workerSendQueues.delete(jobId);
+      this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
+    }
+  }
+}
+
+export const syndNetworkClient = new SyndNetworkClient();

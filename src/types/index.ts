@@ -4,6 +4,8 @@ export type Language = 'it' | 'en';
 
 export type NodeTier = 'S' | 'A' | 'B' | 'C';
 
+export type RoutingMode = 'local' | 'auto' | 'network' | 'swarm';
+
 export interface OllamaStatus {
   running: boolean;
   version: string | null;
@@ -45,6 +47,7 @@ export interface SharingStatus {
   credits: number;
   serverUrl: string;
   message: string;
+  authToken?: string | null;
 }
 
 export interface HeartbeatPayload {
@@ -55,6 +58,8 @@ export interface HeartbeatPayload {
   isSharing: boolean;
   onlineNodes: number;
   sharingNodes: number;
+  readyWorkerNodes?: number;
+  activeRemoteJobs?: number;
   liveCpuCores: number;
   liveRamGb: number;
   liveVramGb: number;
@@ -66,6 +71,44 @@ export interface HeartbeatPayload {
   sharingMeasuredCpuGflops: number;
   sharingEstimatedTflops: number;
   lastHeartbeat: number;
+}
+
+export interface NetworkModelInfo {
+  name: string;
+  workerCount: number;
+  maxTier: NodeTier;
+  totalTflops: number;
+}
+
+export interface TaskSettlement {
+  jobId: string;
+  sessionId?: string | null;
+  requesterNodeId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  model: string;
+  phase: 'draft' | 'audit' | 'refine' | string;
+  workerTflops: number;
+  durationSec: number;
+  tokensGenerated: number;
+  computeUnits: number;
+  creditsTransferred: number;
+  requesterBalanceAfter?: number;
+  workerBalanceAfter?: number;
+  createdAt: number;
+}
+
+export interface NodeContributionSummary {
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  workerTflops: number;
+  durationSec: number;
+  computeUnits: number;
+  creditsTransferred: number;
+  sharePercent: number;
+  passes: number;
 }
 
 export interface LeaderboardEntry {
@@ -82,6 +125,11 @@ export interface LeaderboardEntry {
   credits: number;
   isSharing: boolean;
   isOnline: boolean;
+  verifiedIdentity?: boolean;
+  e2eReady?: boolean;
+  workerReady?: boolean;
+  models?: string[];
+  busyJobs?: number;
   lastHeartbeat: number;
   createdAt: number;
 }
@@ -90,6 +138,10 @@ export interface NetworkStats {
   totalNodes: number;
   onlineNodes: number;
   sharingNodes: number;
+  readyWorkerNodes?: number;
+  activeRemoteJobs?: number;
+  totalSettledTasks?: number;
+  totalComputeCreditsSettled?: number;
   totalCredits: number;
   liveCpuCores: number;
   liveRamGb: number;
@@ -112,10 +164,30 @@ export interface CodeBlock {
 
 export type DeepLoopLevel = 'off' | 'eco' | 'max';
 
+export interface SwarmBranchProgress {
+  subtaskId: string;
+  label: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  workerTflops: number;
+  status: 'running' | 'done' | 'error';
+  tokensCount: number;
+  durationSec?: number;
+  creditsTransferred?: number;
+  error?: string;
+}
+
 export interface LoopProgress {
-  phase: 'draft' | 'audit' | 'refine';
+  phase: 'draft' | 'audit' | 'refine' | 'swarm' | 'synthesize';
   pass: number;
   maxPasses: number;
+  executionMode?: 'local' | 'network' | 'swarm';
+  e2eEncrypted?: boolean;
+  workerName?: string;
+  workerTier?: NodeTier;
+  workerTflops?: number;
+  swarmBranches?: SwarmBranchProgress[];
 }
 
 export interface LoopSummary {
@@ -126,6 +198,11 @@ export interface LoopSummary {
   durationSec: number;
   auditNotes?: string;
   creditsCost: number;
+  executionMode?: 'local' | 'network' | 'hybrid' | 'swarm';
+  e2eEncrypted?: boolean;
+  contributions?: NodeContributionSummary[];
+  totalComputeUnits?: number;
+  swarmBranchesCount?: number;
 }
 
 export interface ChatMessage {

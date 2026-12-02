@@ -5,17 +5,20 @@ import {
   CheckCircle2,
   Code2,
   Cpu,
+  Globe,
   Loader2,
+  Lock,
   Repeat,
   Send,
   Sparkles,
   Square,
   Trash2,
   User,
+  Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
-import { DeepLoopLevel } from '../types';
+import { DeepLoopLevel, RoutingMode } from '../types';
 
 export const ChatInterface: React.FC = () => {
   const {
@@ -23,14 +26,18 @@ export const ChatInterface: React.FC = () => {
     messages,
     isGenerating,
     deepLoopLevel,
+    routingMode,
     loopProgress,
     streamingContent,
     selectedModel,
     models,
+    networkModels,
+    networkStats,
     ollamaStatus,
     sendPrompt,
     stopGeneration,
     setDeepLoopLevel,
+    setRoutingMode,
     setSelectedModel,
     clearChat,
   } = useAppStore();
@@ -59,15 +66,25 @@ export const ChatInterface: React.FC = () => {
     }
   };
 
-  // Elenco modelli combinato: quelli rilevati localmente piu' i preset di default
+  // Elenco modelli combinato: locali + modelli esposti dai worker sulla rete SYND
   const modelOptions = Array.from(
     new Set([
       selectedModel,
       'codellama:7b',
       'starcoder',
       ...models.map((m) => m.name),
+      ...networkModels.map((nm) => nm.name),
     ])
   ).filter(Boolean);
+
+  const routingOptions: Array<{ value: RoutingMode; label: string }> = [
+    { value: 'local', label: t.routingLocal },
+    { value: 'auto', label: t.routingAuto },
+    { value: 'network', label: t.routingNetwork },
+    { value: 'swarm', label: t.routingSwarm },
+  ];
+
+  const readyWorkerCount = networkStats.readyWorkerNodes ?? 0;
 
   const loopLevels: Array<{ value: DeepLoopLevel; label: string }> = [
     { value: 'off', label: t.deepLoopOff },
@@ -80,7 +97,11 @@ export const ChatInterface: React.FC = () => {
       ? t.phaseDraft
       : loopProgress.phase === 'audit'
         ? t.phaseAudit
-        : t.phaseRefine
+        : loopProgress.phase === 'swarm'
+          ? t.phaseSwarm
+          : loopProgress.phase === 'synthesize'
+            ? t.phaseSynthesize
+            : t.phaseRefine
     : t.inProgress;
 
   return (
@@ -122,13 +143,64 @@ export const ChatInterface: React.FC = () => {
         >
           {modelOptions.map((name) => {
             const installed = models.some((m) => m.name === name);
+            const netInfo = networkModels.find((nm) => nm.name === name);
+            const badges: string[] = [];
+            if (installed) badges.push(t.localBadge);
+            if (netInfo && netInfo.workerCount > 0) {
+              badges.push(t.networkBadge(netInfo.workerCount));
+            }
             return (
               <option key={name} value={name}>
-                {name} {installed ? `• ${t.localBadge}` : ''}
+                {name} {badges.length > 0 ? `• ${badges.join(' | ')}` : ''}
               </option>
             );
           })}
         </select>
+      </div>
+
+      {/* Selettore Task Routing (Locale / Auto / Rete SYND) */}
+      <div
+        className="flex items-center justify-between gap-2 border-b border-slate-800/60 bg-slate-950/35 px-4 py-2"
+        title={t.routingTooltip}
+      >
+        <span className="flex items-center gap-1.5 text-xs text-slate-400">
+          <Globe className="h-3.5 w-3.5 text-cyan-400" />
+          {t.routingLabel}
+        </span>
+
+        <div className="flex items-center gap-1.5">
+          {readyWorkerCount > 0 && (
+            <span className="hidden rounded bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300 xl:inline">
+              {t.routingReadyWorkers(readyWorkerCount)}
+            </span>
+          )}
+          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+            {routingOptions.map((opt) => {
+              const active = routingMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => setRoutingMode(opt.value)}
+                  className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                    active
+                      ? opt.value === 'swarm'
+                        ? 'bg-violet-500 text-white'
+                        : opt.value === 'network'
+                          ? 'bg-cyan-500 text-slate-950'
+                          : opt.value === 'auto'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  } disabled:opacity-50`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Selettore Deep Loop (Inkling-style con Early-Exit per minimo consumo) */}
@@ -217,26 +289,72 @@ export const ChatInterface: React.FC = () => {
                 )}
 
                 {msg.loopSummary && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-700/60 pt-1.5 text-[10px] text-slate-400">
-                    <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 font-medium text-slate-300">
-                      {msg.loopSummary.earlyExit ? (
-                        <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                  <div className="mt-2 space-y-1.5 border-t border-slate-700/60 pt-1.5 text-[10px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 font-medium text-slate-300">
+                        {msg.loopSummary.earlyExit ? (
+                          <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Repeat className="h-3 w-3 text-violet-400" />
+                        )}
+                        {t.passLabel(msg.loopSummary.passesUsed, msg.loopSummary.maxPasses)} •{' '}
+                        {msg.loopSummary.earlyExit
+                          ? t.earlyExitBadge
+                          : msg.loopSummary.enabled
+                            ? t.refinedBadge
+                            : t.directBadge}
+                      </span>
+                      <span className="font-mono text-slate-400">
+                        {msg.loopSummary.durationSec}s
+                      </span>
+                      {msg.loopSummary.creditsCost > 0 ? (
+                        <span className="font-mono text-cyan-300">
+                          {msg.loopSummary.executionMode === 'swarm'
+                            ? t.swarmCreditsSpent(
+                                msg.loopSummary.creditsCost.toFixed(4),
+                                msg.loopSummary.contributions?.length ||
+                                  msg.loopSummary.swarmBranchesCount ||
+                                  1
+                              )
+                            : t.networkCreditsSpent(msg.loopSummary.creditsCost.toFixed(4))}
+                        </span>
                       ) : (
-                        <Repeat className="h-3 w-3 text-violet-400" />
+                        <span className="font-mono text-emerald-400">
+                          {t.zeroCreditsLocal}
+                        </span>
                       )}
-                      {t.passLabel(msg.loopSummary.passesUsed, msg.loopSummary.maxPasses)} •{' '}
-                      {msg.loopSummary.earlyExit
-                        ? t.earlyExitBadge
-                        : msg.loopSummary.enabled
-                          ? t.refinedBadge
-                          : t.directBadge}
-                    </span>
-                    <span className="font-mono text-slate-400">
-                      {msg.loopSummary.durationSec}s
-                    </span>
-                    <span className="font-mono text-emerald-400">
-                      {t.zeroCreditsLocal}
-                    </span>
+                      {msg.loopSummary.e2eEncrypted && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                          <Lock className="h-2.5 w-2.5" />
+                          {t.e2eShortBadge}
+                        </span>
+                      )}
+                    </div>
+
+                    {msg.loopSummary.contributions &&
+                      msg.loopSummary.contributions.length > 0 && (
+                        <div className="rounded-lg bg-slate-900/70 px-2 py-1.5 ring-1 ring-cyan-500/20">
+                          <p className="mb-1 flex items-center gap-1 text-[10px] font-semibold text-cyan-300">
+                            <Zap className="h-3 w-3" />
+                            {t.proportionalSplitTitle}
+                          </p>
+                          <div className="space-y-0.5">
+                            {msg.loopSummary.contributions.map((c) => (
+                              <div
+                                key={c.workerNodeId}
+                                className="flex items-center justify-between gap-2 font-mono text-[10px]"
+                              >
+                                <span className="truncate text-slate-300">
+                                  {c.workerName} (T{c.workerTier} • {c.workerTflops.toFixed(1)} TF)
+                                </span>
+                                <span className="shrink-0 text-emerald-300">
+                                  {c.sharePercent.toFixed(0)}% • +{c.creditsTransferred.toFixed(4)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                   </div>
                 )}
 
@@ -258,11 +376,68 @@ export const ChatInterface: React.FC = () => {
             </div>
             <div className="max-w-[85%] rounded-xl bg-slate-800/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-200 ring-1 ring-cyan-500/30">
               {loopProgress && (
-                <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-md bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200 ring-1 ring-violet-500/30">
-                  <Repeat className="h-3 w-3 animate-pulse text-violet-400" />
-                  <span>
-                    {t.passLabel(loopProgress.pass, loopProgress.maxPasses)} • {activePhaseText}
-                  </span>
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex items-center gap-1.5 rounded-md bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200 ring-1 ring-violet-500/30">
+                    <Repeat className="h-3 w-3 animate-pulse text-violet-400" />
+                    <span>
+                      {t.passLabel(loopProgress.pass, loopProgress.maxPasses)} • {activePhaseText}
+                    </span>
+                  </div>
+                  {(loopProgress.executionMode === 'network' ||
+                    loopProgress.executionMode === 'swarm') &&
+                    loopProgress.workerName && (
+                      <div className="inline-flex items-center gap-1 rounded-md bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 ring-1 ring-cyan-500/30">
+                        <Zap className="h-3 w-3 text-cyan-400" />
+                        <span>
+                          {t.remoteWorkerActive(
+                            loopProgress.workerName,
+                            loopProgress.workerTier || 'C',
+                            loopProgress.workerTflops || 0
+                          )}
+                        </span>
+                      </div>
+                    )}
+                  {loopProgress.e2eEncrypted && (
+                    <div className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+                      <Lock className="h-3 w-3" />
+                      <span>{t.e2eBadge}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {loopProgress?.swarmBranches && loopProgress.swarmBranches.length > 0 && (
+                <div className="mb-2 rounded-lg bg-slate-900/75 p-2 ring-1 ring-violet-500/30">
+                  <p className="mb-1 text-[10px] font-semibold text-violet-300">
+                    {t.swarmParallelLabel}
+                  </p>
+                  <div className="space-y-1">
+                    {loopProgress.swarmBranches.map((b) => (
+                      <div
+                        key={b.subtaskId}
+                        className="flex items-center justify-between gap-2 font-mono text-[10px]"
+                      >
+                        <span className="truncate text-slate-300">
+                          [{b.label}] {b.workerName} (T{b.workerTier})
+                        </span>
+                        <span
+                          className={`shrink-0 ${
+                            b.status === 'done'
+                              ? 'text-emerald-300'
+                              : b.status === 'error'
+                                ? 'text-rose-300'
+                                : 'text-cyan-300'
+                          }`}
+                        >
+                          {b.status === 'done'
+                            ? `✓ +${(b.creditsTransferred || 0).toFixed(4)}`
+                            : b.status === 'error'
+                              ? '✕'
+                              : `${b.tokensCount} tok...`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -314,7 +489,13 @@ export const ChatInterface: React.FC = () => {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isGenerating}
-            placeholder={ollamaStatus.running ? t.placeholderReady : t.placeholderOffline}
+            placeholder={
+              ollamaStatus.running
+                ? t.placeholderReady
+                : routingMode !== 'local' && readyWorkerCount > 0
+                  ? t.placeholderNetworkReady
+                  : t.placeholderOffline
+            }
             className="w-full resize-none bg-transparent px-3 pt-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none disabled:opacity-60"
           />
           <div className="flex items-center justify-between px-3 pb-2 pt-1">

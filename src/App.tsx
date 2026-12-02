@@ -13,16 +13,20 @@ import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { TRANSLATIONS } from './i18n/translations';
+import { syndNetworkClient } from './services/syndNetworkClient';
 import { subscribeTauriEvents } from './services/tauriBridge';
 import { useAppStore } from './store/useAppStore';
-import { LeaderboardEntry, NetworkStats } from './types';
 
 export const App: React.FC = () => {
   const {
     language,
     ollamaStatus,
+    ollamaUrl,
+    models,
     isCheckingOllama,
     serverUrl,
+    nodeId,
+    authToken,
     isSharing,
     credits,
     tier,
@@ -33,6 +37,7 @@ export const App: React.FC = () => {
     appendStreamToken,
     applyHeartbeatPayload,
     applyLiveNetworkUpdate,
+    setActiveWorkerJobs,
     setNetworkError,
     setSettingsOpen,
   } = useAppStore();
@@ -59,6 +64,9 @@ export const App: React.FC = () => {
       onSyndError: (msg) => {
         setNetworkError(msg);
       },
+      onWorkerChunk: (payload) => {
+        syndNetworkClient.forwardWorkerChunk(payload);
+      },
     });
 
     return () => {
@@ -71,41 +79,19 @@ export const App: React.FC = () => {
     setNetworkError,
   ]);
 
-  // Sottoscrizione WebSocket al server di coordinamento per aggiornamenti live della classifica
+  // Connessione WebSocket persistente per Task Routing distribuito, worker jobs e leaderboard live
   useEffect(() => {
-    const wsUrl = serverUrl.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/ws';
-    let ws: WebSocket | null = null;
-    let reconnectTimer: number | null = null;
-    let isDisposed = false;
-
-    const connect = () => {
-      if (isDisposed) return;
-      try {
-        ws = new WebSocket(wsUrl);
-        ws.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data) as {
-              stats?: NetworkStats;
-              leaderboard?: LeaderboardEntry[];
-            };
-            if (data.stats && data.leaderboard) {
-              applyLiveNetworkUpdate(data.stats, data.leaderboard);
-            }
-          } catch {
-            // Ignora payload malformati
-          }
-        };
-        ws.onclose = () => {
-          if (!isDisposed) {
-            reconnectTimer = window.setTimeout(connect, 5000);
-          }
-        };
-      } catch {
-        // Polling fallback se WebSocket non riesce a connettersi
-      }
-    };
-
-    connect();
+    const disconnect = syndNetworkClient.connect(serverUrl, {
+      onNetworkUpdate: ({ stats, leaderboard, networkModels, recentSettlements }) => {
+        applyLiveNetworkUpdate(stats, leaderboard, networkModels, recentSettlements);
+      },
+      onWorkerJobsCountChange: (count) => {
+        setActiveWorkerJobs(count);
+      },
+      onWorkerJobSettled: () => {
+        void refreshLeaderboard();
+      },
+    });
 
     // Aggiornamento periodico di fallback ogni 10 secondi
     const pollTimer = window.setInterval(() => {
@@ -113,12 +99,22 @@ export const App: React.FC = () => {
     }, 10000);
 
     return () => {
-      isDisposed = true;
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.clearInterval(pollTimer);
-      ws?.close();
+      disconnect();
     };
-  }, [serverUrl, applyLiveNetworkUpdate, refreshLeaderboard]);
+  }, [serverUrl, applyLiveNetworkUpdate, setActiveWorkerJobs, refreshLeaderboard]);
+
+  // Annuncia in tempo reale al coordinatore i modelli locali disponibili quando il nodo e' in Sharing Mode
+  useEffect(() => {
+    syndNetworkClient.updateWorkerCapabilities({
+      nodeId,
+      authToken,
+      isSharing,
+      ollamaRunning: ollamaStatus.running,
+      ollamaUrl,
+      models: models.map((m) => m.name),
+    });
+  }, [nodeId, authToken, isSharing, ollamaStatus.running, ollamaUrl, models]);
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
