@@ -10,7 +10,7 @@
 
 ---
 
-**Synd AI** is a cross-platform desktop application (macOS, Windows, Linux) built with **Tauri v2**, **React 18**, **Rust**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
+**Synd AI** is a cross-platform desktop application (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React 18**, **Rust**, **Node.js**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
 
 ---
 
@@ -24,79 +24,329 @@ Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute c
 - **Local vs Network Privacy**: In **Local** mode (or **Auto** when the model is installed locally), prompts, chat history, and generated code stay **100% local** on your machine via Ollama. When using **SYND Network** or **Parallel Swarm** routing, prompts and streaming tokens are **End-to-End encrypted** (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`) between the requester and each anonymous worker—the coordinator only relays opaque ciphertext with zero prompt persistence.
 
 ### Exact Anonymous Payload Shared with the Coordinator
-When registering a node (`POST /register`) or sending a heartbeat (`POST /heartbeat`), the client only sends:
-- A random UUID (`nodeId`) + an anonymous alias (e.g., `SYND-A4K9`)
-- Hardware compute specs (`cpuModel`, `cpuCores`, `ramGb`, `gpuName`, `gpuVramGb`)
-- Boolean `sharing` status (`true` / `false`)
+- **Registration (`POST /register`)**: A random UUID (`nodeId`), an anonymous alias (`name`, e.g. `SYND-A4K9`), hardware compute specs (`cpuModel`, `cpuCores`, `ramGb`, `gpuName`, `gpuVramGb`, `measuredCpuGflops`), and an anonymous **ECDSA P-256** identity proof (`publicKey`, `authTimestamp`, `signature`).
+- **Heartbeat (`POST /heartbeat`)**: `nodeId` and boolean `sharing` status (`true` / `false`), authenticated with the session header `X-Synd-Token`.
+- **WebSocket Presence (while Sharing Mode is active)**: The list of locally installed Ollama model names so the coordinator can match incoming tasks to capable workers.
 
 ---
 
 ## Key Features
 
-1. **Streaming Vibe Coding Chat + Deep Loop Mode + Distributed Task Routing & Parallel Swarm**: Write coding prompts and stream code from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Parallel Swarm (`Swarm`)** to fan out specialist branches simultaneously across multiple distinct live nodes and merge them via **Fan-In Synthesis**. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
+1. **Streaming Vibe Coding Chat + Deep Loop + Distributed Task Routing & Parallel Swarm**: Write coding prompts and stream code from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Parallel Swarm (`Swarm`)** to fan out specialist branches simultaneously across multiple distinct live nodes and merge them via **Fan-In Synthesis**. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
 2. **Proportional Compute Settlement & Signed Anonymous Identity**: When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** from requester to each contributing worker in exact proportion to `worker_tflops × duration_sec` (`0.0001 SYND / (TFLOPS·s)`, minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
-2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
-3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
-4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
-5. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
-6. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
-7. **Live Leaderboard**: Real-time anonymous node rankings synchronized over WebSocket and HTTP.
+3. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and native OS Save File dialog (`tauri-plugin-dialog`).
+4. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
+5. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
+6. **Automatic Hardware Tiering (S / A / B / C) & Node Profile**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network, with your hardware summary and node profile available under **Settings → Profile**.
+7. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
+8. **Live-Only Leaderboard**: Real-time anonymous online node rankings synchronized over WebSocket and HTTP.
 
 ---
 
-## Prerequisites
+## System Requirements Overview
 
-Make sure the following tools are installed on your machine:
+| Requirement | Recommended Version | Purpose in Synd AI |
+| :--- | :--- | :--- |
+| **Git** | Latest | Clone the repository and manage updates |
+| **Node.js & npm** | `>= 18` (**v20 LTS** or **v22 LTS** recommended) | Builds the React/Vite UI, runs Tauri CLI, and executes the Node.js coordination server (`server/`). LTS versions provide prebuilt `better-sqlite3` binaries (otherwise Python 3 + C/C++ build tools are required to compile it from source). |
+| **Rust & Cargo** | Latest stable (`rustup`) | Compiles the Tauri v2 native backend (`src-tauri/`), hardware detection, and CPU benchmark |
+| **OS Native Build & WebView Dependencies** | Platform-specific (see below) | Xcode CLT (macOS), VS C++ Build Tools + WebView2 (Windows), WebKitGTK 4.1 + GTK3 + OpenSSL + build tools (Linux) |
+| **Ollama + Coding Model** | Latest (`ollama pull codellama:7b`) | Runs local LLM inference (`http://localhost:11434`) and executes worker jobs |
+| **GPU Drivers (Optional)** | NVIDIA (`nvidia-smi`) / Apple Silicon | Enables dedicated GPU & VRAM detection (Apple Silicon unified memory is auto-detected via `system_profiler` on macOS) |
 
-- **Node.js** `>= 18` (`v20+` or `v22+` recommended) and `npm`
-- **Rust & Cargo** (`rustup` — required to build the Tauri backend)
-- **Tauri v2 System Dependencies**:
-  - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
-  - **Linux (Ubuntu/Debian)**: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
-  - **Windows**: Microsoft Visual Studio C++ Build Tools & WebView2
-- **Ollama**: Download and install Ollama from [https://ollama.com/download](https://ollama.com/download), then pull a coding model:
+---
 
+## Detailed Installation by Operating System
+
+Follow the section for your operating system to install all system requirements, runtime dependencies, and **Synd AI** from scratch.
+
+### macOS (Apple Silicon & Intel — macOS 10.15+)
+
+#### 1. Install Xcode Command Line Tools
+Required for the C/C++ toolchain, linker, and native Rust/Node builds:
 ```bash
-ollama pull codellama:7b
-# or alternatively:
-ollama pull starcoder
+xcode-select --install
+```
+Wait for the system installer dialog to complete before proceeding.
+
+#### 2. Install Homebrew (Recommended)
+If you do not already have [Homebrew](https://brew.sh/):
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
----
+#### 3. Install Git and Node.js LTS
+```bash
+brew install git node@22
+```
+*(Alternatively, install Node.js 20/22 LTS via `nvm` or the official macOS `.pkg` installer from [https://nodejs.org/](https://nodejs.org/). Make sure `node` and `npm` are in your `PATH`.)*
 
-## Installation
+#### 4. Install Rust & Cargo
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
 
-Clone the repository and install dependencies for both the desktop client and the coordination server:
+#### 5. Install Ollama & Pull a Coding Model
+Install Ollama via Homebrew or from [https://ollama.com/download](https://ollama.com/download):
+```bash
+brew install --cask ollama
+```
+Start the Ollama app (or run `ollama serve` in a terminal), then pull at least one coding model:
+```bash
+ollama pull codellama:7b
+# Optional alternatives:
+# ollama pull qwen2.5-coder:7b
+# ollama pull starcoder
+```
+*(Apple Silicon unified memory GPU specs are automatically detected via `system_profiler`.)*
 
+#### 6. Verify All Requirements
+```bash
+git --version
+node -v
+npm -v
+rustc --version
+cargo --version
+ollama --version
+```
+
+#### 7. Clone & Install Synd AI
 ```bash
 git clone https://github.com/willmartAQE/syndAI.git
 cd syndAI
 npm run install:all
 ```
-
-*(This installs root and server packages and automatically creates the **Synd AI** Desktop icon on macOS, Linux, and Windows.)*
+This installs root frontend/Tauri dependencies, installs coordination server dependencies (`server/`), and creates **`Synd AI.app`** on your Desktop (`~/Desktop/Synd AI.app`).
+- Double-clicking `~/Desktop/Synd AI.app` automatically starts the local coordination server on port `3001` (if not already listening) and launches Synd AI (in dev mode if no release binary has been built yet).
+- To build the standalone macOS release `.app` and link it to the Desktop launcher in one command:
+  ```bash
+  npm run install:desktop -- --build
+  ```
 
 ---
 
-## Running in Development
+### Windows (Windows 10 / 11 — x64 & ARM64)
+
+> **Important:** After installing build tools, Node.js, Rust, and Ollama, **close and reopen PowerShell** so the updated `PATH` environment variables are loaded.
+
+#### 1. Install Git for Windows
+In **PowerShell**:
+```powershell
+winget install --id Git.Git -e --source winget
+```
+*(Or download from [https://git-scm.com/download/win](https://git-scm.com/download/win).)*
+
+#### 2. Install Microsoft Visual Studio C++ Build Tools
+Required by Rust (MSVC toolchain), Tauri v2, and native Node.js modules (`better-sqlite3` if compiled from source):
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools
+```
+Open **Visual Studio Installer**, click **Modify**, and make sure you select:
+- **Desktop development with C++** (includes **MSVC v143 C++ x64/x86 build tools** and the **Windows 10/11 SDK**).
+
+#### 3. Ensure Microsoft Edge WebView2 Runtime Is Installed
+- **Windows 11**: Pre-installed by default.
+- **Windows 10**: Install via `winget` or download the [Evergreen Bootstrapper](https://developer.microsoft.com/en-us/microsoft-edge/webview2/):
+  ```powershell
+  winget install Microsoft.EdgeWebView2Runtime
+  ```
+
+#### 4. Install Node.js LTS
+```powershell
+winget install OpenJS.NodeJS.LTS
+```
+*(Or download Node.js 20/22 LTS from [https://nodejs.org/](https://nodejs.org/).)*
+
+#### 5. Install Rust & Cargo
+```powershell
+winget install Rustlang.Rustup
+```
+*(Or download `rustup-init.exe` from [https://rustup.rs/](https://rustup.rs/) and keep the default **MSVC** host triple.)*
+
+#### 6. Install Ollama & Pull a Coding Model
+```powershell
+winget install Ollama.Ollama
+```
+*(Or download from [https://ollama.com/download](https://ollama.com/download).)*
+
+Make sure Ollama is running (check the system tray icon, or run `ollama serve`), then pull a model:
+```powershell
+ollama pull codellama:7b
+# Optional alternatives:
+# ollama pull qwen2.5-coder:7b
+# ollama pull starcoder
+```
+*(Optional: if you have an NVIDIA GPU, ensure up-to-date NVIDIA drivers are installed so `nvidia-smi` is available for automatic GPU/VRAM detection.)*
+
+#### 7. Verify All Requirements
+Open a **new** PowerShell window and run:
+```powershell
+git --version
+node -v
+npm -v
+rustc --version
+cargo --version
+ollama --version
+```
+
+#### 8. Clone & Install Synd AI
+```powershell
+git clone https://github.com/willmartAQE/syndAI.git
+cd syndAI
+npm run install:all
+```
+This installs root and `server/` dependencies and automatically creates:
+- Desktop shortcut: `Desktop\Synd AI.lnk`
+- Start Menu shortcut: `Start Menu\Programs\Synd AI.lnk`
+- Hidden launcher scripts in `%USERPROFILE%\.synd-ai\` (`synd-ai-launch.ps1` and `synd-ai-launch.vbs`) that start the local coordination server on port `3001` before opening Synd AI.
+
+To compile the native release `.exe` and refresh the shortcuts:
+```powershell
+npm run install:desktop -- --build
+```
+
+---
+
+### Linux (Ubuntu / Debian, Fedora / RHEL, Arch Linux)
+
+#### 1. Install Tauri v2 & Native Build System Dependencies
+Choose the command for your distribution:
+
+- **Ubuntu / Debian** (Ubuntu 22.04+ / Debian 12+ — requires `libwebkit2gtk-4.1-dev` for Tauri v2):
+  ```bash
+  sudo apt update && sudo apt install -y \
+    build-essential \
+    curl \
+    wget \
+    file \
+    git \
+    python3 \
+    pkg-config \
+    libwebkit2gtk-4.1-dev \
+    libssl-dev \
+    libgtk-3-dev \
+    libayatana-appindicator3-dev \
+    librsvg2-dev \
+    libxdo-dev \
+    patchelf
+  ```
+
+- **Fedora / RHEL**:
+  ```bash
+  sudo dnf install -y \
+    @development-tools \
+    curl \
+    wget \
+    file \
+    git \
+    python3 \
+    webkit2gtk4.1-devel \
+    openssl-devel \
+    gtk3-devel \
+    libappindicator-gtk3-devel \
+    librsvg2-devel \
+    xdotool-devel \
+    patchelf
+  ```
+
+- **Arch Linux / Manjaro**:
+  ```bash
+  sudo pacman -Syu --needed \
+    base-devel \
+    curl \
+    wget \
+    file \
+    git \
+    python \
+    webkit2gtk-4.1 \
+    openssl \
+    gtk3 \
+    libappindicator-gtk3 \
+    librsvg \
+    xdotool \
+    patchelf
+  ```
+
+#### 2. Install Node.js LTS (`v20` or `v22`)
+Distribution `apt`/`dnf` repositories often ship outdated Node versions. Installing via **nvm** is recommended:
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+source ~/.bashrc   # or source ~/.zshrc
+nvm install 22
+nvm use 22
+```
+
+#### 3. Install Rust & Cargo
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+#### 4. Install Ollama & Pull a Coding Model
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+```
+Ensure the Ollama service is running:
+```bash
+sudo systemctl enable --now ollama
+# Or run manually in a terminal if systemd is not used:
+# ollama serve
+```
+Pull at least one coding model:
+```bash
+ollama pull codellama:7b
+# Optional alternatives:
+# ollama pull qwen2.5-coder:7b
+# ollama pull starcoder
+```
+*(Optional: for NVIDIA GPUs, install proprietary NVIDIA drivers so `nvidia-smi` is available for automatic GPU/VRAM detection.)*
+
+#### 5. Verify All Requirements
+```bash
+git --version
+node -v
+npm -v
+rustc --version
+cargo --version
+ollama --version
+```
+
+#### 6. Clone & Install Synd AI
+```bash
+git clone https://github.com/willmartAQE/syndAI.git
+cd syndAI
+npm run install:all
+```
+This installs root and `server/` dependencies and creates:
+- Desktop launcher: `~/Desktop/synd-ai.desktop`
+- Application Menu entry: `~/.local/share/applications/synd-ai.desktop`
+- Helper script: `~/.synd-ai/synd-ai-launch.sh` (auto-starts the local coordinator on port `3001` before launching Synd AI)
+
+> **GNOME / Ubuntu Note:** If double-clicking `synd-ai.desktop` on your Desktop opens it as text or asks for permission, right-click the icon and choose **Allow Launching**.
+
+To compile the native Linux release binary and refresh the launcher:
+```bash
+npm run install:desktop -- --build
+```
+
+---
+
+## Running Synd AI
 
 ### Option 1: Start Everything with One Command (Server + Tauri Desktop App)
-
 ```bash
 npm run dev:all
 ```
-
 This launches simultaneously:
 - The **SYND Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
 - The **Synd AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
 
 ### Option 2: Separate Terminals
-
 Terminal 1 — Coordination server:
 ```bash
 npm run dev:server
 ```
-
 Terminal 2 — Tauri desktop client:
 ```bash
 npm run tauri:dev
@@ -110,12 +360,26 @@ npm run dev:web
 
 ### Option 4: Public Coordinator Deployment (HTTPS / WSS)
 To connect remote machines across the Internet:
-- Deploy `server/` using [server/Dockerfile](./server/Dockerfile) and [server/fly.toml](./server/fly.toml), and configure [server/.env.example](./server/.env.example) behind a TLS proxy (Caddy, Nginx, Fly.io, Railway, Render) so `https://` and `wss://` work seamlessly.
-- Point clients to your public coordinator in **Settings → SYND Coordination Server URL** or build with `VITE_SYND_SERVER_URL=https://your-coordinator.example.com`.
+1. Configure environment variables using [server/.env.example](./server/.env.example):
+   - `HOST` (default `0.0.0.0`)
+   - `PORT` (default `3001`)
+   - `CORS_ORIGIN` (default `*`, or comma-separated allowed origins)
+   - `DB_PATH` (default `./db.sqlite`)
+   - `MAX_BODY_SIZE` (default `2mb`)
+2. Deploy `server/` using [server/Dockerfile](./server/Dockerfile):
+   ```bash
+   docker build -t synd-coordinator ./server
+   docker run -d -p 3001:3001 -v synd_data:/data --name synd-coordinator synd-coordinator
+   ```
+   Or deploy to Fly.io using [server/fly.toml](./server/fly.toml) on a **single machine** (`--ha=false`) with a persistent `synd_data` volume mounted at `/data`, behind TLS so `https://` and `wss://` work seamlessly.
+3. Point desktop clients to your public coordinator in **Settings → SYND Coordination Server URL**, or compile with:
+   ```bash
+   VITE_SYND_SERVER_URL=https://your-coordinator.example.com npm run build
+   ```
 
 ---
 
-## Production Build
+## Production Build & Desktop Shortcut
 
 ```bash
 # Build React + TypeScript frontend
@@ -126,15 +390,28 @@ npm run tauri:build
 
 # Install or refresh the Desktop launcher icon (macOS .app, Linux .desktop + App Menu, Windows .lnk + Start Menu)
 npm run install:desktop
+
 # Or build the native release bundle and install the Desktop icon in one step:
 npm run install:desktop -- --build
 ```
 
 ---
 
-## Tiering System & SYND Credits
+## Verification & Server Tests
 
-The coordination server (`server/index.js`) classifies each registered node based on the anonymous hardware specs reported by the Rust client:
+The coordination server includes standalone Node.js integration tests covering task routing, Swarm & ECDSA authentication, and E2E encryption:
+
+```bash
+node server/test-task-routing.mjs
+node server/test-swarm-and-auth.mjs
+node server/test-e2e-encryption.mjs
+```
+
+---
+
+## Tiering System, SYND Credits & Compute Settlement
+
+The coordination server ([server/index.js](./server/index.js)) classifies each registered node based on the anonymous hardware specs reported by the Rust client:
 
 | Tier | Hardware Requirements |
 | :--- | :--- |
@@ -143,9 +420,10 @@ The coordination server (`server/index.js`) classifies each registered node base
 | **Tier B** | RAM `>= 16 GB` |
 | **Tier C** | Everything else |
 
-### "Time-for-Compute" SYND Credit Rules
-- While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**.
-- The server credits **0.01 SYND Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
+### Credit & Settlement Rules
+- **Time-for-Compute (Sharing Mode)**: While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**. The server credits **0.01 SYND Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
+- **Proportional Compute Settlement (Network & Swarm Tasks)**: Remote tasks executed on worker nodes settle at **0.0001 SYND / (TFLOPS·s)** (minimum **0.0001 SYND** per completed remote task, minimum `0.1 TFLOPS` floor for CPU-only workers), recorded in the `task_settlements` table.
+- **Local Execution**: Running prompts locally via your own Ollama instance always costs **0 SYND Credits**.
 
 ---
 
@@ -153,34 +431,50 @@ The coordination server (`server/index.js`) classifies each registered node base
 
 ```text
 syndAI/
-├── logo.png                      # High-resolution Synd AI logo
-├── package.json                  # Root scripts and frontend dependencies
-├── vite.config.ts                # Vite configuration (port 1420)
-├── tailwind.config.js            # Tailwind CSS configuration (Dark Mode)
+├── logo.png                               # High-resolution Synd AI logo
+├── package.json                           # Root scripts and frontend/Tauri dependencies
+├── vite.config.ts                         # Vite configuration (port 1420)
+├── tailwind.config.js                     # Tailwind CSS configuration (Dark Mode)
 ├── public/
-│   └── logo.png                  # Web-optimized logo for Splash Screen & UI
-├── src/                          # React + TypeScript + Zustand frontend
-│   ├── App.tsx                   # 3-column layout, navbar, IT/EN toggle, Ollama banner
-│   ├── i18n/translations.ts      # Complete IT / EN localization dictionary
-│   ├── store/useAppStore.ts      # Global Zustand store (chat, models, network, credits)
-│   ├── services/tauriBridge.ts   # Tauri v2 invoke/event wrapper + browser fallback
-│   ├── utils/codeExtractor.ts    # Markdown code block parser & local Tier calculator
+│   └── logo.png                           # Web-optimized logo for Splash Screen & UI
+├── scripts/
+│   └── install-desktop-shortcut.mjs       # Cross-platform Desktop/App Menu launcher installer
+├── src/                                   # React + TypeScript + Zustand frontend
+│   ├── App.tsx                            # 3-column layout, navbar, IT/EN toggle, Ollama banner
+│   ├── main.tsx                           # React entrypoint
+│   ├── types/index.ts                     # Shared TypeScript interfaces (nodes, swarm, E2E, settlements)
+│   ├── i18n/translations.ts               # Complete IT / EN localization dictionary
+│   ├── store/useAppStore.ts               # Global Zustand store (chat, Deep Loop, Swarm, network, credits)
+│   ├── services/
+│   │   ├── tauriBridge.ts                 # Tauri v2 invoke/event wrapper + browser fallback
+│   │   └── syndNetworkClient.ts           # WebSocket client for task routing, Swarm & E2E streaming
+│   ├── utils/
+│   │   ├── codeExtractor.ts               # Markdown code block parser & local Tier calculator
+│   │   ├── nodeIdentity.ts                # Local ECDSA P-256 identity & request signing
+│   │   └── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
 │   └── components/
-│       ├── SplashScreen.tsx      # 5-second centered logo splash screen & Zero Personal Data pledge
-│       ├── ChatInterface.tsx     # Left sidebar: prompts & chat history
-│       ├── CodeViewer.tsx        # Center panel: syntax highlighting & live editing
-│       ├── NetworkPanel.tsx      # Right sidebar: SYND Credits, Live Power & Leaderboard
-│       └── SettingsModal.tsx     # Settings modal (Language, Ollama, SYND Server, Sharing)
-├── src-tauri/                    # Native Rust backend (Tauri v2)
+│       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
+│       ├── ChatInterface.tsx              # Left sidebar: prompts, Deep Loop, routing & Swarm controls
+│       ├── CodeViewer.tsx                 # Center panel: syntax highlighting, live edit & native Save dialog
+│       ├── NetworkPanel.tsx               # Right sidebar: SYND Credits, Live Power & Leaderboard
+│       └── SettingsModal.tsx              # Settings modal (Language, Ollama, Server URL, Sharing, Profile)
+├── src-tauri/                             # Native Rust backend (Tauri v2)
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
-│   ├── icons/                    # Generated app icons from logo.png
-│   └── src/main.rs               # Streaming Ollama commands, anonymous hardware specs, heartbeat
-└── server/                       # Node.js coordination server
+│   ├── icons/                             # Generated app icons (.icns, .ico, .png) from logo.png
+│   └── src/main.rs                        # Streaming Ollama, worker jobs, CPU benchmark, GPU detection, heartbeat
+└── server/                                # Node.js coordination server
     ├── package.json
-    ├── index.js                  # Express API (/register, /heartbeat, /leaderboard) + Live Compute + WS
-    └── db.sqlite                 # Local SQLite database created automatically on startup
+    ├── index.js                           # Express API (/health, /register, /heartbeat, /leaderboard,
+    │                                      # /network/workers, /settlements, /nodes/:id) + WebSocket (/ws)
+    ├── Dockerfile                         # Container image for public coordinator deployment
+    ├── fly.toml                           # Fly.io single-machine deployment config with persistent volume
+    ├── .env.example                       # Coordinator environment variable template
+    ├── test-task-routing.mjs              # Integration test: distributed task routing & settlements
+    ├── test-swarm-and-auth.mjs            # Integration test: parallel Swarm & ECDSA authentication
+    ├── test-e2e-encryption.mjs            # Integration test: E2E encrypted prompt & token relay
+    └── db.sqlite                          # Local SQLite database created automatically on startup
 ```
 
 ---
@@ -188,5 +482,10 @@ syndAI/
 ## Troubleshooting
 
 - **"Ollama not detected" banner**: Make sure the Ollama service is running (`ollama serve` or launch the Ollama desktop app) and reachable at `http://localhost:11434`.
-- **Model not found**: Run `ollama pull codellama:7b` in your terminal, then click **Retry** in the app. In a future protocol release, tasks whose model is unavailable locally will be routed automatically to anonymous compute nodes on the SYND network.
-- **Coordination server offline**: Ensure `npm run dev:server` is running on port `3001` (or update the Server URL inside **Settings**).
+- **Model not found**: Run `ollama pull codellama:7b` (or another coding model) and click **Retry** in the app, **or** switch the routing selector to **Auto**, **Net**, or **Swarm** to route your prompt to live SYND Network workers that host the model.
+- **Coordination server offline**: Ensure `npm run dev:server` is running on port `3001` (verify `http://localhost:3001/health`), or update the Server URL inside **Settings**.
+- **`better-sqlite3` fails to install or compile**: Use **Node.js 20 LTS** or **22 LTS** so prebuilt binaries are downloaded automatically; if using a newer/non-LTS Node version, ensure **Python 3** and a C/C++ compiler (`xcode-select --install` on macOS, Visual Studio "Desktop development with C++" on Windows, `build-essential python3` on Linux) are installed.
+- **`rustc` or `cargo` command not found**: After installing Rust via `rustup`, run `source "$HOME/.cargo/env"` (macOS/Linux) or close and reopen PowerShell/Terminal (Windows).
+- **Linux build fails on WebKitGTK / GTK headers**: Tauri v2 requires `libwebkit2gtk-4.1-dev` (not `4.0`). Re-run the `apt` / `dnf` / `pacman` dependency command in the Linux section above.
+- **Windows linker (`link.exe`) or WebView2 error**: Open **Visual Studio Installer** and verify the **Desktop development with C++** workload is installed, and ensure **Microsoft Edge WebView2 Runtime** is present on Windows 10.
+- **Port `3001` or `1420` already in use**: Stop any leftover `node` or `vite` process listening on `3001` (coordinator) or `1420` (Vite frontend) before running `npm run dev:all`.
