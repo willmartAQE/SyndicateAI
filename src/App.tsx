@@ -122,9 +122,9 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* Splash Screen iniziale con logo Synd AI centrato per ~3 secondi */}
+      {/* Splash Screen iniziale con logo Synd AI centrato per ~5 secondi */}
       {showSplash && (
-        <SplashScreen durationMs={3000} onComplete={() => setShowSplash(false)} />
+        <SplashScreen durationMs={5000} onComplete={() => setShowSplash(false)} />
       )}
 
       {/* Barra superiore dell'applicazione */}

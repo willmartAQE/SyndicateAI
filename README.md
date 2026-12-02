@@ -35,7 +35,7 @@ When registering a node (`POST /register`) or sending a heartbeat (`POST /heartb
 
 1. **Streaming Vibe Coding Chat + Deep Loop Mode**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model). Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, instant **Stop**, and **0 SYND Credits** consumed locally.
 2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
-3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 3-second startup splash screen.
+3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
 4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
 5. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
 6. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
@@ -155,10 +155,10 @@ syndAI/
 │   ├── services/tauriBridge.ts   # Tauri v2 invoke/event wrapper + browser fallback
 │   ├── utils/codeExtractor.ts    # Markdown code block parser & local Tier calculator
 │   └── components/
-│       ├── SplashScreen.tsx      # 3-second centered logo splash screen
+│       ├── SplashScreen.tsx      # 5-second centered logo splash screen & Zero Personal Data pledge
 │       ├── ChatInterface.tsx     # Left sidebar: prompts & chat history
 │       ├── CodeViewer.tsx        # Center panel: syntax highlighting & live editing
-│       ├── NetworkPanel.tsx      # Right sidebar: SYND Credits, Live Power, Privacy & Leaderboard
+│       ├── NetworkPanel.tsx      # Right sidebar: SYND Credits, Live Power & Leaderboard
 │       └── SettingsModal.tsx     # Settings modal (Language, Ollama, SYND Server, Sharing)
 ├── src-tauri/                    # Native Rust backend (Tauri v2)
 │   ├── Cargo.toml

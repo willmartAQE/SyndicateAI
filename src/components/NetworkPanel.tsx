@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Server,
   Share2,
-  ShieldCheck,
   Trophy,
   Wifi,
   WifiOff,
@@ -225,19 +224,6 @@ export const NetworkPanel: React.FC = () => {
               {networkStats.sharingVramGb.toFixed(1)} GB VRAM
             </span>
           </p>
-        </div>
-
-        {/* Garanzia Zero Dati Personali */}
-        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            <div>
-              <p className="text-xs font-semibold text-emerald-300">{t.privacyTitle}</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
-                {t.privacyBody}
-              </p>
-            </div>
-          </div>
         </div>
 
         {/* Card Tier & Hardware Specs */}

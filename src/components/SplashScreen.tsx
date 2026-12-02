@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 
@@ -8,11 +9,12 @@ interface SplashScreenProps {
 }
 
 /**
- * Splash screen iniziale centrato (~3 secondi) con il logo Synd AI e il motto ufficiale.
+ * Splash screen iniziale centrato (~5 secondi) con il logo Synd AI,
+ * il motto ufficiale e la garanzia Zero Personal Data in inglese.
  */
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   onComplete,
-  durationMs = 3000,
+  durationMs = 5000,
 }) => {
   const language = useAppStore((s) => s.language);
   const t = TRANSLATIONS[language].splash;
@@ -55,7 +57,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           {t.taglineLine2}
         </p>
 
-        {/* Barra di avanzamento animata per ~3 secondi */}
+        {/* Barra di avanzamento animata per ~5 secondi */}
         <div className="mt-6 h-1.5 w-64 overflow-hidden rounded-full bg-slate-800/90 ring-1 ring-slate-700/60">
           <div
             className="splash-progress h-full rounded-full bg-gradient-to-r from-violet-500 via-cyan-400 to-emerald-400"
@@ -63,7 +65,21 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           />
         </div>
 
-        <span className="mt-3 text-xs text-slate-500">{t.initializing}</span>
+        <span className="mt-2.5 text-xs text-slate-500">{t.initializing}</span>
+
+        {/* Garanzia Zero Personal Data mostrata in inglese nella splash page */}
+        <div className="mt-6 flex max-w-md items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 text-left backdrop-blur-sm">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+          <div>
+            <p className="text-xs font-semibold text-emerald-300">
+              Zero Personal Data
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
+              SYND AI never reads or stores personal data, IPs, hostnames, prompts, or
+              code. Only anonymous compute capacity is shared.
+            </p>
+          </div>
+        </div>
       </div>
     </div>
   );
