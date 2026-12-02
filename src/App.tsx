@@ -1,28 +1,32 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Cpu,
   ExternalLink,
+  Globe,
   RefreshCw,
   Settings,
-  Terminal,
 } from 'lucide-react';
 import { ChatInterface } from './components/ChatInterface';
 import { CodeViewer } from './components/CodeViewer';
 import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { SplashScreen } from './components/SplashScreen';
+import { TRANSLATIONS } from './i18n/translations';
 import { subscribeTauriEvents } from './services/tauriBridge';
 import { useAppStore } from './store/useAppStore';
 import { LeaderboardEntry, NetworkStats } from './types';
 
 export const App: React.FC = () => {
   const {
+    language,
     ollamaStatus,
     isCheckingOllama,
     serverUrl,
     isSharing,
     credits,
     tier,
+    setLanguage,
     initializeApp,
     refreshOllama,
     refreshLeaderboard,
@@ -33,11 +37,14 @@ export const App: React.FC = () => {
     setSettingsOpen,
   } = useAppStore();
 
+  const [showSplash, setShowSplash] = useState(true);
+  const t = TRANSLATIONS[language];
+
   // Inizializzazione app e registrazione listener eventi Tauri al mount
   useEffect(() => {
     void initializeApp();
 
-    let unlistenPromise = subscribeTauriEvents({
+    const unlistenPromise = subscribeTauriEvents({
       onOllamaChunk: (payload) => {
         if (payload.token) {
           appendStreamToken(payload.token);
@@ -114,25 +121,32 @@ export const App: React.FC = () => {
   }, [serverUrl, applyLiveNetworkUpdate, refreshLeaderboard]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Splash Screen iniziale con logo Synd AI centrato per ~3 secondi */}
+      {showSplash && (
+        <SplashScreen durationMs={3000} onComplete={() => setShowSplash(false)} />
+      )}
+
       {/* Barra superiore dell'applicazione */}
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-500 to-emerald-400 text-slate-950 shadow-sm shadow-cyan-500/20">
-            <Terminal className="h-4 w-4" />
-          </div>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/logo.png"
+            alt="Synd AI"
+            className="h-8 w-8 rounded-lg object-contain drop-shadow-[0_0_8px_rgba(139,92,246,0.35)]"
+          />
           <div className="flex items-baseline gap-2">
             <h1 className="text-sm font-bold tracking-tight text-white">
               Synd AI
             </h1>
             <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 sm:inline">
-              Vibe Coding Decentralizzato
+              {t.header.subtitle}
             </span>
           </div>
         </div>
 
-        {/* Indicatori di stato rapidi */}
-        <div className="flex items-center gap-2.5">
+        {/* Indicatori di stato rapidi + switch lingua IT/EN */}
+        <div className="flex items-center gap-2">
           <div
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
               ollamaStatus.running
@@ -146,8 +160,8 @@ export const App: React.FC = () => {
               }`}
             />
             {ollamaStatus.running
-              ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : 'Attivo'}`
-              : 'Ollama Offline'}
+              ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : t.header.ollamaActive}`
+              : t.header.ollamaOffline}
           </div>
 
           <div className="hidden items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-3 py-1 text-[11px] sm:flex">
@@ -162,13 +176,44 @@ export const App: React.FC = () => {
             )}
           </div>
 
+          {/* Selettore rapido lingua IT / EN */}
+          <div
+            className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]"
+            role="group"
+            aria-label="Language switcher"
+          >
+            <Globe className="mx-1.5 h-3.5 w-3.5 text-slate-400" />
+            <button
+              type="button"
+              onClick={() => setLanguage('it')}
+              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                language === 'it'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              IT
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage('en')}
+              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                language === 'en'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white"
           >
             <Settings className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Impostazioni</span>
+            <span className="hidden sm:inline">{t.header.settings}</span>
           </button>
         </div>
       </header>
@@ -179,12 +224,14 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
             <span>
-              <strong>Ollama non rilevato su {ollamaStatus.endpoint}.</strong> Installalo e
-              avvialo, poi esegui{' '}
+              <strong>
+                {t.header.bannerNotDetectedPrefix} {ollamaStatus.endpoint}.
+              </strong>{' '}
+              {t.header.bannerNotDetectedMiddle}{' '}
               <code className="rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
                 ollama pull codellama:7b
               </code>{' '}
-              per generare codice in locale.
+              {t.header.bannerNotDetectedSuffix}
             </span>
           </div>
 
@@ -195,7 +242,7 @@ export const App: React.FC = () => {
               rel="noreferrer"
               className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-amber-400"
             >
-              Scarica Ollama
+              {t.header.downloadOllama}
               <ExternalLink className="h-3 w-3" />
             </a>
             <button
@@ -205,7 +252,7 @@ export const App: React.FC = () => {
               className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-slate-900 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${isCheckingOllama ? 'animate-spin' : ''}`} />
-              Riprova
+              {t.header.retry}
             </button>
           </div>
         </div>
@@ -231,4 +278,3 @@ export const App: React.FC = () => {
 };
 
 export default App;
-

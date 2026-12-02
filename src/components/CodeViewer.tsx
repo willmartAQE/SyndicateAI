@@ -10,11 +10,13 @@ import {
   FileCode,
   Sparkles,
 } from 'lucide-react';
+import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { getFilenameForLanguage } from '../utils/codeExtractor';
 
 export const CodeViewer: React.FC = () => {
   const {
+    language: uiLanguage,
     codeBlocks,
     activeCodeBlockId,
     editableCode,
@@ -23,6 +25,7 @@ export const CodeViewer: React.FC = () => {
     setEditableCode,
   } = useAppStore();
 
+  const t = TRANSLATIONS[uiLanguage].codeViewer;
   const [isEditMode, setIsEditMode] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -32,16 +35,16 @@ export const CodeViewer: React.FC = () => {
   );
 
   const displayedCode = editableCode || activeBlock?.code || '';
-  const language = activeBlock?.language || 'plaintext';
+  const codeLanguage = activeBlock?.language || 'plaintext';
   const filename =
-    activeBlock?.filenameHint || getFilenameForLanguage(language, 0);
+    activeBlock?.filenameHint || getFilenameForLanguage(codeLanguage, 0);
 
   // Applica il syntax highlighting tramite highlight.js
   const highlightedHtml = useMemo(() => {
     if (!displayedCode) return '';
     try {
-      if (language !== 'plaintext' && hljs.getLanguage(language)) {
-        return hljs.highlight(displayedCode, { language }).value;
+      if (codeLanguage !== 'plaintext' && hljs.getLanguage(codeLanguage)) {
+        return hljs.highlight(displayedCode, { language: codeLanguage }).value;
       }
       return hljs.highlightAuto(displayedCode).value;
     } catch {
@@ -50,7 +53,7 @@ export const CodeViewer: React.FC = () => {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
     }
-  }, [displayedCode, language]);
+  }, [displayedCode, codeLanguage]);
 
   const lines = useMemo(() => {
     if (!displayedCode) return [];
@@ -92,24 +95,22 @@ export const CodeViewer: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-slate-100">
-                {activeBlock ? filename : 'Code Workspace'}
+                {activeBlock ? filename : t.emptyTitle}
               </span>
               {activeBlock && (
                 <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-300 ring-1 ring-cyan-500/30">
-                  {language}
+                  {codeLanguage}
                 </span>
               )}
               {isGenerating && (
                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                  Streaming
+                  {t.streamingBadge}
                 </span>
               )}
             </div>
             <p className="text-[11px] text-slate-400">
-              {lines.length > 0
-                ? `${lines.length} righe • Syntax Highlighting attivo`
-                : 'Il codice generato apparira qui in tempo reale'}
+              {lines.length > 0 ? t.linesActive(lines.length) : t.emptySubtitle}
             </p>
           </div>
         </div>
@@ -124,7 +125,7 @@ export const CodeViewer: React.FC = () => {
             >
               {codeBlocks.map((block, idx) => (
                 <option key={block.id} value={block.id}>
-                  Snippet #{idx + 1} ({block.language})
+                  {t.snippetLabel(idx, block.language)}
                 </option>
               ))}
             </select>
@@ -143,12 +144,12 @@ export const CodeViewer: React.FC = () => {
             {isEditMode ? (
               <>
                 <Eye className="h-3.5 w-3.5" />
-                Anteprima
+                {t.preview}
               </>
             ) : (
               <>
                 <Edit3 className="h-3.5 w-3.5" />
-                Modifica
+                {t.edit}
               </>
             )}
           </button>
@@ -162,12 +163,12 @@ export const CodeViewer: React.FC = () => {
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="text-emerald-300">Copiato!</span>
+                <span className="text-emerald-300">{t.copied}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" />
-                Copia
+                {t.copy}
               </>
             )}
           </button>
@@ -179,7 +180,7 @@ export const CodeViewer: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
-            Salva
+            {t.save}
           </button>
         </div>
       </div>
@@ -192,15 +193,14 @@ export const CodeViewer: React.FC = () => {
               <Code2 className="h-7 w-7" />
             </div>
             <h3 className="text-base font-semibold text-slate-200">
-              Pronto per il Vibe Coding
+              {t.readyTitle}
             </h3>
             <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-              Invia una richiesta nella chat a sinistra. Il codice generato dal tuo modello
-              Ollama locale verrà estratto automaticamente qui con evidenziazione della sintassi.
+              {t.readyDescription}
             </p>
             <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-slate-800 bg-slate-900/80 px-3.5 py-1.5 text-[11px] text-slate-400">
               <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-              Esecuzione 100% locale e privata • Zero costi API cloud
+              {t.readyPill}
             </div>
           </div>
         ) : isEditMode ? (
@@ -225,7 +225,7 @@ export const CodeViewer: React.FC = () => {
             {/* Blocco evidenziato */}
             <pre className="m-0 flex-1 overflow-x-auto bg-transparent p-4">
               <code
-                className={`hljs language-${language} !bg-transparent !p-0`}
+                className={`hljs language-${codeLanguage} !bg-transparent !p-0`}
                 dangerouslySetInnerHTML={{ __html: highlightedHtml }}
               />
             </pre>
@@ -235,4 +235,3 @@ export const CodeViewer: React.FC = () => {
     </main>
   );
 };
-

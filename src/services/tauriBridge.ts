@@ -3,6 +3,7 @@ import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
   HardwareSpecs,
   HeartbeatPayload,
+  Language,
   LeaderboardEntry,
   NetworkStats,
   OllamaModel,
@@ -95,14 +96,16 @@ export async function generateCode(
   prompt: string,
   model: string,
   ollamaUrl: string,
+  language: Language = 'it',
   onBrowserChunk?: (payload: OllamaStreamPayload) => void
 ): Promise<string> {
   if (isTauriRuntime()) {
-    return invoke<string>('generate_code', { prompt, model, ollamaUrl });
+    return invoke<string>('generate_code', { prompt, model, ollamaUrl, language });
   }
 
   const endpoint = ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
   const targetModel = model.trim() || 'codellama:7b';
+  const replyLanguage = language === 'en' ? 'English' : 'Italian';
 
   const res = await fetch(`${endpoint}/api/generate`, {
     method: 'POST',
@@ -111,7 +114,7 @@ export async function generateCode(
       model: targetModel,
       prompt,
       system:
-        'You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in Italian.',
+        `You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in ${replyLanguage}.`,
       stream: true,
     }),
   });

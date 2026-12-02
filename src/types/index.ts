@@ -1,5 +1,7 @@
 // Tipi principali dell'applicazione Synd AI
 
+export type Language = 'it' | 'en';
+
 export type NodeTier = 'S' | 'A' | 'B' | 'C';
 
 export interface OllamaStatus {

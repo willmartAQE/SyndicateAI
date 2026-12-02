@@ -1,147 +1,163 @@
-# Synd AI — Vibe Coding Decentralizzato
+<p align="center">
+  <img src="./logo.png" alt="Synd AI Logo" width="260" />
+</p>
 
-> *A decentralized, peer-to-peer AI network powered by community compute. No data centers, no tokens, no gatekeepers. Just shared power and open intelligence.*
+<h1 align="center">Synd AI — Decentralized Vibe Coding</h1>
 
-Applicazione desktop cross-platform (macOS, Windows, Linux) basata su **Tauri v2**, **React 18**, **Rust** e **Ollama** per generare codice in locale con modelli AI e condividere la propria potenza di calcolo inutilizzata in cambio di **Crediti P2P**.
-
----
-
-## Funzionalità Principali
-
-1. **Vibe Coding Chat con Streaming**: Scrivi prompt di programmazione e ricevi codice in streaming dal tuo modello Ollama locale (`codellama:7b`, `starcoder` o qualsiasi altro modello installato).
-2. **Code Viewer Interattivo**: Estrazione automatica dei blocchi di codice con syntax highlighting (`highlight.js`), numeri di riga, modalità modifica manuale, copia negli appunti e download diretto del file.
-3. **Sistema di Tiering Automatico (S / A / B / C)**: Rilevamento automatico di CPU, RAM e GPU VRAM per classificare il tuo nodo sulla rete.
-4. **Sharing Mode & Crediti "Time-for-Compute"**: Attiva la condivisione risorse quando il PC è idle; il client invia heartbeat ogni 5 secondi al server di coordinamento accumulando **0.01 Crediti P2P al minuto** salvati su SQLite.
-5. **Leaderboard Live**: Classifica in tempo reale dei nodi contributori sincronizzata via WebSocket e HTTP.
+<p align="center">
+  <em>A decentralized, peer-to-peer AI network powered by community compute. No data centers, no tokens, no gatekeepers. Just shared power and open intelligence.</em>
+</p>
 
 ---
 
-## Prerequisiti
+**Synd AI** is a cross-platform desktop application (macOS, Windows, Linux) built with **Tauri v2**, **React 18**, **Rust**, and **Ollama** that lets developers write prompts to generate code locally while sharing idle compute with the network in exchange for **P2P Credits**.
 
-Assicurati di avere installato sul tuo sistema:
+---
 
-- **Node.js** `>= 18` (consigliato `v20+` o `v22+`) e `npm`
-- **Rust & Cargo** (`rustup` — necessario per compilare il backend Tauri)
-- **Dipendenze di sistema Tauri v2**:
-  - macOS: Xcode Command Line Tools (`xcode-select --install`)
-  - Linux (Ubuntu/Debian): `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
-  - Windows: Microsoft Visual Studio C++ Build Tools & WebView2
-- **Ollama**: Scarica e installa Ollama da [https://ollama.com/download](https://ollama.com/download), poi scarica un modello di coding:
+## Key Features
+
+1. **Streaming Vibe Coding Chat**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model).
+2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
+3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 3-second startup splash screen.
+4. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
+5. **Sharing Mode & "Time-for-Compute" Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 P2P Credits per minute** persisted in SQLite.
+6. **Live Leaderboard**: Real-time contributor rankings synchronized over WebSocket and HTTP.
+
+---
+
+## Prerequisites
+
+Make sure the following tools are installed on your machine:
+
+- **Node.js** `>= 18` (`v20+` or `v22+` recommended) and `npm`
+- **Rust & Cargo** (`rustup` — required to build the Tauri backend)
+- **Tauri v2 System Dependencies**:
+  - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
+  - **Linux (Ubuntu/Debian)**: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+  - **Windows**: Microsoft Visual Studio C++ Build Tools & WebView2
+- **Ollama**: Download and install Ollama from [https://ollama.com/download](https://ollama.com/download), then pull a coding model:
 
 ```bash
 ollama pull codellama:7b
-# oppure in alternativa:
+# or alternatively:
 ollama pull starcoder
 ```
 
 ---
 
-## Installazione
+## Installation
 
-Clona o apri la cartella del progetto ed esegui l'installazione sia per il client che per il server di coordinamento:
+Clone the repository and install dependencies for both the desktop client and the coordination server:
 
 ```bash
+git clone https://github.com/willmartAQE/syndAI.git
+cd syndAI
 npm run install:all
 ```
 
-*(Equivalente a eseguire `npm install` nella root e `npm --prefix server install` nella cartella `server/`).*
+*(This runs `npm install` at the root and `npm --prefix server install` inside `server/`.)*
 
 ---
 
-## Avvio in Sviluppo
+## Running in Development
 
-### Opzione 1: Avvio completo con un solo comando (Server + App Desktop Tauri)
+### Option 1: Start Everything with One Command (Server + Tauri Desktop App)
 
 ```bash
 npm run dev:all
 ```
 
-Questo comando avvia contemporaneamente:
-- Il **Server di Coordinamento** su `http://localhost:3001` (con WebSocket su `ws://localhost:3001/ws`)
-- L'**Applicazione Desktop Tauri** (con frontend Vite su `http://localhost:1420`)
+This launches simultaneously:
+- The **Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
+- The **Synd AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
 
-### Opzione 2: Avvio separato (due terminali)
+### Option 2: Separate Terminals
 
-Terminale 1 — Server di coordinamento:
+Terminal 1 — Coordination server:
 ```bash
 npm run dev:server
 ```
 
-Terminale 2 — Client Tauri:
+Terminal 2 — Tauri desktop client:
 ```bash
 npm run tauri:dev
 ```
 
-### Opzione 3: Solo anteprima Web (senza finestra Tauri)
+### Option 3: Web Preview Only (Browser Mode)
 ```bash
 npm run dev:web
 ```
-*(Nota: in modalità browser le specifiche hardware usano un fallback simulato perché l'accesso hardware nativo passa dal backend Rust di Tauri).*
+*(Note: in browser mode, hardware specs use a simulated fallback because native hardware detection runs through Tauri's Rust backend.)*
 
 ---
 
-## Build di Produzione
+## Production Build
 
 ```bash
-# Compila frontend React + TypeScript
+# Build React + TypeScript frontend
 npm run build
 
-# Genera il pacchetto desktop nativo (.app/.dmg, .exe/.msi, .deb/.AppImage)
+# Package native desktop installers (.app/.dmg, .exe/.msi, .deb/.AppImage)
 npm run tauri:build
 ```
 
 ---
 
-## Sistema di Tiering & Crediti
+## Tiering System & P2P Credits
 
-Il server (`server/index.js`) classifica ogni nodo registrato in base alle specifiche hardware inviate dal client Rust:
+The coordination server (`server/index.js`) classifies each registered node based on the hardware specs reported by the Rust client:
 
-| Tier | Requisiti Hardware |
+| Tier | Hardware Requirements |
 | :--- | :--- |
-| **Tier S** | RAM `>= 64 GB` **OPPURE** GPU VRAM `>= 24 GB` |
-| **Tier A** | RAM `>= 32 GB` **OPPURE** GPU VRAM `>= 12 GB` |
+| **Tier S** | RAM `>= 64 GB` **OR** GPU VRAM `>= 24 GB` |
+| **Tier A** | RAM `>= 32 GB` **OR** GPU VRAM `>= 12 GB` |
 | **Tier B** | RAM `>= 16 GB` |
-| **Tier C** | Tutto il resto |
+| **Tier C** | Everything else |
 
-### Regola Crediti "Time-for-Compute"
-- Quando la **Sharing Mode** è attiva, il backend Rust invia un `POST /heartbeat` ogni **5 secondi**.
-- Il server accredita **0.01 Crediti P2P ogni minuto** di condivisione effettiva (`elapsedSeconds / 60 * 0.01`) e salva il saldo nel database locale `server/db.sqlite`.
+### "Time-for-Compute" Credit Rules
+- While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**.
+- The server credits **0.01 P2P Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
 
 ---
 
-## Architettura del Progetto
+## Project Architecture
 
 ```text
 syndAI/
-├── package.json              # Script root e dipendenze frontend
-├── vite.config.ts            # Configurazione Vite (porta 1420)
-├── tailwind.config.js        # Configurazione Tailwind CSS (Dark Mode)
-├── src/                      # Frontend React + TypeScript + Zustand
-│   ├── App.tsx               # Layout a 3 colonne, barra superiore, banner Ollama
-│   ├── store/useAppStore.ts  # Stato globale Zustand (chat, modelli, rete, crediti)
-│   ├── services/tauriBridge.ts # Wrapper comandi Tauri v2 ed eventi stream
-│   ├── utils/codeExtractor.ts  # Parser blocchi di codice e calcolo Tier locale
+├── logo.png                      # High-resolution Synd AI logo
+├── package.json                  # Root scripts and frontend dependencies
+├── vite.config.ts                # Vite configuration (port 1420)
+├── tailwind.config.js            # Tailwind CSS configuration (Dark Mode)
+├── public/
+│   └── logo.png                  # Web-optimized logo for Splash Screen & UI
+├── src/                          # React + TypeScript + Zustand frontend
+│   ├── App.tsx                   # 3-column layout, navbar, IT/EN toggle, Ollama banner
+│   ├── i18n/translations.ts      # Complete IT / EN localization dictionary
+│   ├── store/useAppStore.ts      # Global Zustand store (chat, models, network, credits)
+│   ├── services/tauriBridge.ts   # Tauri v2 invoke/event wrapper + browser fallback
+│   ├── utils/codeExtractor.ts    # Markdown code block parser & local Tier calculator
 │   └── components/
-│       ├── ChatInterface.tsx # Sidebar sinistra: prompt e storico chat
-│       ├── CodeViewer.tsx    # Area centrale: syntax highlighting ed editing
-│       ├── NetworkPanel.tsx  # Sidebar destra: Tier, Crediti P2P e Leaderboard
-│       └── SettingsModal.tsx # Modale impostazioni Ollama, Server e Sharing Mode
-├── src-tauri/                # Backend nativo Rust (Tauri v2)
+│       ├── SplashScreen.tsx      # 3-second centered logo splash screen
+│       ├── ChatInterface.tsx     # Left sidebar: prompts & chat history
+│       ├── CodeViewer.tsx        # Center panel: syntax highlighting & live editing
+│       ├── NetworkPanel.tsx      # Right sidebar: Tier, P2P Credits & Leaderboard
+│       └── SettingsModal.tsx     # Settings modal (Language, Ollama, Server, Sharing)
+├── src-tauri/                    # Native Rust backend (Tauri v2)
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
-│   └── src/main.rs           # Comandi Ollama streaming, hardware specs, heartbeat
-└── server/                   # Server di coordinamento Node.js
+│   ├── icons/                    # Generated app icons from logo.png
+│   └── src/main.rs               # Streaming Ollama commands, hardware specs, heartbeat
+└── server/                       # Node.js coordination server
     ├── package.json
-    ├── index.js              # API Express (/register, /heartbeat, /leaderboard) + WS
-    └── db.sqlite             # Database SQLite generato automaticamente all'avvio
+    ├── index.js                  # Express API (/register, /heartbeat, /leaderboard) + WS
+    └── db.sqlite                 # Local SQLite database created automatically on startup
 ```
 
 ---
 
-## Risoluzione Problemi
+## Troubleshooting
 
-- **Banner "Ollama non rilevato"**: Assicurati che il servizio Ollama sia in esecuzione (`ollama serve` oppure apri l'app Ollama) e raggiungibile su `http://localhost:11434`.
-- **Modello non trovato**: Esegui `ollama pull codellama:7b` nel terminale, poi clicca sul pulsante di aggiornamento modelli nell'app. In una futura release, i task senza modello locale verranno instradati automaticamente ai nodi della rete P2P.
-- **Server di coordinamento offline**: Verifica che `npm run dev:server` sia attivo sulla porta `3001` (oppure modifica l'URL del server nelle Impostazioni).
-
+- **"Ollama not detected" banner**: Make sure the Ollama service is running (`ollama serve` or launch the Ollama desktop app) and reachable at `http://localhost:11434`.
+- **Model not found**: Run `ollama pull codellama:7b` in your terminal, then click **Retry** in the app. In a future protocol release, tasks whose model is unavailable locally will be routed automatically to peer nodes on the network.
+- **Coordination server offline**: Ensure `npm run dev:server` is running on port `3001` (or update the Server URL inside **Settings**).

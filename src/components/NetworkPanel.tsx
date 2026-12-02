@@ -14,37 +14,20 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { NodeTier } from '../types';
 
-const TIER_STYLES: Record<
-  NodeTier,
-  { badge: string; label: string; description: string }
-> = {
-  S: {
-    badge: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
-    label: 'Tier S • Supernova',
-    description: 'RAM >= 64 GB o GPU VRAM >= 24 GB',
-  },
-  A: {
-    badge: 'bg-violet-500/20 text-violet-300 ring-violet-400/50',
-    label: 'Tier A • Pro Node',
-    description: 'RAM >= 32 GB o GPU VRAM >= 12 GB',
-  },
-  B: {
-    badge: 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/50',
-    label: 'Tier B • Standard',
-    description: 'RAM >= 16 GB',
-  },
-  C: {
-    badge: 'bg-slate-700/40 text-slate-300 ring-slate-500/40',
-    label: 'Tier C • Starter',
-    description: 'Configurazione base',
-  },
+const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
+  S: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
+  A: 'bg-violet-500/20 text-violet-300 ring-violet-400/50',
+  B: 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/50',
+  C: 'bg-slate-700/40 text-slate-300 ring-slate-500/40',
 };
 
 export const NetworkPanel: React.FC = () => {
   const {
+    language,
     hardwareSpecs,
     nodeId,
     nodeName,
@@ -61,7 +44,8 @@ export const NetworkPanel: React.FC = () => {
     refreshLeaderboard,
   } = useAppStore();
 
-  const tierStyle = TIER_STYLES[tier];
+  const t = TRANSLATIONS[language].network;
+  const locale = language === 'en' ? 'en-US' : 'it-IT';
 
   return (
     <aside className="flex h-full flex-col border-l border-slate-800/80 bg-slate-900/60">
@@ -72,9 +56,9 @@ export const NetworkPanel: React.FC = () => {
             <Share2 className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Rete P2P & Crediti</h2>
+            <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
             <p className="text-[11px] text-slate-400">
-              {serverConnected ? 'Coordinatore connesso' : 'Coordinatore offline'}
+              {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
             </p>
           </div>
         </div>
@@ -82,7 +66,7 @@ export const NetworkPanel: React.FC = () => {
         <button
           type="button"
           onClick={() => void refreshLeaderboard()}
-          title="Aggiorna classifica e stato rete"
+          title={t.refreshTooltip}
           className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
         >
           <RefreshCw className="h-4 w-4" />
@@ -95,7 +79,7 @@ export const NetworkPanel: React.FC = () => {
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
               <Coins className="h-4 w-4" />
-              Crediti P2P
+              {t.creditsTitle}
             </span>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -107,12 +91,12 @@ export const NetworkPanel: React.FC = () => {
               {isSharing ? (
                 <>
                   <Wifi className="h-3 w-3 animate-pulse" />
-                  Sharing Attivo
+                  {t.sharingActive}
                 </>
               ) : (
                 <>
                   <WifiOff className="h-3 w-3" />
-                  In Pausa
+                  {t.paused}
                 </>
               )}
             </span>
@@ -126,7 +110,7 @@ export const NetworkPanel: React.FC = () => {
           </div>
 
           <p className="mt-1 text-[11px] text-slate-400">
-            Tariffa Time-for-Compute: <strong className="text-slate-200">+0.01 / min</strong>
+            {t.ratePrefix} <strong className="text-slate-200">{t.rateUnit}</strong>
           </p>
 
           <button
@@ -141,15 +125,15 @@ export const NetworkPanel: React.FC = () => {
           >
             <Power className="h-3.5 w-3.5" />
             {isTogglingShare
-              ? 'Sincronizzazione...'
+              ? t.syncing
               : isSharing
-                ? 'Disattiva Sharing Mode'
-                : 'Attiva Sharing Mode'}
+                ? t.deactivateSharing
+                : t.activateSharing}
           </button>
 
           {lastHeartbeat && isSharing && (
             <p className="mt-2 text-center text-[10px] text-slate-400">
-              Ultimo heartbeat: {new Date(lastHeartbeat).toLocaleTimeString('it-IT')}
+              {t.lastHeartbeat} {new Date(lastHeartbeat).toLocaleTimeString(locale)}
             </p>
           )}
         </div>
@@ -166,19 +150,19 @@ export const NetworkPanel: React.FC = () => {
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Award className="h-4 w-4 text-cyan-400" />
-              Profilo Nodo
+              {t.nodeProfile}
             </span>
             <span
-              className={`rounded-md px-2 py-0.5 text-xs font-bold ring-1 ${tierStyle.badge}`}
+              className={`rounded-md px-2 py-0.5 text-xs font-bold ring-1 ${TIER_BADGE_CLASSES[tier]}`}
             >
               TIER {tier}
             </span>
           </div>
 
           <p className="mt-1 text-[11px] font-medium text-slate-300">
-            {nodeName || hardwareSpecs?.hostname || 'Rilevamento...'}
+            {nodeName || hardwareSpecs?.hostname || t.detecting}
           </p>
-          <p className="text-[10px] text-slate-500">{tierStyle.description}</p>
+          <p className="text-[10px] text-slate-500">{t.tierDescriptions[tier]}</p>
 
           {hardwareSpecs && (
             <div className="mt-3 space-y-1.5 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-300">
@@ -205,11 +189,11 @@ export const NetworkPanel: React.FC = () => {
                 </span>
                 <span
                   className="max-w-[140px] truncate text-right font-medium"
-                  title={hardwareSpecs.gpuName || 'Nessuna GPU dedicata'}
+                  title={hardwareSpecs.gpuName || t.noDedicatedGpu}
                 >
                   {hardwareSpecs.gpuName
                     ? `${hardwareSpecs.gpuVramGb > 0 ? `${hardwareSpecs.gpuVramGb}GB • ` : ''}${hardwareSpecs.gpuName}`
-                    : 'Integrata / N.D.'}
+                    : t.integratedNa}
                 </span>
               </div>
             </div>
@@ -227,7 +211,7 @@ export const NetworkPanel: React.FC = () => {
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <Server className="h-3.5 w-3.5 text-cyan-400" />
-              Nodi Online
+              {t.onlineNodes}
             </div>
             <p className="mt-1 text-lg font-bold text-slate-100">
               {networkStats.onlineNodes}
@@ -236,7 +220,7 @@ export const NetworkPanel: React.FC = () => {
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              In Sharing
+              {t.sharingNodes}
             </div>
             <p className="mt-1 text-lg font-bold text-emerald-400">
               {networkStats.sharingNodes}
@@ -249,16 +233,16 @@ export const NetworkPanel: React.FC = () => {
           <div className="mb-2.5 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Trophy className="h-4 w-4 text-amber-400" />
-              Leaderboard Amici
+              {t.leaderboardTitle}
             </span>
-            <span className="text-[10px] text-slate-500">Top {leaderboard.length}</span>
+            <span className="text-[10px] text-slate-500">
+              {t.topCount(leaderboard.length)}
+            </span>
           </div>
 
           {leaderboard.length === 0 ? (
             <p className="py-4 text-center text-[11px] text-slate-500">
-              {serverConnected
-                ? 'Nessun nodo registrato al momento.'
-                : 'Avvia il server per vedere la classifica live.'}
+              {serverConnected ? t.noNodes : t.startServerHint}
             </p>
           ) : (
             <div className="space-y-2">
@@ -287,15 +271,15 @@ export const NetworkPanel: React.FC = () => {
                         }`}
                         title={
                           entry.isSharing && entry.isOnline
-                            ? 'Sharing attivo'
+                            ? t.statusSharing
                             : entry.isOnline
-                              ? 'Online'
-                              : 'Offline'
+                              ? t.statusOnline
+                              : t.statusOffline
                         }
                       />
                       <div className="min-w-0">
                         <p className="truncate font-medium text-slate-200">
-                          {entry.name} {isSelf && '(Tu)'}
+                          {entry.name} {isSelf && t.youSuffix}
                         </p>
                         <p className="text-[10px] text-slate-500">Tier {entry.tier}</p>
                       </div>
@@ -314,4 +298,3 @@ export const NetworkPanel: React.FC = () => {
     </aside>
   );
 };
-

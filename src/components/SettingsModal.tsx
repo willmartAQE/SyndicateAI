@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Power, Save, Server, Settings, Sparkles, X } from 'lucide-react';
+import { Globe, Power, Save, Server, Settings, Sparkles, X } from 'lucide-react';
+import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
+import { Language } from '../types';
 
 export const SettingsModal: React.FC = () => {
   const {
+    language,
+    setLanguage,
     isSettingsOpen,
     setSettingsOpen,
     nodeName,
@@ -17,10 +21,12 @@ export const SettingsModal: React.FC = () => {
     updateSettings,
   } = useAppStore();
 
+  const t = TRANSLATIONS[language].settings;
   const [draftName, setDraftName] = useState(nodeName);
   const [draftServerUrl, setDraftServerUrl] = useState(serverUrl);
   const [draftOllamaUrl, setDraftOllamaUrl] = useState(ollamaUrl);
   const [draftModel, setDraftModel] = useState(selectedModel);
+  const [draftLang, setDraftLang] = useState<Language>(language);
   const [isSaving, setIsSaving] = useState(false);
 
   // Sincronizza i campi quando la modale viene aperta
@@ -30,8 +36,9 @@ export const SettingsModal: React.FC = () => {
       setDraftServerUrl(serverUrl);
       setDraftOllamaUrl(ollamaUrl);
       setDraftModel(selectedModel);
+      setDraftLang(language);
     }
-  }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, selectedModel]);
+  }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, selectedModel, language]);
 
   if (!isSettingsOpen) return null;
 
@@ -42,6 +49,9 @@ export const SettingsModal: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
+    if (draftLang !== language) {
+      setLanguage(draftLang);
+    }
     await updateSettings({
       nodeName: draftName,
       serverUrl: draftServerUrl,
@@ -62,12 +72,8 @@ export const SettingsModal: React.FC = () => {
               <Settings className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-slate-100">
-                Impostazioni Nodo & AI
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Configura condivisione risorse, server P2P e Ollama
-              </p>
+              <h3 className="text-sm font-semibold text-slate-100">{t.title}</h3>
+              <p className="text-[11px] text-slate-400">{t.subtitle}</p>
             </div>
           </div>
           <button
@@ -85,11 +91,9 @@ export const SettingsModal: React.FC = () => {
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <Power className="h-3.5 w-3.5 text-emerald-400" />
-                Condivisione Risorse (Sharing Mode)
+                {t.sharingTitle}
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                Invia heartbeat ogni 5s al server e accumula 0.01 Crediti/min
-              </p>
+              <p className="mt-0.5 text-[11px] text-slate-400">{t.sharingDesc}</p>
             </div>
             <button
               type="button"
@@ -109,25 +113,42 @@ export const SettingsModal: React.FC = () => {
             </button>
           </div>
 
-          {/* Nome nodo */}
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Nome Nodo nella Leaderboard
-            </label>
-            <input
-              type="text"
-              value={draftName}
-              onChange={(e) => setDraftName(e.target.value)}
-              placeholder="Es. MacBook-Pro-Luca"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
-            />
+          {/* Selettore Lingua Interfaccia + Nome Nodo */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <Globe className="h-3.5 w-3.5 text-cyan-400" />
+                {t.languageLabel}
+              </label>
+              <select
+                value={draftLang}
+                onChange={(e) => setDraftLang(e.target.value as Language)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+              >
+                <option value="it">{t.languageIt}</option>
+                <option value="en">{t.languageEn}</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                {t.nodeNameLabel}
+              </label>
+              <input
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder={t.nodeNamePlaceholder}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+              />
+            </div>
           </div>
 
           {/* URL Server Coordinamento */}
           <div>
             <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
               <Server className="h-3.5 w-3.5 text-cyan-400" />
-              URL Server di Coordinamento
+              {t.serverUrlLabel}
             </label>
             <input
               type="url"
@@ -143,7 +164,7 @@ export const SettingsModal: React.FC = () => {
             <div>
               <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
                 <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                Endpoint Ollama Locale
+                {t.ollamaUrlLabel}
               </label>
               <input
                 type="url"
@@ -156,7 +177,7 @@ export const SettingsModal: React.FC = () => {
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Modello Predefinito
+                {t.defaultModelLabel}
               </label>
               <select
                 value={draftModel}
@@ -174,12 +195,12 @@ export const SettingsModal: React.FC = () => {
 
           {/* Tabella riferimento Tiering */}
           <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-            <p className="mb-1.5 font-semibold text-slate-300">Regole Tiering MVP:</p>
+            <p className="mb-1.5 font-semibold text-slate-300">{t.tieringRulesTitle}</p>
             <div className="grid grid-cols-2 gap-1">
-              <span>• Tier S: RAM &ge; 64GB o VRAM &ge; 24GB</span>
-              <span>• Tier A: RAM &ge; 32GB o VRAM &ge; 12GB</span>
-              <span>• Tier B: RAM &ge; 16GB</span>
-              <span>• Tier C: Tutto il resto</span>
+              <span>• {t.tierS}</span>
+              <span>• {t.tierA}</span>
+              <span>• {t.tierB}</span>
+              <span>• {t.tierC}</span>
             </div>
           </div>
 
@@ -189,7 +210,7 @@ export const SettingsModal: React.FC = () => {
               onClick={() => setSettingsOpen(false)}
               className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
             >
-              Annulla
+              {t.cancel}
             </button>
             <button
               type="submit"
@@ -197,7 +218,7 @@ export const SettingsModal: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
-              {isSaving ? 'Salvataggio...' : 'Salva Impostazioni'}
+              {isSaving ? t.saving : t.save}
             </button>
           </div>
         </form>
@@ -205,4 +226,3 @@ export const SettingsModal: React.FC = () => {
     </div>
   );
 };
-

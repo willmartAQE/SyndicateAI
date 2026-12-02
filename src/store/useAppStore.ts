@@ -4,12 +4,14 @@ import {
   CodeBlock,
   HardwareSpecs,
   HeartbeatPayload,
+  Language,
   LeaderboardEntry,
   NetworkStats,
   NodeTier,
   OllamaModel,
   OllamaStatus,
 } from '../types';
+import { TRANSLATIONS } from '../i18n/translations';
 import {
   checkOllamaStatus,
   fetchLeaderboardFromServer,
@@ -30,6 +32,7 @@ const STORAGE_KEYS = {
   serverUrl: 'synd_ai_server_url',
   ollamaUrl: 'synd_ai_ollama_url',
   selectedModel: 'synd_ai_selected_model',
+  language: 'synd_ai_language',
 };
 
 function readStorage(key: string, fallback: string): string {
@@ -84,10 +87,12 @@ interface AppStoreState {
   lastEarnedTick: number;
 
   // Stato UI
+  language: Language;
   isSettingsOpen: boolean;
   networkError: string | null;
 
   // Azioni
+  setLanguage: (lang: Language) => void;
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
   refreshOllama: () => Promise<void>;
@@ -111,13 +116,21 @@ interface AppStoreState {
   clearChat: () => void;
 }
 
-const INITIAL_WELCOME_MESSAGE: ChatMessage = {
-  id: 'welcome-msg',
-  role: 'assistant',
-  content:
-    'Ciao! Sono **Synd AI**, il tuo assistente locale per il Vibe Coding decentralizzato.\n\nScrivi un prompt qui sotto (es. *"Crea una funzione JS per calcolare la fattoriale"*) per generare codice tramite Ollama, oppure attiva la **Sharing Mode** per condividere la tua potenza di calcolo e guadagnare **Crediti P2P**.',
-  timestamp: Date.now(),
-};
+function createWelcomeMessage(lang: Language): ChatMessage {
+  return {
+    id: 'welcome-msg',
+    role: 'assistant',
+    content: TRANSLATIONS[lang].chat.welcomeMessage,
+    timestamp: Date.now(),
+  };
+}
+
+function readInitialLanguage(): Language {
+  const saved = readStorage(STORAGE_KEYS.language, 'it');
+  return saved === 'en' ? 'en' : 'it';
+}
+
+const initialLanguage = readInitialLanguage();
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ollamaStatus: {
@@ -131,7 +144,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   ollamaUrl: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
   isCheckingOllama: false,
 
-  messages: [INITIAL_WELCOME_MESSAGE],
+  messages: [createWelcomeMessage(initialLanguage)],
   isGenerating: false,
   streamingContent: '',
   codeBlocks: [],
@@ -157,8 +170,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lastHeartbeat: null,
   lastEarnedTick: 0,
 
+  language: initialLanguage,
   isSettingsOpen: false,
   networkError: null,
+
+  setLanguage: (lang: Language) => {
+    writeStorage(STORAGE_KEYS.language, lang);
+    set((state) => ({
+      language: lang,
+      messages: state.messages.map((m) =>
+        m.id === 'welcome-msg' ? { ...m, content: TRANSLATIONS[lang].chat.welcomeMessage } : m
+      ),
+    }));
+  },
 
   initializeApp: async () => {
     const specs = await getHardwareSpecs();
@@ -285,7 +309,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const trimmed = prompt.trim();
     if (!trimmed || get().isGenerating) return;
 
-    const { selectedModel, ollamaUrl } = get();
+    const { selectedModel, ollamaUrl, language } = get();
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -300,7 +324,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }));
 
     try {
-      const fullResponse = await generateCode(trimmed, selectedModel, ollamaUrl, (chunk) => {
+      const fullResponse = await generateCode(trimmed, selectedModel, ollamaUrl, language, (chunk) => {
         // Callback usata solo in modalita' Web Preview (in Tauri arrivano gli eventi `ollama-chunk`)
         if (!isTauriRuntime() && chunk.token) {
           get().appendStreamToken(chunk.token);
@@ -330,15 +354,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         editableCode: lastBlock ? lastBlock.code : state.editableCode,
       }));
     } catch (err) {
-      const errMsg =
-        err instanceof Error
-          ? err.message
-          : 'Errore imprevisto durante la generazione con Ollama.';
+      const t = TRANSLATIONS[get().language];
+      const errMsg = err instanceof Error ? err.message : t.chat.unexpectedError;
 
       const errorMessage: ChatMessage = {
         id: `err-${Date.now()}`,
         role: 'assistant',
-        content: `${errMsg}\n\n*Nota P2P: nella versione completa del protocollo, se il modello non e' disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete.*`,
+        content: `${errMsg}\n\n*${t.chat.p2pFallbackNote}*`,
         timestamp: Date.now(),
         isError: true,
       };
@@ -479,11 +501,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setNetworkError: (msg: string | null) => set({ networkError: msg }),
 
   clearChat: () =>
-    set({
-      messages: [INITIAL_WELCOME_MESSAGE],
+    set((state) => ({
+      messages: [createWelcomeMessage(state.language)],
       streamingContent: '',
       codeBlocks: [],
       activeCodeBlockId: null,
       editableCode: '',
-    }),
+    })),
 }));

@@ -10,18 +10,12 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
-
-// Suggerimenti rapidi per iniziare subito con il Vibe Coding
-const QUICK_PROMPTS = [
-  'Crea una funzione JS per calcolare la fattoriale',
-  'Scrivi un hook React per il debounce di una ricerca',
-  'Crea un endpoint Express con validazione JSON in TypeScript',
-  'Scrivi una funzione Rust che legge un file CSV e somma una colonna',
-];
 
 export const ChatInterface: React.FC = () => {
   const {
+    language,
     messages,
     isGenerating,
     streamingContent,
@@ -33,6 +27,7 @@ export const ChatInterface: React.FC = () => {
     clearChat,
   } = useAppStore();
 
+  const t = TRANSLATIONS[language].chat;
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -75,8 +70,8 @@ export const ChatInterface: React.FC = () => {
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Vibe Coding Chat</h2>
-            <p className="text-[11px] text-slate-400">Generazione AI locale</p>
+            <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
+            <p className="text-[11px] text-slate-400">{t.subtitle}</p>
           </div>
         </div>
 
@@ -84,7 +79,7 @@ export const ChatInterface: React.FC = () => {
           type="button"
           onClick={clearChat}
           disabled={isGenerating}
-          title="Pulisci conversazione"
+          title={t.clearTooltip}
           className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
         >
           <Trash2 className="h-4 w-4" />
@@ -95,7 +90,7 @@ export const ChatInterface: React.FC = () => {
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/60 bg-slate-950/40 px-4 py-2">
         <span className="flex items-center gap-1.5 text-xs text-slate-400">
           <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-          Modello:
+          {t.modelLabel}
         </span>
         <select
           value={selectedModel}
@@ -107,7 +102,7 @@ export const ChatInterface: React.FC = () => {
             const installed = models.some((m) => m.name === name);
             return (
               <option key={name} value={name}>
-                {name} {installed ? '• Locale' : ''}
+                {name} {installed ? `• ${t.localBadge}` : ''}
               </option>
             );
           })}
@@ -157,15 +152,15 @@ export const ChatInterface: React.FC = () => {
                     <Code2 className="h-3.5 w-3.5" />
                     <span>
                       {msg.codeBlocks.length === 1
-                        ? '1 blocco di codice inviato al Code Viewer'
-                        : `${msg.codeBlocks.length} blocchi di codice inviati al Code Viewer`}
+                        ? t.singleBlockSent
+                        : t.multiBlocksSent(msg.codeBlocks.length)}
                     </span>
                   </div>
                 )}
 
                 {msg.model && (
                   <div className="mt-1.5 text-[10px] text-slate-500">
-                    Modello: {msg.model}
+                    {t.modelTag} {msg.model}
                   </div>
                 )}
               </div>
@@ -184,7 +179,8 @@ export const ChatInterface: React.FC = () => {
                 <p className="whitespace-pre-wrap break-words">{streamingContent}</p>
               ) : (
                 <span className="text-slate-400">
-                  Elaborazione con <strong className="text-cyan-300">{selectedModel}</strong> in corso...
+                  {t.generatingWith}{' '}
+                  <strong className="text-cyan-300">{selectedModel}</strong> {t.inProgress}
                 </span>
               )}
             </div>
@@ -197,9 +193,11 @@ export const ChatInterface: React.FC = () => {
       {/* Prompt rapidi quando la chat contiene solo il messaggio di benvenuto */}
       {messages.length <= 1 && !isGenerating && (
         <div className="border-t border-slate-800/60 px-4 py-2.5">
-          <p className="mb-2 text-[11px] font-medium text-slate-400">Prompt rapidi:</p>
+          <p className="mb-2 text-[11px] font-medium text-slate-400">
+            {t.quickPromptsTitle}
+          </p>
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map((q) => (
+            {t.quickPrompts.map((q) => (
               <button
                 key={q}
                 type="button"
@@ -225,17 +223,11 @@ export const ChatInterface: React.FC = () => {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={isGenerating}
-            placeholder={
-              ollamaStatus.running
-                ? 'Descrivi cosa vuoi programmare... (Invio per inviare)'
-                : 'Avvia Ollama per generare codice in locale...'
-            }
+            placeholder={ollamaStatus.running ? t.placeholderReady : t.placeholderOffline}
             className="w-full resize-none bg-transparent px-3 pt-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none disabled:opacity-60"
           />
           <div className="flex items-center justify-between px-3 pb-2 pt-1">
-            <span className="text-[10px] text-slate-500">
-              Shift+Invio per andare a capo
-            </span>
+            <span className="text-[10px] text-slate-500">{t.shiftEnterHint}</span>
             <button
               type="submit"
               disabled={!input.trim() || isGenerating}
@@ -244,12 +236,12 @@ export const ChatInterface: React.FC = () => {
               {isGenerating ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Genero...
+                  {t.generating}
                 </>
               ) : (
                 <>
                   <Send className="h-3.5 w-3.5" />
-                  Genera
+                  {t.generate}
                 </>
               )}
             </button>
@@ -259,4 +251,3 @@ export const ChatInterface: React.FC = () => {
     </aside>
   );
 };
-

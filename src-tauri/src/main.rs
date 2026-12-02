@@ -411,6 +411,7 @@ async fn generate_code(
     prompt: String,
     model: String,
     ollama_url: Option<String>,
+    language: Option<String>,
 ) -> Result<String, String> {
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
     let url = format!("{}/api/generate", endpoint);
@@ -419,11 +420,15 @@ async fn generate_code(
     } else {
         model.trim().to_string()
     };
+    let explanation_lang = match language.as_deref() {
+        Some("en") => "English",
+        _ => "Italian",
+    };
 
     let body = serde_json::json!({
         "model": target_model,
         "prompt": prompt,
-        "system": "You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in Italian.",
+        "system": format!("You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in {}.", explanation_lang),
         "stream": true
     });
 
