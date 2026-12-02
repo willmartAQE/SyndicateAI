@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::System;
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 const DEFAULT_SERVER_URL: &str = "http://localhost:3001";
@@ -1052,6 +1053,42 @@ async fn stop_sharing_mode(
     })
 }
 
+/// Apre il dialogo nativo "Salva con nome" per salvare il codice generato nella cartella scelta dall'utente.
+#[tauri::command]
+async fn save_code_file(
+    app: AppHandle,
+    content: String,
+    default_filename: String,
+) -> Result<Option<String>, String> {
+    let safe_name = if default_filename.trim().is_empty() {
+        "synd_ai_snippet.txt".to_string()
+    } else {
+        default_filename.trim().to_string()
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .save_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+
+    let selected = rx.await.map_err(|_| "Finestra di salvataggio interrotta.".to_string())?;
+    let Some(file_path) = selected else {
+        return Ok(None);
+    };
+
+    let path_buf = file_path
+        .into_path()
+        .map_err(|e| format!("Percorso di salvataggio non valido: {}", e))?;
+
+    std::fs::write(&path_buf, content.as_bytes())
+        .map_err(|e| format!("Impossibile scrivere il file: {}", e))?;
+
+    Ok(Some(path_buf.to_string_lossy().to_string()))
+}
+
 fn main() {
     let app_state = AppState {
         http_client: reqwest::Client::builder()
@@ -1065,12 +1102,14 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             check_ollama_status,
             list_models,
             generate_code,
             cancel_generation,
+            save_code_file,
             get_hardware_specs,
             start_sharing_mode,
             stop_sharing_mode

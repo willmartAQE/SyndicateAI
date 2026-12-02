@@ -128,6 +128,57 @@ export async function cancelGeneration(): Promise<void> {
 }
 
 /**
+ * Apre il selettore file nativo per scegliere cartella e nome file in cui salvare il codice.
+ * Ritorna il percorso salvato o null se l'utente annulla.
+ */
+export async function saveCodeFile(
+  content: string,
+  defaultFilename: string
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>('save_code_file', { content, defaultFilename });
+  }
+
+  // Fallback browser con File System Access API (se disponibile) o Blob download
+  const win = window as Window & {
+    showSaveFilePicker?: (opts: {
+      suggestedName?: string;
+    }) => Promise<{
+      name: string;
+      createWritable: () => Promise<{
+        write: (data: string) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
+  };
+
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({ suggestedName: defaultFilename });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return handle.name;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return null;
+      }
+    }
+  }
+
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = defaultFilename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return defaultFilename;
+}
+
+/**
  * Avvia la generazione di codice in streaming tramite Ollama ottimizzata per velocita' e basso consumo token.
  */
 export async function generateCode(options: GenerateCodeOptions): Promise<string> {

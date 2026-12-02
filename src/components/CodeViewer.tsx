@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
+import { saveCodeFile } from '../services/tauriBridge';
 import { useAppStore } from '../store/useAppStore';
 import { getFilenameForLanguage } from '../utils/codeExtractor';
 
@@ -28,6 +29,9 @@ export const CodeViewer: React.FC = () => {
   const t = TRANSLATIONS[uiLanguage].codeViewer;
   const [isEditMode, setIsEditMode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
 
   const activeBlock = useMemo(
     () => codeBlocks.find((b) => b.id === activeCodeBlockId) || codeBlocks[codeBlocks.length - 1] || null,
@@ -71,17 +75,23 @@ export const CodeViewer: React.FC = () => {
     }
   };
 
-  const handleDownload = () => {
-    if (!displayedCode) return;
-    const blob = new Blob([displayedCode], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const handleSave = async () => {
+    if (!displayedCode || isSaving) return;
+    setIsSaving(true);
+    setSaveErrorMsg(null);
+    try {
+      const path = await saveCodeFile(displayedCode, filename);
+      if (path) {
+        setSavedPath(path);
+        window.setTimeout(() => setSavedPath(null), 2500);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t.saveError;
+      setSaveErrorMsg(msg);
+      window.setTimeout(() => setSaveErrorMsg(null), 3500);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -110,7 +120,15 @@ export const CodeViewer: React.FC = () => {
               )}
             </div>
             <p className="text-[11px] text-slate-400">
-              {lines.length > 0 ? t.linesActive(lines.length) : t.emptySubtitle}
+              {saveErrorMsg ? (
+                <span className="text-rose-400">{saveErrorMsg}</span>
+              ) : savedPath ? (
+                <span className="text-emerald-400">{savedPath}</span>
+              ) : lines.length > 0 ? (
+                t.linesActive(lines.length)
+              ) : (
+                t.emptySubtitle
+              )}
             </p>
           </div>
         </div>
@@ -175,12 +193,22 @@ export const CodeViewer: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleDownload}
-            disabled={!displayedCode}
+            onClick={() => void handleSave()}
+            disabled={!displayedCode || isSaving}
+            title={savedPath || undefined}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-40"
           >
-            <Download className="h-3.5 w-3.5" />
-            {t.save}
+            {savedPath ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="text-emerald-300">{t.saved}</span>
+              </>
+            ) : (
+              <>
+                <Download className="h-3.5 w-3.5" />
+                {t.save}
+              </>
+            )}
           </button>
         </div>
       </div>
