@@ -1,0 +1,801 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use sysinfo::System;
+use tauri::{AppHandle, Emitter, State};
+
+const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+const DEFAULT_SERVER_URL: &str = "http://localhost:3001";
+const HEARTBEAT_INTERVAL_SECS: u64 = 5;
+
+/// Stato condiviso dell'applicazione gestito da Tauri.
+struct AppState {
+    http_client: reqwest::Client,
+    is_sharing: Arc<AtomicBool>,
+    node_id: Arc<Mutex<Option<String>>>,
+    server_url: Arc<Mutex<String>>,
+    /// Contatore incrementale usato per terminare in modo sicuro i vecchi task di heartbeat.
+    sharing_task_id: Arc<AtomicU64>,
+}
+
+/// Stato di raggiungibilita' del servizio locale Ollama.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaStatus {
+    running: bool,
+    version: Option<String>,
+    endpoint: String,
+    error: Option<String>,
+}
+
+/// Metadati di un modello installato in Ollama.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaModel {
+    name: String,
+    size: u64,
+    modified_at: Option<String>,
+    family: Option<String>,
+    parameter_size: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagsResponse {
+    models: Vec<OllamaTagItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagItem {
+    name: String,
+    size: Option<u64>,
+    modified_at: Option<String>,
+    details: Option<OllamaTagDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagDetails {
+    family: Option<String>,
+    parameter_size: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaVersionResponse {
+    version: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaGenerateChunk {
+    response: Option<String>,
+    done: Option<bool>,
+    error: Option<String>,
+}
+
+/// Payload emesso verso il frontend per ogni token ricevuto in streaming da Ollama.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaStreamPayload {
+    token: String,
+    done: bool,
+    model: String,
+}
+
+/// Payload emesso a completamento dello stream.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaDonePayload {
+    full_response: String,
+    model: String,
+}
+
+/// Specifiche hardware rilevate sulla macchina locale per il sistema di Tiering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HardwareSpecs {
+    cpu_model: String,
+    cpu_cores: usize,
+    ram_gb: f64,
+    gpu_name: Option<String>,
+    gpu_vram_gb: f64,
+    os: String,
+    hostname: String,
+}
+
+/// Stato restituito dai comandi di avvio/arresto della Sharing Mode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SharingStatus {
+    is_sharing: bool,
+    node_id: Option<String>,
+    tier: Option<String>,
+    credits: f64,
+    server_url: String,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRegisterResponse {
+    node_id: String,
+    tier: String,
+    credits: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerHeartbeatResponse {
+    node_id: String,
+    tier: String,
+    credits: f64,
+    earned_this_tick: f64,
+    is_sharing: bool,
+    online_nodes: u64,
+    sharing_nodes: u64,
+    last_heartbeat: u64,
+}
+
+/// Evento inviato al frontend ad ogni heartbeat riuscito verso il server di coordinamento.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HeartbeatEventPayload {
+    node_id: String,
+    tier: String,
+    credits: f64,
+    earned_this_tick: f64,
+    is_sharing: bool,
+    online_nodes: u64,
+    sharing_nodes: u64,
+    last_heartbeat: u64,
+}
+
+/// Normalizza gli URL rimuovendo eventuali slash finali.
+fn normalize_base_url(input: Option<String>, fallback: &str) -> String {
+    let raw = input.unwrap_or_else(|| fallback.to_string());
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Converte una stringa tipo "16 GB" o "8192 MB" in gigabyte.
+fn parse_vram_string_to_gb(raw: &str) -> f64 {
+    let lower = raw.to_lowercase();
+    let numeric_part: String = lower
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let value: f64 = numeric_part.parse().unwrap_or(0.0);
+
+    if lower.contains("tb") {
+        value * 1024.0
+    } else if lower.contains("mb") || lower.contains("mib") {
+        value / 1024.0
+    } else {
+        value
+    }
+}
+
+/// Rileva GPU e VRAM dedicata in modo best-effort sulle principali piattaforme.
+fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
+    // 1. Tentativo tramite nvidia-smi (Linux / Windows con GPU NVIDIA)
+    if let Ok(output) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(first_line) = stdout.lines().next() {
+                let parts: Vec<&str> = first_line.split(',').collect();
+                if !parts.is_empty() {
+                    let gpu_name = parts[0].trim().to_string();
+                    let vram_mb = parts
+                        .get(1)
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let vram_gb = (vram_mb / 1024.0 * 100.0).round() / 100.0;
+                    if !gpu_name.is_empty() {
+                        return (Some(gpu_name), vram_gb);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Su macOS legge SPDisplaysDataType tramite system_profiler
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = Command::new("system_profiler")
+            .args(["SPDisplaysDataType", "-json"])
+            .output()
+        {
+            if output.status.success() {
+                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                    if let Some(displays) = json.get("SPDisplaysDataType").and_then(|v| v.as_array())
+                    {
+                        if let Some(primary) = displays.first() {
+                            let model = primary
+                                .get("sppci_model")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+
+                            let vram_str = primary
+                                .get("spdisplays_vram")
+                                .or_else(|| primary.get("spdisplays_vram_shared"))
+                                .and_then(|v| v.as_str());
+
+                            let mut vram_gb = vram_str.map(parse_vram_string_to_gb).unwrap_or(0.0);
+
+                            // Su Apple Silicon la memoria e' unificata: stimiamo ~75% utilizzabile come VRAM se non dichiarata
+                            if vram_gb == 0.0 {
+                                if let Some(ref name) = model {
+                                    if name.to_lowercase().contains("apple") {
+                                        vram_gb = (total_ram_gb * 0.75 * 10.0).round() / 10.0;
+                                    }
+                                }
+                            }
+
+                            if model.is_some() {
+                                return (model, vram_gb);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (None, 0.0)
+}
+
+/// Raccoglie le specifiche hardware locali usando `sysinfo` e il detector GPU.
+fn collect_hardware_specs() -> HardwareSpecs {
+    let mut sys = System::new_all();
+    sys.refresh_all();
+
+    let total_ram_bytes = sys.total_memory();
+    let ram_gb = ((total_ram_bytes as f64) / 1024.0_f64.powi(3) * 100.0).round() / 100.0;
+
+    let cpu_cores = sys.cpus().len().max(1);
+    let cpu_model = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "CPU Sconosciuta".to_string());
+
+    let os_name = System::name().unwrap_or_else(|| std::env::consts::OS.to_string());
+    let os_version = System::os_version().unwrap_or_default();
+    let os = if os_version.is_empty() {
+        os_name
+    } else {
+        format!("{} {}", os_name, os_version)
+    };
+
+    let hostname = System::host_name().unwrap_or_else(|| "synd-ai-node".to_string());
+    let (gpu_name, gpu_vram_gb) = detect_gpu(ram_gb);
+
+    HardwareSpecs {
+        cpu_model,
+        cpu_cores,
+        ram_gb,
+        gpu_name,
+        gpu_vram_gb,
+        os,
+        hostname,
+    }
+}
+
+/// Verifica se il demone locale di Ollama risponde e ritorna la versione installata.
+#[tauri::command]
+async fn check_ollama_status(
+    state: State<'_, AppState>,
+    ollama_url: Option<String>,
+) -> Result<OllamaStatus, String> {
+    let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
+    let version_url = format!("{}/api/version", endpoint);
+
+    match state
+        .http_client
+        .get(&version_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let parsed = resp.json::<OllamaVersionResponse>().await.ok();
+            Ok(OllamaStatus {
+                running: true,
+                version: parsed.map(|v| v.version),
+                endpoint,
+                error: None,
+            })
+        }
+        Ok(resp) => {
+            // Fallback su /api/tags per compatibilita' con versioni precedenti di Ollama
+            let tags_url = format!("{}/api/tags", endpoint);
+            if let Ok(tags_resp) = state
+                .http_client
+                .get(&tags_url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if tags_resp.status().is_success() {
+                    return Ok(OllamaStatus {
+                        running: true,
+                        version: None,
+                        endpoint,
+                        error: None,
+                    });
+                }
+            }
+
+            Ok(OllamaStatus {
+                running: false,
+                version: None,
+                endpoint,
+                error: Some(format!("Ollama ha risposto con stato HTTP {}", resp.status())),
+            })
+        }
+        Err(_) => Ok(OllamaStatus {
+            running: false,
+            version: None,
+            endpoint,
+            error: Some(
+                "Ollama non rilevato in locale. Assicurati che sia installato e avviato."
+                    .to_string(),
+            ),
+        }),
+    }
+}
+
+/// Elenca i modelli locali disponibili su Ollama.
+#[tauri::command]
+async fn list_models(
+    state: State<'_, AppState>,
+    ollama_url: Option<String>,
+) -> Result<Vec<OllamaModel>, String> {
+    let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
+    let url = format!("{}/api/tags", endpoint);
+
+    let resp = state
+        .http_client
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|_| {
+            "Impossibile contattare Ollama su http://localhost:11434. Avvia Ollama e riprova."
+                .to_string()
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Errore durante il recupero dei modelli Ollama (HTTP {}).",
+            resp.status()
+        ));
+    }
+
+    let parsed = resp
+        .json::<OllamaTagsResponse>()
+        .await
+        .map_err(|e| format!("Risposta modelli Ollama non valida: {}", e))?;
+
+    Ok(parsed
+        .models
+        .into_iter()
+        .map(|m| OllamaModel {
+            name: m.name,
+            size: m.size.unwrap_or(0),
+            modified_at: m.modified_at,
+            family: m.details.as_ref().and_then(|d| d.family.clone()),
+            parameter_size: m.details.as_ref().and_then(|d| d.parameter_size.clone()),
+        })
+        .collect())
+}
+
+/// Chiama Ollama `/api/generate` in modalita' streaming ed emette i token in tempo reale.
+#[tauri::command]
+async fn generate_code(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prompt: String,
+    model: String,
+    ollama_url: Option<String>,
+) -> Result<String, String> {
+    let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
+    let url = format!("{}/api/generate", endpoint);
+    let target_model = if model.trim().is_empty() {
+        "codellama:7b".to_string()
+    } else {
+        model.trim().to_string()
+    };
+
+    let body = serde_json::json!({
+        "model": target_model,
+        "prompt": prompt,
+        "system": "You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in Italian.",
+        "stream": true
+    });
+
+    let response = state
+        .http_client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| {
+            let msg = "Ollama non e' raggiungibile. Scaricalo da https://ollama.com/download e avvialo prima di generare codice.".to_string();
+            let _ = app.emit("ollama-error", msg.clone());
+            msg
+        })?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let err_body = response.text().await.unwrap_or_default();
+        let friendly = if status.as_u16() == 404 || err_body.contains("not found") {
+            format!(
+                "Modello '{}' non trovato in locale. Esegui `ollama pull {}` oppure seleziona un modello disponibile. (In futuro questo task verra' distribuito alla rete P2P).",
+                target_model, target_model
+            )
+        } else {
+            format!("Errore Ollama (HTTP {}): {}", status, err_body)
+        };
+        let _ = app.emit("ollama-error", friendly.clone());
+        return Err(friendly);
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut line_buffer = String::new();
+    let mut full_response = String::new();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| {
+            let msg = format!("Connessione interrotta durante lo streaming Ollama: {}", e);
+            let _ = app.emit("ollama-error", msg.clone());
+            msg
+        })?;
+
+        let chunk_str = String::from_utf8_lossy(&chunk);
+        line_buffer.push_str(&chunk_str);
+
+        // Elabora tutte le righe NDJSON complete presenti nel buffer
+        while let Some(newline_idx) = line_buffer.find('\n') {
+            let line = line_buffer[..newline_idx].trim().to_string();
+            line_buffer.drain(..=newline_idx);
+
+            if line.is_empty() {
+                continue;
+            }
+
+            if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
+                if let Some(err) = parsed.error {
+                    let _ = app.emit("ollama-error", err.clone());
+                    return Err(err);
+                }
+
+                let token = parsed.response.unwrap_or_default();
+                let done = parsed.done.unwrap_or(false);
+
+                if !token.is_empty() {
+                    full_response.push_str(&token);
+                    let _ = app.emit(
+                        "ollama-chunk",
+                        OllamaStreamPayload {
+                            token,
+                            done,
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+
+                if done {
+                    let _ = app.emit(
+                        "ollama-done",
+                        OllamaDonePayload {
+                            full_response: full_response.clone(),
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    // Emette l'eventuale residuo finale nel buffer se non terminava con '\n'
+    let trailing = line_buffer.trim();
+    if !trailing.is_empty() {
+        if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
+            if let Some(token) = parsed.response {
+                if !token.is_empty() {
+                    full_response.push_str(&token);
+                    let _ = app.emit(
+                        "ollama-chunk",
+                        OllamaStreamPayload {
+                            token,
+                            done: parsed.done.unwrap_or(true),
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(full_response)
+}
+
+/// Espone al frontend le specifiche hardware rilevate sul dispositivo.
+#[tauri::command]
+fn get_hardware_specs() -> Result<HardwareSpecs, String> {
+    Ok(collect_hardware_specs())
+}
+
+/// Registra il nodo sul server di coordinamento e avvia il loop di heartbeat ogni 5 secondi.
+#[tauri::command]
+async fn start_sharing_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_url: Option<String>,
+    node_name: Option<String>,
+    existing_node_id: Option<String>,
+) -> Result<SharingStatus, String> {
+    let resolved_server = normalize_base_url(server_url, DEFAULT_SERVER_URL);
+    let specs = collect_hardware_specs();
+    let preferred_name = node_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| specs.hostname.clone());
+
+    let register_url = format!("{}/register", resolved_server);
+    let register_body = serde_json::json!({
+        "nodeId": existing_node_id,
+        "name": preferred_name,
+        "cpuModel": specs.cpu_model,
+        "cpuCores": specs.cpu_cores,
+        "ramGb": specs.ram_gb,
+        "gpuName": specs.gpu_name,
+        "gpuVramGb": specs.gpu_vram_gb,
+    });
+
+    let register_resp = state
+        .http_client
+        .post(&register_url)
+        .timeout(Duration::from_secs(5))
+        .json(&register_body)
+        .send()
+        .await
+        .map_err(|_| {
+            format!(
+                "Impossibile connettersi al server di coordinamento ({}). Avvialo con `npm run dev:server`.",
+                resolved_server
+            )
+        })?;
+
+    if !register_resp.status().is_success() {
+        let status = register_resp.status();
+        let text = register_resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Registrazione nodo fallita (HTTP {}): {}",
+            status, text
+        ));
+    }
+
+    let registered = register_resp
+        .json::<ServerRegisterResponse>()
+        .await
+        .map_err(|e| format!("Risposta di registrazione non valida: {}", e))?;
+
+    // Salva lo stato corrente di condivisione e genera un nuovo task ID univoco
+    {
+        let mut nid = state.node_id.lock().map_err(|e| e.to_string())?;
+        *nid = Some(registered.node_id.clone());
+    }
+    {
+        let mut srv = state.server_url.lock().map_err(|e| e.to_string())?;
+        *srv = resolved_server.clone();
+    }
+
+    state.is_sharing.store(true, Ordering::SeqCst);
+    let current_task_id = state.sharing_task_id.fetch_add(1, Ordering::SeqCst) + 1;
+
+    // Invia immediatamente il primo heartbeat di attivazione per avviare il timer crediti sul server
+    let heartbeat_url = format!("{}/heartbeat", resolved_server);
+    let mut initial_credits = registered.credits;
+    if let Ok(first_hb) = state
+        .http_client
+        .post(&heartbeat_url)
+        .timeout(Duration::from_secs(5))
+        .json(&serde_json::json!({
+            "nodeId": registered.node_id,
+            "sharing": true
+        }))
+        .send()
+        .await
+    {
+        if let Ok(parsed_hb) = first_hb.json::<ServerHeartbeatResponse>().await {
+            initial_credits = parsed_hb.credits;
+            let _ = app.emit(
+                "p2p-heartbeat",
+                HeartbeatEventPayload {
+                    node_id: parsed_hb.node_id,
+                    tier: parsed_hb.tier,
+                    credits: parsed_hb.credits,
+                    earned_this_tick: parsed_hb.earned_this_tick,
+                    is_sharing: parsed_hb.is_sharing,
+                    online_nodes: parsed_hb.online_nodes,
+                    sharing_nodes: parsed_hb.sharing_nodes,
+                    last_heartbeat: parsed_hb.last_heartbeat,
+                },
+            );
+        }
+    }
+
+    // Clona i riferimenti per il task asincrono in background
+    let client = state.http_client.clone();
+    let is_sharing_flag = Arc::clone(&state.is_sharing);
+    let task_counter = Arc::clone(&state.sharing_task_id);
+    let node_id_clone = registered.node_id.clone();
+    let server_clone = resolved_server.clone();
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
+        // Consuma il primo tick immediato dato che abbiamo gia' inviato il ping iniziale
+        interval.tick().await;
+
+        loop {
+            interval.tick().await;
+
+            if !is_sharing_flag.load(Ordering::SeqCst)
+                || task_counter.load(Ordering::SeqCst) != current_task_id
+            {
+                break;
+            }
+
+            let hb_url = format!("{}/heartbeat", server_clone);
+            match client
+                .post(&hb_url)
+                .timeout(Duration::from_secs(4))
+                .json(&serde_json::json!({
+                    "nodeId": node_id_clone,
+                    "sharing": true
+                }))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
+                        let _ = app_handle.emit(
+                            "p2p-heartbeat",
+                            HeartbeatEventPayload {
+                                node_id: parsed.node_id,
+                                tier: parsed.tier,
+                                credits: parsed.credits,
+                                earned_this_tick: parsed.earned_this_tick,
+                                is_sharing: parsed.is_sharing,
+                                online_nodes: parsed.online_nodes,
+                                sharing_nodes: parsed.sharing_nodes,
+                                last_heartbeat: parsed.last_heartbeat,
+                            },
+                        );
+                    }
+                }
+                Ok(resp) => {
+                    let _ = app_handle.emit(
+                        "p2p-error",
+                        format!("Heartbeat rifiutato dal server (HTTP {}).", resp.status()),
+                    );
+                }
+                Err(_) => {
+                    let _ = app_handle.emit(
+                        "p2p-error",
+                        "Server di coordinamento momentaneamente non raggiungibile.".to_string(),
+                    );
+                }
+            }
+        }
+    });
+
+    Ok(SharingStatus {
+        is_sharing: true,
+        node_id: Some(registered.node_id),
+        tier: Some(registered.tier),
+        credits: initial_credits,
+        server_url: resolved_server,
+        message: "Sharing Mode attiva: heartbeat ogni 5 secondi.".to_string(),
+    })
+}
+
+/// Disattiva la Sharing Mode, ferma il task di heartbeat e notifica il server.
+#[tauri::command]
+async fn stop_sharing_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SharingStatus, String> {
+    state.is_sharing.store(false, Ordering::SeqCst);
+    state.sharing_task_id.fetch_add(1, Ordering::SeqCst);
+
+    let current_node_id = state.node_id.lock().map_err(|e| e.to_string())?.clone();
+    let current_server_url = state.server_url.lock().map_err(|e| e.to_string())?.clone();
+
+    let mut credits = 0.0;
+    let mut tier = None;
+
+    if let Some(ref nid) = current_node_id {
+        let hb_url = format!("{}/heartbeat", current_server_url);
+        if let Ok(resp) = state
+            .http_client
+            .post(&hb_url)
+            .timeout(Duration::from_secs(3))
+            .json(&serde_json::json!({
+                "nodeId": nid,
+                "sharing": false
+            }))
+            .send()
+            .await
+        {
+            if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
+                credits = parsed.credits;
+                tier = Some(parsed.tier.clone());
+                let _ = app.emit(
+                    "p2p-heartbeat",
+                    HeartbeatEventPayload {
+                        node_id: parsed.node_id,
+                        tier: parsed.tier,
+                        credits: parsed.credits,
+                        earned_this_tick: parsed.earned_this_tick,
+                        is_sharing: false,
+                        online_nodes: parsed.online_nodes,
+                        sharing_nodes: parsed.sharing_nodes,
+                        last_heartbeat: parsed.last_heartbeat,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(SharingStatus {
+        is_sharing: false,
+        node_id: current_node_id,
+        tier,
+        credits,
+        server_url: current_server_url,
+        message: "Sharing Mode disattivata.".to_string(),
+    })
+}
+
+fn main() {
+    let app_state = AppState {
+        http_client: reqwest::Client::builder()
+            .build()
+            .expect("Impossibile inizializzare il client HTTP reqwest"),
+        is_sharing: Arc::new(AtomicBool::new(false)),
+        node_id: Arc::new(Mutex::new(None)),
+        server_url: Arc::new(Mutex::new(DEFAULT_SERVER_URL.to_string())),
+        sharing_task_id: Arc::new(AtomicU64::new(0)),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            check_ollama_status,
+            list_models,
+            generate_code,
+            get_hardware_specs,
+            start_sharing_mode,
+            stop_sharing_mode
+        ])
+        .run(tauri::generate_context!())
+        .expect("Errore fatale durante l'avvio di Synd AI");
+}
+

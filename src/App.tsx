@@ -1,0 +1,234 @@
+import React, { useEffect } from 'react';
+import {
+  AlertTriangle,
+  Cpu,
+  ExternalLink,
+  RefreshCw,
+  Settings,
+  Terminal,
+} from 'lucide-react';
+import { ChatInterface } from './components/ChatInterface';
+import { CodeViewer } from './components/CodeViewer';
+import { NetworkPanel } from './components/NetworkPanel';
+import { SettingsModal } from './components/SettingsModal';
+import { subscribeTauriEvents } from './services/tauriBridge';
+import { useAppStore } from './store/useAppStore';
+import { LeaderboardEntry, NetworkStats } from './types';
+
+export const App: React.FC = () => {
+  const {
+    ollamaStatus,
+    isCheckingOllama,
+    serverUrl,
+    isSharing,
+    credits,
+    tier,
+    initializeApp,
+    refreshOllama,
+    refreshLeaderboard,
+    appendStreamToken,
+    applyHeartbeatPayload,
+    applyLiveNetworkUpdate,
+    setNetworkError,
+    setSettingsOpen,
+  } = useAppStore();
+
+  // Inizializzazione app e registrazione listener eventi Tauri al mount
+  useEffect(() => {
+    void initializeApp();
+
+    let unlistenPromise = subscribeTauriEvents({
+      onOllamaChunk: (payload) => {
+        if (payload.token) {
+          appendStreamToken(payload.token);
+        }
+      },
+      onOllamaError: (msg) => {
+        console.warn('[Ollama Error]', msg);
+      },
+      onHeartbeat: (payload) => {
+        applyHeartbeatPayload(payload);
+      },
+      onP2pError: (msg) => {
+        setNetworkError(msg);
+      },
+    });
+
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, [
+    initializeApp,
+    appendStreamToken,
+    applyHeartbeatPayload,
+    setNetworkError,
+  ]);
+
+  // Sottoscrizione WebSocket al server di coordinamento per aggiornamenti live della classifica
+  useEffect(() => {
+    const wsUrl = serverUrl.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/ws';
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let isDisposed = false;
+
+    const connect = () => {
+      if (isDisposed) return;
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data) as {
+              stats?: NetworkStats;
+              leaderboard?: LeaderboardEntry[];
+            };
+            if (data.stats && data.leaderboard) {
+              applyLiveNetworkUpdate(data.stats, data.leaderboard);
+            }
+          } catch {
+            // Ignora payload malformati
+          }
+        };
+        ws.onclose = () => {
+          if (!isDisposed) {
+            reconnectTimer = window.setTimeout(connect, 5000);
+          }
+        };
+      } catch {
+        // Polling fallback se WebSocket non riesce a connettersi
+      }
+    };
+
+    connect();
+
+    // Aggiornamento periodico di fallback ogni 10 secondi
+    const pollTimer = window.setInterval(() => {
+      void refreshLeaderboard();
+    }, 10000);
+
+    return () => {
+      isDisposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      window.clearInterval(pollTimer);
+      ws?.close();
+    };
+  }, [serverUrl, applyLiveNetworkUpdate, refreshLeaderboard]);
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Barra superiore dell'applicazione */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-500 to-emerald-400 text-slate-950 shadow-sm shadow-cyan-500/20">
+            <Terminal className="h-4 w-4" />
+          </div>
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-sm font-bold tracking-tight text-white">
+              Synd AI
+            </h1>
+            <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 sm:inline">
+              Vibe Coding Decentralizzato
+            </span>
+          </div>
+        </div>
+
+        {/* Indicatori di stato rapidi */}
+        <div className="flex items-center gap-2.5">
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+              ollamaStatus.running
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                ollamaStatus.running ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+            {ollamaStatus.running
+              ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : 'Attivo'}`
+              : 'Ollama Offline'}
+          </div>
+
+          <div className="hidden items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-3 py-1 text-[11px] sm:flex">
+            <Cpu className="h-3.5 w-3.5 text-cyan-400" />
+            <span className="font-semibold text-slate-200">Tier {tier}</span>
+            <span className="text-slate-600">|</span>
+            <span className="font-mono font-semibold text-emerald-300">
+              {credits.toFixed(4)} P2P
+            </span>
+            {isSharing && (
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Impostazioni</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Banner amichevole quando Ollama non e' rilevato in locale */}
+      {!ollamaStatus.running && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              <strong>Ollama non rilevato su {ollamaStatus.endpoint}.</strong> Installalo e
+              avvialo, poi esegui{' '}
+              <code className="rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[11px] text-amber-300">
+                ollama pull codellama:7b
+              </code>{' '}
+              per generare codice in locale.
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <a
+              href="https://ollama.com/download"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-amber-400"
+            >
+              Scarica Ollama
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <button
+              type="button"
+              onClick={() => void refreshOllama()}
+              disabled={isCheckingOllama}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-slate-900 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${isCheckingOllama ? 'animate-spin' : ''}`} />
+              Riprova
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Layout principale a 3 colonne */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_1fr_310px] xl:grid-cols-[380px_1fr_340px]">
+        <div className="min-h-0 overflow-hidden">
+          <ChatInterface />
+        </div>
+        <div className="min-h-0 overflow-hidden">
+          <CodeViewer />
+        </div>
+        <div className="hidden min-h-0 overflow-hidden lg:block">
+          <NetworkPanel />
+        </div>
+      </div>
+
+      {/* Modale Impostazioni */}
+      <SettingsModal />
+    </div>
+  );
+};
+
+export default App;
+

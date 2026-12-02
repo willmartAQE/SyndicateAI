@@ -1,0 +1,22 @@
+# Dipendenze Node.js
+node_modules/
+server/node_modules/
+
+# Output build frontend
+dist/
+dist-ssr/
+
+# Artefatti build Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Database SQLite locale del server di coordinamento
+server/*.sqlite
+server/*.sqlite-*
+
+# File di sistema ed environment
+.DS_Store
+.env
+.env.local
+*.log
+

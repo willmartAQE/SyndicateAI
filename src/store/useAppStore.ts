@@ -1,0 +1,489 @@
+import { create } from 'zustand';
+import {
+  ChatMessage,
+  CodeBlock,
+  HardwareSpecs,
+  HeartbeatPayload,
+  LeaderboardEntry,
+  NetworkStats,
+  NodeTier,
+  OllamaModel,
+  OllamaStatus,
+} from '../types';
+import {
+  checkOllamaStatus,
+  fetchLeaderboardFromServer,
+  generateCode,
+  getHardwareSpecs,
+  isTauriRuntime,
+  listModels,
+  registerNodeOnServer,
+  startSharingMode,
+  stopSharingMode,
+} from '../services/tauriBridge';
+import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
+
+// Chiavi localStorage per persistenza leggera delle preferenze utente
+const STORAGE_KEYS = {
+  nodeId: 'synd_ai_node_id',
+  nodeName: 'synd_ai_node_name',
+  serverUrl: 'synd_ai_server_url',
+  ollamaUrl: 'synd_ai_ollama_url',
+  selectedModel: 'synd_ai_selected_model',
+};
+
+function readStorage(key: string, fallback: string): string {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignora errori in ambienti con storage ristretto
+  }
+}
+
+interface AppStoreState {
+  // Stato Ollama
+  ollamaStatus: OllamaStatus;
+  models: OllamaModel[];
+  selectedModel: string;
+  ollamaUrl: string;
+  isCheckingOllama: boolean;
+
+  // Stato Chat & Codice
+  messages: ChatMessage[];
+  isGenerating: boolean;
+  streamingContent: string;
+  codeBlocks: CodeBlock[];
+  activeCodeBlockId: string | null;
+  editableCode: string;
+
+  // Stato Rete P2P & Crediti
+  hardwareSpecs: HardwareSpecs | null;
+  nodeId: string | null;
+  nodeName: string;
+  tier: NodeTier;
+  credits: number;
+  isSharing: boolean;
+  isTogglingShare: boolean;
+  serverUrl: string;
+  serverConnected: boolean;
+  leaderboard: LeaderboardEntry[];
+  networkStats: NetworkStats;
+  lastHeartbeat: number | null;
+  lastEarnedTick: number;
+
+  // Stato UI
+  isSettingsOpen: boolean;
+  networkError: string | null;
+
+  // Azioni
+  initializeApp: () => Promise<void>;
+  syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
+  refreshOllama: () => Promise<void>;
+  refreshLeaderboard: () => Promise<void>;
+  sendPrompt: (prompt: string) => Promise<void>;
+  appendStreamToken: (token: string) => void;
+  setActiveCodeBlock: (blockId: string) => void;
+  setEditableCode: (code: string) => void;
+  toggleSharingMode: (forceValue?: boolean) => Promise<void>;
+  applyHeartbeatPayload: (payload: HeartbeatPayload) => void;
+  applyLiveNetworkUpdate: (stats: NetworkStats, leaderboard: LeaderboardEntry[]) => void;
+  setSelectedModel: (model: string) => void;
+  setSettingsOpen: (open: boolean) => void;
+  updateSettings: (settings: {
+    nodeName: string;
+    serverUrl: string;
+    ollamaUrl: string;
+    selectedModel: string;
+  }) => Promise<void>;
+  setNetworkError: (msg: string | null) => void;
+  clearChat: () => void;
+}
+
+const INITIAL_WELCOME_MESSAGE: ChatMessage = {
+  id: 'welcome-msg',
+  role: 'assistant',
+  content:
+    'Ciao! Sono **Synd AI**, il tuo assistente locale per il Vibe Coding decentralizzato.\n\nScrivi un prompt qui sotto (es. *"Crea una funzione JS per calcolare la fattoriale"*) per generare codice tramite Ollama, oppure attiva la **Sharing Mode** per condividere la tua potenza di calcolo e guadagnare **Crediti P2P**.',
+  timestamp: Date.now(),
+};
+
+export const useAppStore = create<AppStoreState>((set, get) => ({
+  ollamaStatus: {
+    running: false,
+    version: null,
+    endpoint: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
+    error: null,
+  },
+  models: [],
+  selectedModel: readStorage(STORAGE_KEYS.selectedModel, 'codellama:7b'),
+  ollamaUrl: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
+  isCheckingOllama: false,
+
+  messages: [INITIAL_WELCOME_MESSAGE],
+  isGenerating: false,
+  streamingContent: '',
+  codeBlocks: [],
+  activeCodeBlockId: null,
+  editableCode: '',
+
+  hardwareSpecs: null,
+  nodeId: readStorage(STORAGE_KEYS.nodeId, '') || null,
+  nodeName: readStorage(STORAGE_KEYS.nodeName, ''),
+  tier: 'C',
+  credits: 0,
+  isSharing: false,
+  isTogglingShare: false,
+  serverUrl: readStorage(STORAGE_KEYS.serverUrl, 'http://localhost:3001'),
+  serverConnected: false,
+  leaderboard: [],
+  networkStats: {
+    totalNodes: 0,
+    onlineNodes: 0,
+    sharingNodes: 0,
+    totalCredits: 0,
+  },
+  lastHeartbeat: null,
+  lastEarnedTick: 0,
+
+  isSettingsOpen: false,
+  networkError: null,
+
+  initializeApp: async () => {
+    const specs = await getHardwareSpecs();
+    const localTier = calculateLocalTier(specs.ramGb, specs.gpuVramGb);
+    const savedName = get().nodeName || specs.hostname;
+
+    set({
+      hardwareSpecs: specs,
+      tier: localTier,
+      nodeName: savedName,
+    });
+
+    await Promise.all([get().refreshOllama(), get().syncInitialRegistration(specs, savedName)]);
+  },
+
+  // Helper interno per registrare il nodo sul server all'avvio e caricare i crediti salvati
+  syncInitialRegistration: async (specs: HardwareSpecs, resolvedName: string) => {
+    const { serverUrl, nodeId } = get();
+    try {
+      const reg = await registerNodeOnServer(serverUrl, specs, resolvedName, nodeId);
+      writeStorage(STORAGE_KEYS.nodeId, reg.nodeId);
+      set({
+        nodeId: reg.nodeId,
+        nodeName: reg.name,
+        tier: reg.tier,
+        credits: reg.credits,
+        serverConnected: true,
+        networkError: null,
+      });
+      await get().refreshLeaderboard();
+    } catch {
+      set({ serverConnected: false });
+    }
+  },
+
+  refreshOllama: async () => {
+    const { ollamaUrl, selectedModel } = get();
+    set({ isCheckingOllama: true });
+
+    try {
+      const status = await checkOllamaStatus(ollamaUrl);
+      if (status.running) {
+        const availableModels = await listModels(ollamaUrl).catch(() => []);
+        // Se il modello salvato non e' presente ma ci sono altri modelli, mantiene comunque la selezione oppure suggerisce
+        const hasCodellama = availableModels.some((m) => m.name.startsWith('codellama'));
+        const hasStarcoder = availableModels.some((m) => m.name.startsWith('starcoder'));
+        let nextModel = selectedModel;
+
+        if (
+          availableModels.length > 0 &&
+          !availableModels.some((m) => m.name === selectedModel || m.name.startsWith(`${selectedModel}:`))
+        ) {
+          if (hasCodellama) {
+            nextModel = availableModels.find((m) => m.name.startsWith('codellama'))!.name;
+          } else if (hasStarcoder) {
+            nextModel = availableModels.find((m) => m.name.startsWith('starcoder'))!.name;
+          } else {
+            nextModel = availableModels[0].name;
+          }
+          writeStorage(STORAGE_KEYS.selectedModel, nextModel);
+        }
+
+        set({
+          ollamaStatus: status,
+          models: availableModels,
+          selectedModel: nextModel,
+          isCheckingOllama: false,
+        });
+      } else {
+        set({
+          ollamaStatus: status,
+          models: [],
+          isCheckingOllama: false,
+        });
+      }
+    } catch {
+      set({
+        ollamaStatus: {
+          running: false,
+          version: null,
+          endpoint: ollamaUrl,
+          error: 'Impossibile verificare lo stato di Ollama.',
+        },
+        isCheckingOllama: false,
+      });
+    }
+  },
+
+  refreshLeaderboard: async () => {
+    const { serverUrl, nodeId } = get();
+    try {
+      const data = await fetchLeaderboardFromServer(serverUrl);
+      const selfEntry = nodeId ? data.leaderboard.find((n) => n.nodeId === nodeId) : undefined;
+
+      set((state) => ({
+        leaderboard: data.leaderboard,
+        networkStats: data.stats,
+        serverConnected: true,
+        networkError: null,
+        credits: selfEntry ? selfEntry.credits : state.credits,
+        tier: selfEntry ? selfEntry.tier : state.tier,
+      }));
+    } catch {
+      set({ serverConnected: false });
+    }
+  },
+
+  appendStreamToken: (token: string) => {
+    set((state) => {
+      const nextStreaming = state.streamingContent + token;
+      const extracted = extractCodeBlocks(nextStreaming, 'streaming');
+      const latestBlock = extracted[extracted.length - 1];
+
+      return {
+        streamingContent: nextStreaming,
+        codeBlocks: extracted.length > 0 ? extracted : state.codeBlocks,
+        activeCodeBlockId: latestBlock ? latestBlock.id : state.activeCodeBlockId,
+        editableCode: latestBlock ? latestBlock.code : state.editableCode,
+      };
+    });
+  },
+
+  sendPrompt: async (prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed || get().isGenerating) return;
+
+    const { selectedModel, ollamaUrl } = get();
+    const userMessage: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: trimmed,
+      timestamp: Date.now(),
+    };
+
+    set((state) => ({
+      messages: [...state.messages, userMessage],
+      isGenerating: true,
+      streamingContent: '',
+    }));
+
+    try {
+      const fullResponse = await generateCode(trimmed, selectedModel, ollamaUrl, (chunk) => {
+        // Callback usata solo in modalita' Web Preview (in Tauri arrivano gli eventi `ollama-chunk`)
+        if (!isTauriRuntime() && chunk.token) {
+          get().appendStreamToken(chunk.token);
+        }
+      });
+
+      const finalText = fullResponse || get().streamingContent;
+      const msgId = `ai-${Date.now()}`;
+      const blocks = extractCodeBlocks(finalText, msgId);
+      const lastBlock = blocks[blocks.length - 1] || null;
+
+      const aiMessage: ChatMessage = {
+        id: msgId,
+        role: 'assistant',
+        content: finalText,
+        model: selectedModel,
+        timestamp: Date.now(),
+        codeBlocks: blocks,
+      };
+
+      set((state) => ({
+        messages: [...state.messages, aiMessage],
+        isGenerating: false,
+        streamingContent: '',
+        codeBlocks: blocks.length > 0 ? blocks : state.codeBlocks,
+        activeCodeBlockId: lastBlock ? lastBlock.id : state.activeCodeBlockId,
+        editableCode: lastBlock ? lastBlock.code : state.editableCode,
+      }));
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Errore imprevisto durante la generazione con Ollama.';
+
+      const errorMessage: ChatMessage = {
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: `${errMsg}\n\n*Nota P2P: nella versione completa del protocollo, se il modello non e' disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete.*`,
+        timestamp: Date.now(),
+        isError: true,
+      };
+
+      set((state) => ({
+        messages: [...state.messages, errorMessage],
+        isGenerating: false,
+        streamingContent: '',
+      }));
+    }
+  },
+
+  setActiveCodeBlock: (blockId: string) => {
+    const found = get().codeBlocks.find((b) => b.id === blockId);
+    if (found) {
+      set({
+        activeCodeBlockId: found.id,
+        editableCode: found.code,
+      });
+    }
+  },
+
+  setEditableCode: (code: string) => set({ editableCode: code }),
+
+  toggleSharingMode: async (forceValue?: boolean) => {
+    const state = get();
+    if (state.isTogglingShare) return;
+
+    const targetSharing = typeof forceValue === 'boolean' ? forceValue : !state.isSharing;
+    set({ isTogglingShare: true, networkError: null });
+
+    try {
+      if (targetSharing) {
+        const res = await startSharingMode({
+          serverUrl: state.serverUrl,
+          nodeName: state.nodeName,
+          existingNodeId: state.nodeId,
+          specs: state.hardwareSpecs,
+          onBrowserHeartbeat: (payload) => get().applyHeartbeatPayload(payload),
+          onBrowserError: (msg) => set({ networkError: msg, serverConnected: false }),
+        });
+
+        if (res.nodeId) {
+          writeStorage(STORAGE_KEYS.nodeId, res.nodeId);
+        }
+
+        set({
+          isSharing: true,
+          nodeId: res.nodeId || state.nodeId,
+          tier: res.tier || state.tier,
+          credits: res.credits,
+          serverConnected: true,
+          isTogglingShare: false,
+        });
+      } else {
+        const res = await stopSharingMode(state.serverUrl, state.nodeId);
+        set({
+          isSharing: false,
+          credits: res.credits || state.credits,
+          isTogglingShare: false,
+        });
+      }
+
+      await get().refreshLeaderboard();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Impossibile aggiornare la Sharing Mode.';
+      set({
+        isSharing: false,
+        isTogglingShare: false,
+        serverConnected: false,
+        networkError: message,
+      });
+    }
+  },
+
+  applyHeartbeatPayload: (payload: HeartbeatPayload) => {
+    set({
+      nodeId: payload.nodeId,
+      tier: payload.tier,
+      credits: payload.credits,
+      lastEarnedTick: payload.earnedThisTick,
+      isSharing: payload.isSharing,
+      lastHeartbeat: payload.lastHeartbeat,
+      serverConnected: true,
+      networkError: null,
+      networkStats: {
+        ...get().networkStats,
+        onlineNodes: payload.onlineNodes,
+        sharingNodes: payload.sharingNodes,
+      },
+    });
+  },
+
+  applyLiveNetworkUpdate: (stats: NetworkStats, leaderboard: LeaderboardEntry[]) => {
+    const { nodeId } = get();
+    const selfEntry = nodeId ? leaderboard.find((n) => n.nodeId === nodeId) : undefined;
+
+    set((state) => ({
+      networkStats: stats,
+      leaderboard,
+      serverConnected: true,
+      credits: selfEntry ? selfEntry.credits : state.credits,
+      tier: selfEntry ? selfEntry.tier : state.tier,
+    }));
+  },
+
+  setSelectedModel: (model: string) => {
+    writeStorage(STORAGE_KEYS.selectedModel, model);
+    set({ selectedModel: model });
+  },
+
+  setSettingsOpen: (open: boolean) => set({ isSettingsOpen: open }),
+
+  updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
+    const cleanServer = serverUrl.trim().replace(/\/+$/, '') || 'http://localhost:3001';
+    const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
+    const cleanName = nodeName.trim() || get().hardwareSpecs?.hostname || 'Nodo-SyndAI';
+
+    writeStorage(STORAGE_KEYS.nodeName, cleanName);
+    writeStorage(STORAGE_KEYS.serverUrl, cleanServer);
+    writeStorage(STORAGE_KEYS.ollamaUrl, cleanOllama);
+    writeStorage(STORAGE_KEYS.selectedModel, selectedModel);
+
+    set({
+      nodeName: cleanName,
+      serverUrl: cleanServer,
+      ollamaUrl: cleanOllama,
+      selectedModel,
+    });
+
+    await get().refreshOllama();
+    if (get().hardwareSpecs) {
+      await get().syncInitialRegistration(get().hardwareSpecs!, cleanName);
+    }
+  },
+
+  setNetworkError: (msg: string | null) => set({ networkError: msg }),
+
+  clearChat: () =>
+    set({
+      messages: [INITIAL_WELCOME_MESSAGE],
+      streamingContent: '',
+      codeBlocks: [],
+      activeCodeBlockId: null,
+      editableCode: '',
+    }),
+}));
