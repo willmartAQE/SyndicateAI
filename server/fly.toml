@@ -1,8 +1,8 @@
 # Configurazione Fly.io per il Coordinatore Pubblico SYND AI (HTTPS + WSS + SQLite persistente)
 # Nota: usa una singola macchina (--ha=false) cosi' tutti i worker WebSocket e SQLite vivono sullo stesso nodo.
 
-app = "synd-ai-coordinator"
-primary_region = "mxp"
+app = "synd-ai-wm-01"
+primary_region = "fra"
 
 [build]
   dockerfile = "Dockerfile"
