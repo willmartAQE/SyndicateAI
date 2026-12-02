@@ -71,7 +71,7 @@ interface AppStoreState {
   activeCodeBlockId: string | null;
   editableCode: string;
 
-  // Stato Rete P2P & Crediti
+  // Stato Rete SYND & Crediti
   hardwareSpecs: HardwareSpecs | null;
   nodeId: string | null;
   nodeName: string;
@@ -115,6 +115,30 @@ interface AppStoreState {
   setNetworkError: (msg: string | null) => void;
   clearChat: () => void;
 }
+
+function generateAnonymousAlias(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i += 1) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `SYND-${suffix}`;
+}
+
+const EMPTY_NETWORK_STATS: NetworkStats = {
+  totalNodes: 0,
+  onlineNodes: 0,
+  sharingNodes: 0,
+  totalCredits: 0,
+  liveCpuCores: 0,
+  liveRamGb: 0,
+  liveVramGb: 0,
+  liveEstimatedTflops: 0,
+  sharingCpuCores: 0,
+  sharingRamGb: 0,
+  sharingVramGb: 0,
+  sharingEstimatedTflops: 0,
+};
 
 function createWelcomeMessage(lang: Language): ChatMessage {
   return {
@@ -161,12 +185,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   serverUrl: readStorage(STORAGE_KEYS.serverUrl, 'http://localhost:3001'),
   serverConnected: false,
   leaderboard: [],
-  networkStats: {
-    totalNodes: 0,
-    onlineNodes: 0,
-    sharingNodes: 0,
-    totalCredits: 0,
-  },
+  networkStats: EMPTY_NETWORK_STATS,
   lastHeartbeat: null,
   lastEarnedTick: 0,
 
@@ -187,7 +206,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   initializeApp: async () => {
     const specs = await getHardwareSpecs();
     const localTier = calculateLocalTier(specs.ramGb, specs.gpuVramGb);
-    const savedName = get().nodeName || specs.hostname;
+    // Genera un alias anonimo casuale al primo avvio (nessun dato personale o hostname)
+    let savedName = get().nodeName;
+    if (!savedName) {
+      savedName = generateAnonymousAlias();
+      writeStorage(STORAGE_KEYS.nodeName, savedName);
+    }
 
     set({
       hardwareSpecs: specs,
@@ -360,7 +384,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const errorMessage: ChatMessage = {
         id: `err-${Date.now()}`,
         role: 'assistant',
-        content: `${errMsg}\n\n*${t.chat.p2pFallbackNote}*`,
+        content: `${errMsg}\n\n*${t.chat.syndFallbackNote}*`,
         timestamp: Date.now(),
         isError: true,
       };
@@ -451,6 +475,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ...get().networkStats,
         onlineNodes: payload.onlineNodes,
         sharingNodes: payload.sharingNodes,
+        liveCpuCores: payload.liveCpuCores ?? get().networkStats.liveCpuCores,
+        liveRamGb: payload.liveRamGb ?? get().networkStats.liveRamGb,
+        liveVramGb: payload.liveVramGb ?? get().networkStats.liveVramGb,
+        liveEstimatedTflops:
+          payload.liveEstimatedTflops ?? get().networkStats.liveEstimatedTflops,
+        sharingCpuCores: payload.sharingCpuCores ?? get().networkStats.sharingCpuCores,
+        sharingRamGb: payload.sharingRamGb ?? get().networkStats.sharingRamGb,
+        sharingVramGb: payload.sharingVramGb ?? get().networkStats.sharingVramGb,
+        sharingEstimatedTflops:
+          payload.sharingEstimatedTflops ?? get().networkStats.sharingEstimatedTflops,
       },
     });
   },
@@ -478,7 +512,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
     const cleanServer = serverUrl.trim().replace(/\/+$/, '') || 'http://localhost:3001';
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
-    const cleanName = nodeName.trim() || get().hardwareSpecs?.hostname || 'Nodo-SyndAI';
+    const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
 
     writeStorage(STORAGE_KEYS.nodeName, cleanName);
     writeStorage(STORAGE_KEYS.serverUrl, cleanServer);

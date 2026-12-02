@@ -56,7 +56,7 @@ export const App: React.FC = () => {
       onHeartbeat: (payload) => {
         applyHeartbeatPayload(payload);
       },
-      onP2pError: (msg) => {
+      onSyndError: (msg) => {
         setNetworkError(msg);
       },
     });
@@ -169,7 +169,7 @@ export const App: React.FC = () => {
             <span className="font-semibold text-slate-200">Tier {tier}</span>
             <span className="text-slate-600">|</span>
             <span className="font-mono font-semibold text-emerald-300">
-              {credits.toFixed(4)} P2P
+              {credits.toFixed(4)} SYND
             </span>
             {isSharing && (
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />

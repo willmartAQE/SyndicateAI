@@ -32,7 +32,7 @@ export interface HardwareSpecs {
   gpuName: string | null;
   gpuVramGb: number;
   os: string;
-  hostname: string;
+  nodeLabel: string;
 }
 
 export interface SharingStatus {
@@ -52,6 +52,14 @@ export interface HeartbeatPayload {
   isSharing: boolean;
   onlineNodes: number;
   sharingNodes: number;
+  liveCpuCores: number;
+  liveRamGb: number;
+  liveVramGb: number;
+  liveEstimatedTflops: number;
+  sharingCpuCores: number;
+  sharingRamGb: number;
+  sharingVramGb: number;
+  sharingEstimatedTflops: number;
   lastHeartbeat: number;
 }
 
@@ -76,6 +84,14 @@ export interface NetworkStats {
   onlineNodes: number;
   sharingNodes: number;
   totalCredits: number;
+  liveCpuCores: number;
+  liveRamGb: number;
+  liveVramGb: number;
+  liveEstimatedTflops: number;
+  sharingCpuCores: number;
+  sharingRamGb: number;
+  sharingVramGb: number;
+  sharingEstimatedTflops: number;
 }
 
 export interface CodeBlock {

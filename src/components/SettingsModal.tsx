@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Globe, Power, Save, Server, Settings, Sparkles, X } from 'lucide-react';
+import { Globe, Power, Save, Server, Settings, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { Language } from '../types';
@@ -111,6 +111,15 @@ export const SettingsModal: React.FC = () => {
                 }`}
               />
             </button>
+          </div>
+
+          {/* Garanzia Privacy-by-Design */}
+          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div className="text-[11px]">
+              <p className="font-semibold text-emerald-300">{t.privacyNoticeTitle}</p>
+              <p className="mt-0.5 text-slate-300">{t.privacyNoticeBody}</p>
+            </div>
           </div>
 
           {/* Selettore Lingua Interfaccia + Nome Nodo */}

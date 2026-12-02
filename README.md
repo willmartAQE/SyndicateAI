@@ -5,12 +5,29 @@
 <h1 align="center">Synd AI — Decentralized Vibe Coding</h1>
 
 <p align="center">
-  <em>A decentralized, peer-to-peer AI network powered by community compute. No data centers, no tokens, no gatekeepers. Just shared power and open intelligence.</em>
+  <em>A decentralized SYND AI compute network powered by community hardware. No data centers, no tokens, no gatekeepers, and zero personal data collected. Just shared compute power and open intelligence.</em>
 </p>
 
 ---
 
-**Synd AI** is a cross-platform desktop application (macOS, Windows, Linux) built with **Tauri v2**, **React 18**, **Rust**, and **Ollama** that lets developers write prompts to generate code locally while sharing idle compute with the network in exchange for **P2P Credits**.
+**Synd AI** is a cross-platform desktop application (macOS, Windows, Linux) built with **Tauri v2**, **React 18**, **Rust**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
+
+---
+
+## Privacy & Zero Personal Data Guarantee
+
+Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute capacity is ever shared — **never personal data**.
+
+### What Synd AI NEVER Collects, Reads, or Stores
+- **Zero personal identity**: No accounts, no emails, no names, no phone numbers, no OS user/hostname reading (even the Rust backend never reads `System::host_name()`).
+- **Zero IP or network tracking**: The coordination server never logs or stores client IP addresses, cookies, or telemetry trackers.
+- **Zero prompt or code leakage**: All AI prompts, chat history, and generated code stay **100% local** on your machine via Ollama and are never transmitted to or stored on the coordination server.
+
+### Exact Anonymous Payload Shared with the Coordinator
+When registering a node (`POST /register`) or sending a heartbeat (`POST /heartbeat`), the client only sends:
+- A random UUID (`nodeId`) + an anonymous alias (e.g., `SYND-A4K9`)
+- Hardware compute specs (`cpuModel`, `cpuCores`, `ramGb`, `gpuName`, `gpuVramGb`)
+- Boolean `sharing` status (`true` / `false`)
 
 ---
 
@@ -19,9 +36,10 @@
 1. **Streaming Vibe Coding Chat**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model).
 2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
 3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 3-second startup splash screen.
-4. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
-5. **Sharing Mode & "Time-for-Compute" Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 P2P Credits per minute** persisted in SQLite.
-6. **Live Leaderboard**: Real-time contributor rankings synchronized over WebSocket and HTTP.
+4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes showing total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and estimated **TFLOPS** (plus active sharing breakdown).
+5. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
+6. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
+7. **Live Leaderboard**: Real-time anonymous node rankings synchronized over WebSocket and HTTP.
 
 ---
 
@@ -68,7 +86,7 @@ npm run dev:all
 ```
 
 This launches simultaneously:
-- The **Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
+- The **SYND Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
 - The **Synd AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
 
 ### Option 2: Separate Terminals
@@ -103,9 +121,9 @@ npm run tauri:build
 
 ---
 
-## Tiering System & P2P Credits
+## Tiering System & SYND Credits
 
-The coordination server (`server/index.js`) classifies each registered node based on the hardware specs reported by the Rust client:
+The coordination server (`server/index.js`) classifies each registered node based on the anonymous hardware specs reported by the Rust client:
 
 | Tier | Hardware Requirements |
 | :--- | :--- |
@@ -114,9 +132,9 @@ The coordination server (`server/index.js`) classifies each registered node base
 | **Tier B** | RAM `>= 16 GB` |
 | **Tier C** | Everything else |
 
-### "Time-for-Compute" Credit Rules
+### "Time-for-Compute" SYND Credit Rules
 - While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**.
-- The server credits **0.01 P2P Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
+- The server credits **0.01 SYND Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
 
 ---
 
@@ -140,17 +158,17 @@ syndAI/
 │       ├── SplashScreen.tsx      # 3-second centered logo splash screen
 │       ├── ChatInterface.tsx     # Left sidebar: prompts & chat history
 │       ├── CodeViewer.tsx        # Center panel: syntax highlighting & live editing
-│       ├── NetworkPanel.tsx      # Right sidebar: Tier, P2P Credits & Leaderboard
-│       └── SettingsModal.tsx     # Settings modal (Language, Ollama, Server, Sharing)
+│       ├── NetworkPanel.tsx      # Right sidebar: SYND Credits, Live Power, Privacy & Leaderboard
+│       └── SettingsModal.tsx     # Settings modal (Language, Ollama, SYND Server, Sharing)
 ├── src-tauri/                    # Native Rust backend (Tauri v2)
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/                    # Generated app icons from logo.png
-│   └── src/main.rs               # Streaming Ollama commands, hardware specs, heartbeat
+│   └── src/main.rs               # Streaming Ollama commands, anonymous hardware specs, heartbeat
 └── server/                       # Node.js coordination server
     ├── package.json
-    ├── index.js                  # Express API (/register, /heartbeat, /leaderboard) + WS
+    ├── index.js                  # Express API (/register, /heartbeat, /leaderboard) + Live Compute + WS
     └── db.sqlite                 # Local SQLite database created automatically on startup
 ```
 
@@ -159,5 +177,5 @@ syndAI/
 ## Troubleshooting
 
 - **"Ollama not detected" banner**: Make sure the Ollama service is running (`ollama serve` or launch the Ollama desktop app) and reachable at `http://localhost:11434`.
-- **Model not found**: Run `ollama pull codellama:7b` in your terminal, then click **Retry** in the app. In a future protocol release, tasks whose model is unavailable locally will be routed automatically to peer nodes on the network.
+- **Model not found**: Run `ollama pull codellama:7b` in your terminal, then click **Retry** in the app. In a future protocol release, tasks whose model is unavailable locally will be routed automatically to anonymous compute nodes on the SYND network.
 - **Coordination server offline**: Ensure `npm run dev:server` is running on port `3001` (or update the Server URL inside **Settings**).

@@ -181,7 +181,7 @@ export async function getHardwareSpecs(): Promise<HardwareSpecs> {
     gpuName: null,
     gpuVramGb: 0,
     os: 'Web Preview',
-    hostname: 'web-preview-node',
+    nodeLabel: 'SYND-Web',
   };
 }
 
@@ -213,7 +213,7 @@ export async function startSharingMode(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       nodeId: params.existingNodeId,
-      name: params.nodeName || specs.hostname,
+      name: params.nodeName || specs.nodeLabel,
       cpuModel: specs.cpuModel,
       cpuCores: specs.cpuCores,
       ramGb: specs.ramGb,
@@ -326,7 +326,7 @@ export async function registerNodeOnServer(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       nodeId: existingNodeId,
-      name: nodeName || specs.hostname,
+      name: nodeName || specs.nodeLabel,
       cpuModel: specs.cpuModel,
       cpuCores: specs.cpuCores,
       ramGb: specs.ramGb,
@@ -364,7 +364,7 @@ export async function subscribeTauriEvents(handlers: {
   onOllamaChunk: (payload: OllamaStreamPayload) => void;
   onOllamaError: (error: string) => void;
   onHeartbeat: (payload: HeartbeatPayload) => void;
-  onP2pError: (error: string) => void;
+  onSyndError: (error: string) => void;
 }): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -373,8 +373,8 @@ export async function subscribeTauriEvents(handlers: {
   const unlisteners = await Promise.all([
     listen<OllamaStreamPayload>('ollama-chunk', (e) => handlers.onOllamaChunk(e.payload)),
     listen<string>('ollama-error', (e) => handlers.onOllamaError(e.payload)),
-    listen<HeartbeatPayload>('p2p-heartbeat', (e) => handlers.onHeartbeat(e.payload)),
-    listen<string>('p2p-error', (e) => handlers.onP2pError(e.payload)),
+    listen<HeartbeatPayload>('synd-heartbeat', (e) => handlers.onHeartbeat(e.payload)),
+    listen<string>('synd-error', (e) => handlers.onSyndError(e.payload)),
   ]);
 
   return () => {

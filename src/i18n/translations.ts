@@ -36,7 +36,7 @@ export interface TranslationDict {
     generate: string;
     generating: string;
     unexpectedError: string;
-    p2pFallbackNote: string;
+    syndFallbackNote: string;
   };
   codeViewer: {
     emptyTitle: string;
@@ -73,6 +73,15 @@ export interface TranslationDict {
     noDedicatedGpu: string;
     onlineNodes: string;
     sharingNodes: string;
+    livePowerTitle: string;
+    livePowerSubtitle: string;
+    livePowerEstLabel: string;
+    cpuCoresLabel: string;
+    ramTotalLabel: string;
+    vramTotalLabel: string;
+    activelySharingLabel: string;
+    privacyTitle: string;
+    privacyBody: string;
     leaderboardTitle: string;
     topCount: (count: number) => string;
     noNodes: string;
@@ -88,6 +97,8 @@ export interface TranslationDict {
     subtitle: string;
     sharingTitle: string;
     sharingDesc: string;
+    privacyNoticeTitle: string;
+    privacyNoticeBody: string;
     languageLabel: string;
     languageIt: string;
     languageEn: string;
@@ -111,7 +122,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
   it: {
     splash: {
       tagline: 'Vibe Coding Decentralizzato • Potenza AI Condivisa',
-      initializing: 'Inizializzazione nodo locale...',
+      initializing: 'Inizializzazione nodo locale anonimo...',
     },
     header: {
       subtitle: 'Vibe Coding Decentralizzato',
@@ -126,12 +137,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     chat: {
       title: 'Vibe Coding Chat',
-      subtitle: 'Generazione AI locale',
+      subtitle: 'Generazione AI 100% locale',
       clearTooltip: 'Pulisci conversazione',
       modelLabel: 'Modello:',
       localBadge: 'Locale',
       welcomeMessage:
-        'Ciao! Sono **Synd AI**, il tuo assistente locale per il Vibe Coding decentralizzato.\n\nScrivi un prompt qui sotto (es. *"Crea una funzione JS per calcolare la fattoriale"*) per generare codice tramite Ollama, oppure attiva la **Sharing Mode** per condividere la tua potenza di calcolo e guadagnare **Crediti P2P**.',
+        'Ciao! Sono **Synd AI**, il tuo assistente locale per il Vibe Coding decentralizzato.\n\nScrivi un prompt qui sotto (es. *"Crea una funzione JS per calcolare la fattoriale"*) per generare codice tramite Ollama, oppure attiva la **Sharing Mode** per condividere esclusivamente la tua potenza di calcolo anonima e guadagnare **Crediti SYND**.',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -150,8 +161,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       generate: 'Genera',
       generating: 'Genero...',
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
-      p2pFallbackNote:
-        "Nota P2P: nella versione completa del protocollo, se il modello non è disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete.",
+      syndFallbackNote:
+        "Nota SYND: nella versione completa del protocollo, se il modello non è disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete SYND.",
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',
@@ -167,29 +178,39 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       readyTitle: 'Pronto per il Vibe Coding',
       readyDescription:
         'Invia una richiesta nella chat a sinistra. Il codice generato dal tuo modello Ollama locale verrà estratto automaticamente qui con evidenziazione della sintassi.',
-      readyPill: 'Esecuzione 100% locale e privata • Zero costi API cloud',
+      readyPill: 'Esecuzione 100% locale e privata • Zero dati personali inviati',
     },
     network: {
-      title: 'Rete P2P & Crediti',
+      title: 'Rete SYND & Crediti',
       coordinatorOnline: 'Coordinatore connesso',
       coordinatorOffline: 'Coordinatore offline',
-      refreshTooltip: 'Aggiorna classifica e stato rete',
-      creditsTitle: 'Crediti P2P',
+      refreshTooltip: 'Aggiorna classifica e potenza live',
+      creditsTitle: 'Crediti SYND',
       sharingActive: 'Sharing Attivo',
       paused: 'In Pausa',
       ratePrefix: 'Tariffa Time-for-Compute:',
-      rateUnit: '+0.01 / min',
+      rateUnit: '+0.01 SYND / min',
       syncing: 'Sincronizzazione...',
       deactivateSharing: 'Disattiva Sharing Mode',
       activateSharing: 'Attiva Sharing Mode',
       lastHeartbeat: 'Ultimo heartbeat:',
-      nodeProfile: 'Profilo Nodo',
+      nodeProfile: 'Profilo Nodo Anonimo',
       detecting: 'Rilevamento...',
       integratedNa: 'Integrata / N.D.',
       noDedicatedGpu: 'Nessuna GPU dedicata',
       onlineNodes: 'Nodi Online',
       sharingNodes: 'In Sharing',
-      leaderboardTitle: 'Leaderboard Amici',
+      livePowerTitle: 'Potenza Live SYND',
+      livePowerSubtitle: 'Somma di tutti i nodi online in tempo reale',
+      livePowerEstLabel: 'Stima TFLOPS',
+      cpuCoresLabel: 'Core CPU',
+      ramTotalLabel: 'RAM Live',
+      vramTotalLabel: 'GPU VRAM',
+      activelySharingLabel: 'In sharing attivo:',
+      privacyTitle: 'Zero Dati Personali',
+      privacyBody:
+        'SYND AI non legge né registra dati personali, IP, hostname, prompt o codice. Condivide solo capacità di calcolo anonima.',
+      leaderboardTitle: 'Leaderboard Nodi',
       topCount: (count) => `Top ${count}`,
       noNodes: 'Nessun nodo registrato al momento.',
       startServerHint: 'Avvia il server per vedere la classifica live.',
@@ -206,15 +227,18 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     settings: {
       title: 'Impostazioni Nodo & AI',
-      subtitle: 'Configura lingua, condivisione risorse, server P2P e Ollama',
+      subtitle: 'Configura lingua, condivisione risorse, server SYND e Ollama',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
-      sharingDesc: 'Invia heartbeat ogni 5s al server e accumula 0.01 Crediti/min',
+      sharingDesc: 'Invia heartbeat ogni 5s e accumula 0.01 Crediti SYND/min',
+      privacyNoticeTitle: 'Garanzia Privacy-by-Design',
+      privacyNoticeBody:
+        'Usa un alias anonimo: SYND AI non raccoglie email, IP, nome dispositivo, prompt o codice.',
       languageLabel: 'Lingua Interfaccia',
       languageIt: 'Italiano',
       languageEn: 'English',
-      nodeNameLabel: 'Nome Nodo nella Leaderboard',
-      nodeNamePlaceholder: 'Es. MacBook-Pro-Luca',
-      serverUrlLabel: 'URL Server di Coordinamento',
+      nodeNameLabel: 'Alias Anonimo Nodo',
+      nodeNamePlaceholder: 'Es. SYND-Alpha-01',
+      serverUrlLabel: 'URL Server di Coordinamento SYND',
       ollamaUrlLabel: 'Endpoint Ollama Locale',
       defaultModelLabel: 'Modello Predefinito',
       tieringRulesTitle: 'Regole Tiering MVP:',
@@ -230,7 +254,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
   en: {
     splash: {
       tagline: 'Decentralized Vibe Coding • Community Compute Network',
-      initializing: 'Initializing local node...',
+      initializing: 'Initializing anonymous local node...',
     },
     header: {
       subtitle: 'Decentralized Vibe Coding',
@@ -245,12 +269,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     chat: {
       title: 'Vibe Coding Chat',
-      subtitle: 'Local AI generation',
+      subtitle: '100% local AI generation',
       clearTooltip: 'Clear conversation',
       modelLabel: 'Model:',
       localBadge: 'Local',
       welcomeMessage:
-        'Hi! I am **Synd AI**, your local assistant for decentralized Vibe Coding.\n\nWrite a prompt below (e.g. *"Create a JS function to compute a factorial"*) to generate code via Ollama, or enable **Sharing Mode** to contribute idle compute and earn **P2P Credits**.',
+        'Hi! I am **Synd AI**, your local assistant for decentralized Vibe Coding.\n\nWrite a prompt below (e.g. *"Create a JS function to compute a factorial"*) to generate code via Ollama, or enable **Sharing Mode** to share strictly anonymous compute power and earn **SYND Credits**.',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -269,8 +293,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       generate: 'Generate',
       generating: 'Generating...',
       unexpectedError: 'Unexpected error while generating with Ollama.',
-      p2pFallbackNote:
-        'P2P Note: in the full protocol release, if a model is missing locally, the task will be routed to Tier S/A nodes on the network.',
+      syndFallbackNote:
+        'SYND Note: in the full protocol release, if a model is missing locally, the task will be routed to Tier S/A nodes on the SYND network.',
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',
@@ -286,29 +310,39 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       readyTitle: 'Ready for Vibe Coding',
       readyDescription:
         'Send a prompt in the chat on the left. Code generated by your local Ollama model will be extracted here automatically with syntax highlighting.',
-      readyPill: '100% local & private execution • Zero cloud API fees',
+      readyPill: '100% local & private execution • Zero personal data sent',
     },
     network: {
-      title: 'P2P Network & Credits',
+      title: 'SYND Network & Credits',
       coordinatorOnline: 'Coordinator connected',
       coordinatorOffline: 'Coordinator offline',
-      refreshTooltip: 'Refresh leaderboard and network status',
-      creditsTitle: 'P2P Credits',
+      refreshTooltip: 'Refresh leaderboard and live compute power',
+      creditsTitle: 'SYND Credits',
       sharingActive: 'Sharing Active',
       paused: 'Paused',
       ratePrefix: 'Time-for-Compute rate:',
-      rateUnit: '+0.01 / min',
+      rateUnit: '+0.01 SYND / min',
       syncing: 'Syncing...',
       deactivateSharing: 'Stop Sharing Mode',
       activateSharing: 'Start Sharing Mode',
       lastHeartbeat: 'Last heartbeat:',
-      nodeProfile: 'Node Profile',
+      nodeProfile: 'Anonymous Node Profile',
       detecting: 'Detecting...',
       integratedNa: 'Integrated / N/A',
       noDedicatedGpu: 'No dedicated GPU',
       onlineNodes: 'Online Nodes',
       sharingNodes: 'Sharing Now',
-      leaderboardTitle: 'Friends Leaderboard',
+      livePowerTitle: 'SYND Live Compute Power',
+      livePowerSubtitle: 'Combined across all live online nodes',
+      livePowerEstLabel: 'Est. TFLOPS',
+      cpuCoresLabel: 'CPU Cores',
+      ramTotalLabel: 'Live RAM',
+      vramTotalLabel: 'GPU VRAM',
+      activelySharingLabel: 'Actively sharing:',
+      privacyTitle: 'Zero Personal Data',
+      privacyBody:
+        'SYND AI never collects or stores personal data, IPs, hostnames, prompts, or code. Only anonymous compute capacity is shared.',
+      leaderboardTitle: 'Node Leaderboard',
       topCount: (count) => `Top ${count}`,
       noNodes: 'No nodes registered yet.',
       startServerHint: 'Start the coordination server to view the live leaderboard.',
@@ -325,15 +359,18 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     settings: {
       title: 'Node & AI Settings',
-      subtitle: 'Configure language, resource sharing, P2P server, and Ollama',
+      subtitle: 'Configure language, resource sharing, SYND server, and Ollama',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
-      sharingDesc: 'Sends a heartbeat every 5s to earn 0.01 P2P Credits/min',
+      sharingDesc: 'Sends a heartbeat every 5s to earn 0.01 SYND Credits/min',
+      privacyNoticeTitle: 'Privacy-by-Design Guarantee',
+      privacyNoticeBody:
+        'Use an anonymous alias: SYND AI never collects emails, IPs, device names, prompts, or code.',
       languageLabel: 'Interface Language',
       languageIt: 'Italiano',
       languageEn: 'English',
-      nodeNameLabel: 'Node Name on Leaderboard',
-      nodeNamePlaceholder: 'e.g. MacBook-Pro-Luca',
-      serverUrlLabel: 'Coordination Server URL',
+      nodeNameLabel: 'Anonymous Node Alias',
+      nodeNamePlaceholder: 'e.g. SYND-Alpha-01',
+      serverUrlLabel: 'SYND Coordination Server URL',
       ollamaUrlLabel: 'Local Ollama Endpoint',
       defaultModelLabel: 'Default Model',
       tieringRulesTitle: 'MVP Tiering Rules:',

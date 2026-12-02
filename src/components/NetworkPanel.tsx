@@ -10,9 +10,11 @@ import {
   RefreshCw,
   Server,
   Share2,
+  ShieldCheck,
   Trophy,
   Wifi,
   WifiOff,
+  Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
@@ -73,8 +75,8 @@ export const NetworkPanel: React.FC = () => {
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {/* Card Crediti P2P in tempo reale */}
+      <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+        {/* Card Crediti SYND in tempo reale */}
         <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-900 to-cyan-500/10 p-4">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
@@ -106,7 +108,7 @@ export const NetworkPanel: React.FC = () => {
             <span className="font-mono text-2xl font-bold tracking-tight text-white">
               {credits.toFixed(4)}
             </span>
-            <span className="text-xs font-medium text-emerald-400">P2P</span>
+            <span className="text-xs font-medium text-emerald-400">SYND</span>
           </div>
 
           <p className="mt-1 text-[11px] text-slate-400">
@@ -145,6 +147,93 @@ export const NetworkPanel: React.FC = () => {
           </div>
         )}
 
+        {/* Contatori Nodi Online / In Sharing */}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <Server className="h-3.5 w-3.5 text-cyan-400" />
+              {t.onlineNodes}
+            </div>
+            <p className="mt-1 text-lg font-bold text-slate-100">
+              {networkStats.onlineNodes}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <Activity className="h-3.5 w-3.5 text-emerald-400" />
+              {t.sharingNodes}
+            </div>
+            <p className="mt-1 text-lg font-bold text-emerald-400">
+              {networkStats.sharingNodes}
+            </p>
+          </div>
+        </div>
+
+        {/* Card Potenza di Calcolo Live Totale della rete SYND */}
+        <div className="rounded-xl border border-cyan-500/30 bg-gradient-to-br from-cyan-500/10 via-slate-950/90 to-violet-500/10 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
+              <Zap className="h-4 w-4 text-cyan-400" />
+              {t.livePowerTitle}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-500/30">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              LIVE
+            </span>
+          </div>
+          <p className="mt-0.5 text-[10px] text-slate-400">{t.livePowerSubtitle}</p>
+
+          <div className="mt-2.5 flex items-baseline justify-between rounded-lg bg-slate-950/70 px-3 py-2 ring-1 ring-slate-800/80">
+            <span className="text-[11px] text-slate-400">{t.livePowerEstLabel}</span>
+            <span className="font-mono text-base font-bold text-white">
+              ~{networkStats.liveEstimatedTflops.toFixed(2)}{' '}
+              <span className="text-xs font-semibold text-cyan-400">TFLOPS</span>
+            </span>
+          </div>
+
+          <div className="mt-2 grid grid-cols-3 gap-1.5 text-center">
+            <div className="rounded-lg bg-slate-950/60 px-2 py-1.5 ring-1 ring-slate-800/70">
+              <p className="text-[10px] text-slate-400">{t.cpuCoresLabel}</p>
+              <p className="mt-0.5 font-mono text-xs font-bold text-slate-100">
+                {networkStats.liveCpuCores}
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-950/60 px-2 py-1.5 ring-1 ring-slate-800/70">
+              <p className="text-[10px] text-slate-400">{t.ramTotalLabel}</p>
+              <p className="mt-0.5 font-mono text-xs font-bold text-slate-100">
+                {networkStats.liveRamGb.toFixed(1)} GB
+              </p>
+            </div>
+            <div className="rounded-lg bg-slate-950/60 px-2 py-1.5 ring-1 ring-slate-800/70">
+              <p className="text-[10px] text-slate-400">{t.vramTotalLabel}</p>
+              <p className="mt-0.5 font-mono text-xs font-bold text-violet-300">
+                {networkStats.liveVramGb.toFixed(1)} GB
+              </p>
+            </div>
+          </div>
+
+          <p className="mt-2 text-[10px] text-slate-400">
+            {t.activelySharingLabel}{' '}
+            <span className="font-mono text-emerald-300">
+              {networkStats.sharingCpuCores} core • {networkStats.sharingRamGb.toFixed(1)} GB RAM •{' '}
+              {networkStats.sharingVramGb.toFixed(1)} GB VRAM
+            </span>
+          </p>
+        </div>
+
+        {/* Garanzia Zero Dati Personali */}
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <p className="text-xs font-semibold text-emerald-300">{t.privacyTitle}</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
+                {t.privacyBody}
+              </p>
+            </div>
+          </div>
+        </div>
+
         {/* Card Tier & Hardware Specs */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
           <div className="flex items-center justify-between">
@@ -160,7 +249,7 @@ export const NetworkPanel: React.FC = () => {
           </div>
 
           <p className="mt-1 text-[11px] font-medium text-slate-300">
-            {nodeName || hardwareSpecs?.hostname || t.detecting}
+            {nodeName || hardwareSpecs?.nodeLabel || t.detecting}
           </p>
           <p className="text-[10px] text-slate-500">{t.tierDescriptions[tier]}</p>
 
@@ -204,28 +293,6 @@ export const NetworkPanel: React.FC = () => {
               ID: {nodeId}
             </p>
           )}
-        </div>
-
-        {/* Statistiche globali di rete */}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Server className="h-3.5 w-3.5 text-cyan-400" />
-              {t.onlineNodes}
-            </div>
-            <p className="mt-1 text-lg font-bold text-slate-100">
-              {networkStats.onlineNodes}
-            </p>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              {t.sharingNodes}
-            </div>
-            <p className="mt-1 text-lg font-bold text-emerald-400">
-              {networkStats.sharingNodes}
-            </p>
-          </div>
         </div>
 
         {/* Leaderboard Contributor */}

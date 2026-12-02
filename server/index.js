@@ -10,7 +10,7 @@ const { WebSocketServer } = require('ws');
 const PORT = Number(process.env.PORT) || 3001;
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
-const CREDITS_PER_MINUTE = 0.01; // Regola MVP: 0.01 Crediti P2P ogni minuto in Sharing Mode
+const CREDITS_PER_MINUTE = 0.01; // Regola MVP: 0.01 Crediti SYND ogni minuto in Sharing Mode
 
 // Inizializzazione database SQLite locale
 const dbPath = path.join(__dirname, 'db.sqlite');
@@ -110,21 +110,48 @@ const stmtStats = db.prepare(`
     COUNT(*) AS totalNodes,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN 1 ELSE 0 END), 0) AS onlineNodes,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN 1 ELSE 0 END), 0) AS sharingNodes,
-    COALESCE(SUM(credits), 0) AS totalCredits
+    COALESCE(SUM(credits), 0) AS totalCredits,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN COALESCE(cpu_cores, 0) ELSE 0 END), 0) AS liveCpuCores,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN ram_gb ELSE 0 END), 0) AS liveRamGb,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN gpu_vram_gb ELSE 0 END), 0) AS liveVramGb,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN COALESCE(cpu_cores, 0) ELSE 0 END), 0) AS sharingCpuCores,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN ram_gb ELSE 0 END), 0) AS sharingRamGb,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN gpu_vram_gb ELSE 0 END), 0) AS sharingVramGb
   FROM nodes
 `);
 
 /**
- * Ritorna le statistiche aggregate correnti della rete P2P.
+ * Ritorna le statistiche aggregate correnti della rete SYND, inclusa la potenza di calcolo live.
  */
 function getNetworkStats(now = Date.now()) {
   const cutoff = now - ONLINE_THRESHOLD_MS;
   const row = stmtStats.get({ cutoff });
+
+  const liveCpuCores = Number(row.liveCpuCores) || 0;
+  const liveRamGb = Number(Number(row.liveRamGb || 0).toFixed(1));
+  const liveVramGb = Number(Number(row.liveVramGb || 0).toFixed(1));
+  const liveEstimatedTflops = Number((liveCpuCores * 0.05 + liveVramGb * 1.2).toFixed(2));
+
+  const sharingCpuCores = Number(row.sharingCpuCores) || 0;
+  const sharingRamGb = Number(Number(row.sharingRamGb || 0).toFixed(1));
+  const sharingVramGb = Number(Number(row.sharingVramGb || 0).toFixed(1));
+  const sharingEstimatedTflops = Number(
+    (sharingCpuCores * 0.05 + sharingVramGb * 1.2).toFixed(2)
+  );
+
   return {
     totalNodes: row.totalNodes,
     onlineNodes: row.onlineNodes,
     sharingNodes: row.sharingNodes,
     totalCredits: Number(Number(row.totalCredits).toFixed(6)),
+    liveCpuCores,
+    liveRamGb,
+    liveVramGb,
+    liveEstimatedTflops,
+    sharingCpuCores,
+    sharingRamGb,
+    sharingVramGb,
+    sharingEstimatedTflops,
   };
 }
 
@@ -231,7 +258,7 @@ app.post('/register', (req, res) => {
     const safeName =
       typeof name === 'string' && name.trim().length > 0
         ? name.trim().slice(0, 64)
-        : `Nodo-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        : `SYND-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     const existing =
       typeof requestedId === 'string' && requestedId.trim().length > 0
@@ -298,7 +325,7 @@ app.post('/register', (req, res) => {
 /**
  * POST /heartbeat
  * Riceve il ping periodico (ogni ~5s) dai nodi.
- * Se il nodo e' in Sharing Mode, accredita 0.01 Crediti P2P al minuto.
+ * Se il nodo e' in Sharing Mode, accredita 0.01 Crediti SYND al minuto.
  */
 app.post('/heartbeat', (req, res) => {
   try {
@@ -354,6 +381,14 @@ app.post('/heartbeat', (req, res) => {
       isSharing: isSharingNow,
       onlineNodes: stats.onlineNodes,
       sharingNodes: stats.sharingNodes,
+      liveCpuCores: stats.liveCpuCores,
+      liveRamGb: stats.liveRamGb,
+      liveVramGb: stats.liveVramGb,
+      liveEstimatedTflops: stats.liveEstimatedTflops,
+      sharingCpuCores: stats.sharingCpuCores,
+      sharingRamGb: stats.sharingRamGb,
+      sharingVramGb: stats.sharingVramGb,
+      sharingEstimatedTflops: stats.sharingEstimatedTflops,
       lastHeartbeat: now,
     });
   } catch (err) {

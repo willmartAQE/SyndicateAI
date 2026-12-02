@@ -92,7 +92,7 @@ struct OllamaDonePayload {
     model: String,
 }
 
-/// Specifiche hardware rilevate sulla macchina locale per il sistema di Tiering.
+/// Specifiche hardware anonime rilevate sulla macchina locale per il sistema di Tiering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HardwareSpecs {
@@ -102,7 +102,7 @@ struct HardwareSpecs {
     gpu_name: Option<String>,
     gpu_vram_gb: f64,
     os: String,
-    hostname: String,
+    node_label: String,
 }
 
 /// Stato restituito dai comandi di avvio/arresto della Sharing Mode.
@@ -135,6 +135,22 @@ struct ServerHeartbeatResponse {
     is_sharing: bool,
     online_nodes: u64,
     sharing_nodes: u64,
+    #[serde(default)]
+    live_cpu_cores: u64,
+    #[serde(default)]
+    live_ram_gb: f64,
+    #[serde(default)]
+    live_vram_gb: f64,
+    #[serde(default)]
+    live_estimated_tflops: f64,
+    #[serde(default)]
+    sharing_cpu_cores: u64,
+    #[serde(default)]
+    sharing_ram_gb: f64,
+    #[serde(default)]
+    sharing_vram_gb: f64,
+    #[serde(default)]
+    sharing_estimated_tflops: f64,
     last_heartbeat: u64,
 }
 
@@ -149,6 +165,14 @@ struct HeartbeatEventPayload {
     is_sharing: bool,
     online_nodes: u64,
     sharing_nodes: u64,
+    live_cpu_cores: u64,
+    live_ram_gb: f64,
+    live_vram_gb: f64,
+    live_estimated_tflops: f64,
+    sharing_cpu_cores: u64,
+    sharing_ram_gb: f64,
+    sharing_vram_gb: f64,
+    sharing_estimated_tflops: f64,
     last_heartbeat: u64,
 }
 
@@ -280,7 +304,8 @@ fn collect_hardware_specs() -> HardwareSpecs {
         format!("{} {}", os_name, os_version)
     };
 
-    let hostname = System::host_name().unwrap_or_else(|| "synd-ai-node".to_string());
+    // Etichetta anonima: non legge mai l'hostname OS per proteggere i dati personali
+    let node_label = "SYND-Node".to_string();
     let (gpu_name, gpu_vram_gb) = detect_gpu(ram_gb);
 
     HardwareSpecs {
@@ -290,7 +315,7 @@ fn collect_hardware_specs() -> HardwareSpecs {
         gpu_name,
         gpu_vram_gb,
         os,
-        hostname,
+        node_label,
     }
 }
 
@@ -449,7 +474,7 @@ async fn generate_code(
         let err_body = response.text().await.unwrap_or_default();
         let friendly = if status.as_u16() == 404 || err_body.contains("not found") {
             format!(
-                "Modello '{}' non trovato in locale. Esegui `ollama pull {}` oppure seleziona un modello disponibile. (In futuro questo task verra' distribuito alla rete P2P).",
+                "Modello '{}' non trovato in locale. Esegui `ollama pull {}` oppure seleziona un modello disponibile. (In futuro questo task verra' distribuito alla rete SYND).",
                 target_model, target_model
             )
         } else {
@@ -559,7 +584,7 @@ async fn start_sharing_mode(
     let preferred_name = node_name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| specs.hostname.clone());
+        .unwrap_or_else(|| specs.node_label.clone());
 
     let register_url = format!("{}/register", resolved_server);
     let register_body = serde_json::json!({
@@ -630,7 +655,7 @@ async fn start_sharing_mode(
         if let Ok(parsed_hb) = first_hb.json::<ServerHeartbeatResponse>().await {
             initial_credits = parsed_hb.credits;
             let _ = app.emit(
-                "p2p-heartbeat",
+                "synd-heartbeat",
                 HeartbeatEventPayload {
                     node_id: parsed_hb.node_id,
                     tier: parsed_hb.tier,
@@ -639,6 +664,14 @@ async fn start_sharing_mode(
                     is_sharing: parsed_hb.is_sharing,
                     online_nodes: parsed_hb.online_nodes,
                     sharing_nodes: parsed_hb.sharing_nodes,
+                    live_cpu_cores: parsed_hb.live_cpu_cores,
+                    live_ram_gb: parsed_hb.live_ram_gb,
+                    live_vram_gb: parsed_hb.live_vram_gb,
+                    live_estimated_tflops: parsed_hb.live_estimated_tflops,
+                    sharing_cpu_cores: parsed_hb.sharing_cpu_cores,
+                    sharing_ram_gb: parsed_hb.sharing_ram_gb,
+                    sharing_vram_gb: parsed_hb.sharing_vram_gb,
+                    sharing_estimated_tflops: parsed_hb.sharing_estimated_tflops,
                     last_heartbeat: parsed_hb.last_heartbeat,
                 },
             );
@@ -681,7 +714,7 @@ async fn start_sharing_mode(
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
                         let _ = app_handle.emit(
-                            "p2p-heartbeat",
+                            "synd-heartbeat",
                             HeartbeatEventPayload {
                                 node_id: parsed.node_id,
                                 tier: parsed.tier,
@@ -690,6 +723,14 @@ async fn start_sharing_mode(
                                 is_sharing: parsed.is_sharing,
                                 online_nodes: parsed.online_nodes,
                                 sharing_nodes: parsed.sharing_nodes,
+                                live_cpu_cores: parsed.live_cpu_cores,
+                                live_ram_gb: parsed.live_ram_gb,
+                                live_vram_gb: parsed.live_vram_gb,
+                                live_estimated_tflops: parsed.live_estimated_tflops,
+                                sharing_cpu_cores: parsed.sharing_cpu_cores,
+                                sharing_ram_gb: parsed.sharing_ram_gb,
+                                sharing_vram_gb: parsed.sharing_vram_gb,
+                                sharing_estimated_tflops: parsed.sharing_estimated_tflops,
                                 last_heartbeat: parsed.last_heartbeat,
                             },
                         );
@@ -697,13 +738,13 @@ async fn start_sharing_mode(
                 }
                 Ok(resp) => {
                     let _ = app_handle.emit(
-                        "p2p-error",
+                        "synd-error",
                         format!("Heartbeat rifiutato dal server (HTTP {}).", resp.status()),
                     );
                 }
                 Err(_) => {
                     let _ = app_handle.emit(
-                        "p2p-error",
+                        "synd-error",
                         "Server di coordinamento momentaneamente non raggiungibile.".to_string(),
                     );
                 }
@@ -753,7 +794,7 @@ async fn stop_sharing_mode(
                 credits = parsed.credits;
                 tier = Some(parsed.tier.clone());
                 let _ = app.emit(
-                    "p2p-heartbeat",
+                    "synd-heartbeat",
                     HeartbeatEventPayload {
                         node_id: parsed.node_id,
                         tier: parsed.tier,
@@ -762,6 +803,14 @@ async fn stop_sharing_mode(
                         is_sharing: false,
                         online_nodes: parsed.online_nodes,
                         sharing_nodes: parsed.sharing_nodes,
+                        live_cpu_cores: parsed.live_cpu_cores,
+                        live_ram_gb: parsed.live_ram_gb,
+                        live_vram_gb: parsed.live_vram_gb,
+                        live_estimated_tflops: parsed.live_estimated_tflops,
+                        sharing_cpu_cores: parsed.sharing_cpu_cores,
+                        sharing_ram_gb: parsed.sharing_ram_gb,
+                        sharing_vram_gb: parsed.sharing_vram_gb,
+                        sharing_estimated_tflops: parsed.sharing_estimated_tflops,
                         last_heartbeat: parsed.last_heartbeat,
                     },
                 );
