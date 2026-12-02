@@ -73,7 +73,7 @@ cd syndAI
 npm run install:all
 ```
 
-*(This runs `npm install` at the root and `npm --prefix server install` inside `server/`.)*
+*(This installs root and server packages and automatically creates the **Synd AI** Desktop icon on macOS, Linux, and Windows.)*
 
 ---
 
@@ -118,7 +118,7 @@ npm run build
 # Package native desktop installers (.app/.dmg, .exe/.msi, .deb/.AppImage)
 npm run tauri:build
 
-# Install a Desktop launcher icon (auto-starts the coordination server + launches Synd AI)
+# Install or refresh the Desktop launcher icon (macOS .app, Linux .desktop + App Menu, Windows .lnk + Start Menu)
 npm run install:desktop
 # Or build the native release bundle and install the Desktop icon in one step:
 npm run install:desktop -- --build

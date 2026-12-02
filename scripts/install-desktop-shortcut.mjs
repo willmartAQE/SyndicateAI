@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_DIR = path.resolve(__dirname, '..');
-const DESKTOP_DIR = path.join(os.homedir(), 'Desktop');
+const HOME_DIR = os.homedir();
+const HELPER_DIR = path.join(HOME_DIR, '.synd-ai');
 const NODE_BIN = process.execPath;
 const NODE_BIN_DIR = path.dirname(NODE_BIN);
+const IS_OPTIONAL = process.argv.includes('--optional');
 
 // Se passato `--build`, compila prima il binario nativo release di Tauri
 if (process.argv.includes('--build')) {
@@ -21,8 +23,34 @@ if (process.argv.includes('--build')) {
   }
 }
 
-function installMacShortcut() {
-  const appPath = path.join(DESKTOP_DIR, 'Synd AI.app');
+/**
+ * Risolve in modo affidabile la cartella Desktop dell'utente su macOS, Linux (XDG) e Windows (incluso OneDrive).
+ */
+function resolveDesktopDir() {
+  if (process.platform === 'linux') {
+    try {
+      const xdg = execFileSync('xdg-user-dir', ['DESKTOP'], { encoding: 'utf8' }).trim();
+      if (xdg && fs.existsSync(xdg)) return xdg;
+    } catch {
+      // Fallback standard ~/Desktop
+    }
+  } else if (process.platform === 'win32') {
+    try {
+      const winDesktop = execFileSync(
+        'powershell',
+        ['-NoProfile', '-Command', "[Environment]::GetFolderPath('Desktop')"],
+        { encoding: 'utf8' }
+      ).trim();
+      if (winDesktop && fs.existsSync(winDesktop)) return winDesktop;
+    } catch {
+      // Fallback standard ~/Desktop
+    }
+  }
+  return path.join(HOME_DIR, 'Desktop');
+}
+
+function installMacShortcut(desktopDir) {
+  const appPath = path.join(desktopDir, 'Synd AI.app');
   const contentsDir = path.join(appPath, 'Contents');
   const macosDir = path.join(contentsDir, 'MacOS');
   const resourcesDir = path.join(contentsDir, 'Resources');
@@ -30,16 +58,12 @@ function installMacShortcut() {
   fs.mkdirSync(macosDir, { recursive: true });
   fs.mkdirSync(resourcesDir, { recursive: true });
 
-  // Copia l'icona .icns nel bundle launcher sul Desktop
   const icnsSource = path.join(PROJECT_DIR, 'src-tauri', 'icons', 'icon.icns');
   const icnsDest = path.join(resourcesDir, 'icon.icns');
   if (fs.existsSync(icnsSource)) {
     fs.copyFileSync(icnsSource, icnsDest);
-  } else {
-    console.warn('[Synd AI] Attenzione: icon.icns non trovato in src-tauri/icons/');
   }
 
-  // Info.plist valido per macOS Finder & LaunchServices
   const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -69,7 +93,6 @@ function installMacShortcut() {
 `;
   fs.writeFileSync(path.join(contentsDir, 'Info.plist'), infoPlist, 'utf8');
 
-  // Script eseguibile: avvia il server di coordinamento se la porta 3001 e' libera, poi lancia l'app
   const releaseBin = path.join(
     PROJECT_DIR,
     'src-tauri',
@@ -92,7 +115,6 @@ NODE_BIN="${NODE_BIN}"
 RELEASE_BIN="${releaseBin}"
 DIRECT_BIN="${directCargoBin}"
 
-# Avvia il server di coordinamento in background se la porta 3001 non e' gia' attiva
 if ! /usr/sbin/lsof -iTCP:3001 -sTCP:LISTEN -t >/dev/null 2>&1; then
   nohup "$NODE_BIN" "$PROJECT_DIR/server/index.js" >/tmp/synd-ai-server.log 2>&1 &
   sleep 0.6
@@ -111,27 +133,28 @@ fi
   fs.writeFileSync(launcherPath, launcherScript, { mode: 0o755 });
   fs.chmodSync(launcherPath, 0o755);
 
-  // Forza il refresh della cache icone di Finder per il bundle .app
   try {
     execFileSync('touch', [appPath]);
   } catch {
-    // Ignora eventuali errori non bloccanti
+    // Ignora errori non bloccanti
   }
 
   console.log(`[Synd AI] Icona Desktop macOS creata: ${appPath}`);
 }
 
-function installLinuxShortcut() {
-  const launcherPath = path.join(PROJECT_DIR, 'scripts', 'synd-ai-launch.sh');
+function installLinuxShortcut(desktopDir) {
+  fs.mkdirSync(HELPER_DIR, { recursive: true });
+  const launcherPath = path.join(HELPER_DIR, 'synd-ai-launch.sh');
   const releaseBin = path.join(PROJECT_DIR, 'src-tauri', 'target', 'release', 'synd-ai');
 
+  // Salva il launcher in ~/.synd-ai per non sporcare il repository git locale
   const scriptBody = `#!/usr/bin/env bash
 export PATH="${NODE_BIN_DIR}:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 PROJECT_DIR="${PROJECT_DIR}"
 NODE_BIN="${NODE_BIN}"
 RELEASE_BIN="${releaseBin}"
 
-if ! ss -ltn 2>/dev/null | grep -q ':3001 '; then
+if ! ss -ltn 2>/dev/null | grep -q ':3001 ' && ! lsof -iTCP:3001 -sTCP:LISTEN -t >/dev/null 2>&1; then
   nohup "$NODE_BIN" "$PROJECT_DIR/server/index.js" >/tmp/synd-ai-server.log 2>&1 &
   sleep 0.6
 fi
@@ -145,59 +168,121 @@ fi
   fs.writeFileSync(launcherPath, scriptBody, { mode: 0o755 });
   fs.chmodSync(launcherPath, 0o755);
 
-  const desktopFile = path.join(DESKTOP_DIR, 'synd-ai.desktop');
   const iconPath = path.join(PROJECT_DIR, 'public', 'logo.png');
   const desktopEntry = `[Desktop Entry]
 Version=1.0
 Type=Application
 Name=Synd AI
-Comment=Decentralized Vibe Coding
+GenericName=Decentralized AI Coding Assistant
+Comment=SYND: The Alliance They Can't Control
 Exec="${launcherPath}"
 Icon=${iconPath}
 Terminal=false
-Categories=Development;Utility;
+StartupNotify=true
+Categories=Development;IDE;Utility;
 `;
+
+  // Installa sia sul Desktop sia nel menu applicazioni (~/.local/share/applications)
+  const desktopFile = path.join(desktopDir, 'synd-ai.desktop');
   fs.writeFileSync(desktopFile, desktopEntry, { mode: 0o755 });
   fs.chmodSync(desktopFile, 0o755);
+
+  // Marca come trusted su GNOME/Ubuntu se `gio` e' disponibile
+  try {
+    execFileSync('gio', ['set', desktopFile, 'metadata::trusted', 'true'], { stdio: 'ignore' });
+  } catch {
+    // Non bloccante su altri Desktop Environment (KDE, XFCE, ecc.)
+  }
+
+  const appsDir = path.join(HOME_DIR, '.local', 'share', 'applications');
+  fs.mkdirSync(appsDir, { recursive: true });
+  const appMenuFile = path.join(appsDir, 'synd-ai.desktop');
+  fs.writeFileSync(appMenuFile, desktopEntry, { mode: 0o755 });
+  fs.chmodSync(appMenuFile, 0o755);
+
   console.log(`[Synd AI] Icona Desktop Linux creata: ${desktopFile}`);
+  console.log(`[Synd AI] Voce menu applicazioni Linux creata: ${appMenuFile}`);
 }
 
-function installWindowsShortcut() {
-  const batPath = path.join(PROJECT_DIR, 'scripts', 'synd-ai-launch.bat');
+function installWindowsShortcut(desktopDir) {
+  fs.mkdirSync(HELPER_DIR, { recursive: true });
+  const psLauncherPath = path.join(HELPER_DIR, 'synd-ai-launch.ps1');
+  const vbsLauncherPath = path.join(HELPER_DIR, 'synd-ai-launch.vbs');
   const releaseExe = path.join(PROJECT_DIR, 'src-tauri', 'target', 'release', 'synd-ai.exe');
-  const batBody = `@echo off
-setlocal
-start "" /b "${NODE_BIN}" "${path.join(PROJECT_DIR, 'server', 'index.js')}"
-timeout /t 1 /nobreak >nul
-if exist "${releaseExe}" (
-  start "" "${releaseExe}"
-) else (
-  cd /d "${PROJECT_DIR}"
-  npm run tauri:dev
-)
-`;
-  fs.writeFileSync(batPath, batBody, 'utf8');
+  const serverScript = path.join(PROJECT_DIR, 'server', 'index.js');
 
-  const lnkPath = path.join(DESKTOP_DIR, 'Synd AI.lnk');
-  const icoPath = path.join(PROJECT_DIR, 'src-tauri', 'icons', 'icon.ico');
-  const psCommand = `$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('${lnkPath}'); $s.TargetPath = '${batPath}'; $s.WorkingDirectory = '${PROJECT_DIR}'; $s.IconLocation = '${icoPath}'; $s.Save()`;
-  execFileSync('powershell', ['-NoProfile', '-Command', psCommand], { stdio: 'inherit' });
-  console.log(`[Synd AI] Collegamento Desktop Windows creato: ${lnkPath}`);
+  const psScript = `$ErrorActionPreference = 'SilentlyContinue'
+$portOpen = $false
+try {
+  $client = New-Object System.Net.Sockets.TcpClient
+  $iar = $client.BeginConnect('127.0.0.1', 3001, $null, $null)
+  if ($iar.AsyncWaitHandle.WaitOne(250, $false)) {
+    $client.EndConnect($iar)
+    $portOpen = $true
+  }
+  $client.Close()
+} catch {}
+
+if (-not $portOpen) {
+  Start-Process -FilePath '${NODE_BIN.replace(/'/g, "''")}' -ArgumentList '"${serverScript.replace(/'/g, "''")}"' -WindowStyle Hidden
+  Start-Sleep -Milliseconds 600
 }
 
-if (!fs.existsSync(DESKTOP_DIR)) {
-  console.error(`[Synd AI] Cartella Desktop non trovata: ${DESKTOP_DIR}`);
+if (Test-Path '${releaseExe.replace(/'/g, "''")}') {
+  Start-Process -FilePath '${releaseExe.replace(/'/g, "''")}'
+} else {
+  Set-Location '${PROJECT_DIR.replace(/'/g, "''")}'
+  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c npm run tauri:dev' -WindowStyle Hidden
+}
+`;
+  fs.writeFileSync(psLauncherPath, psScript, 'utf8');
+
+  // Wrapper VBS per evitare flash della finestra PowerShell al doppio clic
+  const vbsScript = `Set shell = CreateObject("WScript.Shell")
+shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${psLauncherPath}""", 0, False
+`;
+  fs.writeFileSync(vbsLauncherPath, vbsScript, 'utf8');
+
+  const icoPath = path.join(PROJECT_DIR, 'src-tauri', 'icons', 'icon.ico');
+  const targets = [path.join(desktopDir, 'Synd AI.lnk')];
+
+  if (process.env.APPDATA) {
+    const startMenuDir = path.join(
+      process.env.APPDATA,
+      'Microsoft',
+      'Windows',
+      'Start Menu',
+      'Programs'
+    );
+    if (fs.existsSync(startMenuDir)) {
+      targets.push(path.join(startMenuDir, 'Synd AI.lnk'));
+    }
+  }
+
+  for (const lnkPath of targets) {
+    const psShortcut = `$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsLauncherPath.replace(/'/g, "''")}"'; $s.WorkingDirectory = '${PROJECT_DIR.replace(/'/g, "''")}'; $s.IconLocation = '${icoPath.replace(/'/g, "''")}'; $s.Description = 'Synd AI — Decentralized Vibe Coding'; $s.Save()`;
+    execFileSync('powershell', ['-NoProfile', '-Command', psShortcut], { stdio: 'inherit' });
+    console.log(`[Synd AI] Collegamento Windows creato: ${lnkPath}`);
+  }
+}
+
+const desktopDir = resolveDesktopDir();
+if (!fs.existsSync(desktopDir)) {
+  if (IS_OPTIONAL) {
+    console.warn(`[Synd AI] Cartella Desktop non trovata (${desktopDir}): shortcut saltato.`);
+    process.exit(0);
+  }
+  console.error(`[Synd AI] Cartella Desktop non trovata: ${desktopDir}`);
   process.exit(1);
 }
 
 if (process.platform === 'darwin') {
-  installMacShortcut();
+  installMacShortcut(desktopDir);
 } else if (process.platform === 'linux') {
-  installLinuxShortcut();
+  installLinuxShortcut(desktopDir);
 } else if (process.platform === 'win32') {
-  installWindowsShortcut();
+  installWindowsShortcut(desktopDir);
 } else {
   console.error(`[Synd AI] Piattaforma non supportata per lo shortcut: ${process.platform}`);
-  process.exit(1);
+  process.exit(IS_OPTIONAL ? 0 : 1);
 }
-

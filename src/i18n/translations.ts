@@ -112,6 +112,8 @@ export interface TranslationDict {
   settings: {
     title: string;
     subtitle: string;
+    tabGeneral: string;
+    tabProfile: string;
     sharingTitle: string;
     sharingDesc: string;
     privacyNoticeTitle: string;
@@ -245,9 +247,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       privacyTitle: 'Zero Dati Personali',
       privacyBody:
         'SYND AI non legge né registra dati personali, IP, hostname, prompt o codice. Condivide solo capacità di calcolo anonima.',
-      leaderboardTitle: 'Leaderboard Nodi',
-      topCount: (count) => `Top ${count}`,
-      noNodes: 'Nessun nodo registrato al momento.',
+      leaderboardTitle: 'Leaderboard Nodi Live',
+      topCount: (count) => `${count} live`,
+      noNodes: 'Nessun nodo attivo live al momento.',
       startServerHint: 'Avvia il server per vedere la classifica live.',
       youSuffix: '(Tu)',
       statusSharing: 'Sharing attivo',
@@ -263,6 +265,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     settings: {
       title: 'Impostazioni Nodo & AI',
       subtitle: 'Configura lingua, condivisione risorse, server SYND e Ollama',
+      tabGeneral: 'Generale',
+      tabProfile: 'Profilo',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
       sharingDesc: 'Invia heartbeat ogni 5s e accumula 0.01 Crediti SYND/min',
       privacyNoticeTitle: 'Garanzia Privacy-by-Design',
@@ -395,9 +399,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       privacyTitle: 'Zero Personal Data',
       privacyBody:
         'SYND AI never collects or stores personal data, IPs, hostnames, prompts, or code. Only anonymous compute capacity is shared.',
-      leaderboardTitle: 'Node Leaderboard',
-      topCount: (count) => `Top ${count}`,
-      noNodes: 'No nodes registered yet.',
+      leaderboardTitle: 'Live Nodes Leaderboard',
+      topCount: (count) => `${count} live`,
+      noNodes: 'No live nodes active right now.',
       startServerHint: 'Start the coordination server to view the live leaderboard.',
       youSuffix: '(You)',
       statusSharing: 'Sharing active',
@@ -413,6 +417,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     settings: {
       title: 'Node & AI Settings',
       subtitle: 'Configure language, resource sharing, SYND server, and Ollama',
+      tabGeneral: 'General',
+      tabProfile: 'Profile',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
       sharingDesc: 'Sends a heartbeat every 5s to earn 0.01 SYND Credits/min',
       privacyNoticeTitle: 'Privacy-by-Design Guarantee',

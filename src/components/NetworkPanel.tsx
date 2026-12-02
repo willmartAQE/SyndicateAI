@@ -1,11 +1,7 @@
 import React from 'react';
 import {
   Activity,
-  Award,
   Coins,
-  Cpu,
-  HardDrive,
-  Monitor,
   Power,
   RefreshCw,
   Server,
@@ -17,22 +13,11 @@ import {
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
-import { NodeTier } from '../types';
-
-const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
-  S: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
-  A: 'bg-violet-500/20 text-violet-300 ring-violet-400/50',
-  B: 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/50',
-  C: 'bg-slate-700/40 text-slate-300 ring-slate-500/40',
-};
 
 export const NetworkPanel: React.FC = () => {
   const {
     language,
-    hardwareSpecs,
     nodeId,
-    nodeName,
-    tier,
     credits,
     isSharing,
     isTogglingShare,
@@ -47,6 +32,9 @@ export const NetworkPanel: React.FC = () => {
 
   const t = TRANSLATIONS[language].network;
   const locale = language === 'en' ? 'en-US' : 'it-IT';
+
+  // Mostra esclusivamente i nodi attualmente attivi live
+  const liveLeaderboard = leaderboard.filter((entry) => entry.isOnline);
 
   return (
     <aside className="flex h-full flex-col border-l border-slate-800/80 bg-slate-900/60">
@@ -226,98 +214,26 @@ export const NetworkPanel: React.FC = () => {
           </p>
         </div>
 
-        {/* Card Tier & Hardware Specs */}
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-              <Award className="h-4 w-4 text-cyan-400" />
-              {t.nodeProfile}
-            </span>
-            <span
-              className={`rounded-md px-2 py-0.5 text-xs font-bold ring-1 ${TIER_BADGE_CLASSES[tier]}`}
-            >
-              TIER {tier}
-            </span>
-          </div>
-
-          <p className="mt-1 text-[11px] font-medium text-slate-300">
-            {nodeName || hardwareSpecs?.nodeLabel || t.detecting}
-          </p>
-          <p className="text-[10px] text-slate-500">{t.tierDescriptions[tier]}</p>
-
-          {hardwareSpecs && (
-            <div className="mt-3 space-y-1.5 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-300">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-400">
-                  <Cpu className="h-3.5 w-3.5 text-slate-500" />
-                  CPU
-                </span>
-                <span className="truncate text-right font-medium" title={hardwareSpecs.cpuModel}>
-                  {hardwareSpecs.cpuCores} core
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-400">
-                  <HardDrive className="h-3.5 w-3.5 text-slate-500" />
-                  RAM
-                </span>
-                <span className="font-medium">{hardwareSpecs.ramGb.toFixed(1)} GB</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-400">
-                  <Monitor className="h-3.5 w-3.5 text-slate-500" />
-                  GPU
-                </span>
-                <span
-                  className="max-w-[140px] truncate text-right font-medium"
-                  title={hardwareSpecs.gpuName || t.noDedicatedGpu}
-                >
-                  {hardwareSpecs.gpuName
-                    ? `${hardwareSpecs.gpuVramGb > 0 ? `${hardwareSpecs.gpuVramGb}GB • ` : ''}${hardwareSpecs.gpuName}`
-                    : t.integratedNa}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">{t.cpuBenchmarkLabel}</span>
-                <span className="font-mono font-medium text-cyan-300">
-                  {hardwareSpecs.measuredCpuGflops.toFixed(1)} GFLOPS
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400">{t.nodeComputeLabel}</span>
-                <span className="font-mono font-medium text-emerald-300">
-                  ~{hardwareSpecs.estimatedTotalTflops.toFixed(2)} TFLOPS
-                </span>
-              </div>
-            </div>
-          )}
-
-          {nodeId && (
-            <p className="mt-2 truncate font-mono text-[10px] text-slate-500" title={nodeId}>
-              ID: {nodeId}
-            </p>
-          )}
-        </div>
-
-        {/* Leaderboard Contributor */}
+        {/* Leaderboard Nodi Attivi Live */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
           <div className="mb-2.5 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Trophy className="h-4 w-4 text-amber-400" />
               {t.leaderboardTitle}
             </span>
-            <span className="text-[10px] text-slate-500">
-              {t.topCount(leaderboard.length)}
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              {t.topCount(liveLeaderboard.length)}
             </span>
           </div>
 
-          {leaderboard.length === 0 ? (
+          {liveLeaderboard.length === 0 ? (
             <p className="py-4 text-center text-[11px] text-slate-500">
               {serverConnected ? t.noNodes : t.startServerHint}
             </p>
           ) : (
             <div className="space-y-2">
-              {leaderboard.slice(0, 10).map((entry, idx) => {
+              {liveLeaderboard.slice(0, 10).map((entry, idx) => {
                 const isSelf = entry.nodeId === nodeId;
                 return (
                   <div
@@ -334,19 +250,9 @@ export const NetworkPanel: React.FC = () => {
                       </span>
                       <span
                         className={`h-2 w-2 shrink-0 rounded-full ${
-                          entry.isSharing && entry.isOnline
-                            ? 'bg-emerald-400'
-                            : entry.isOnline
-                              ? 'bg-cyan-400'
-                              : 'bg-slate-600'
+                          entry.isSharing ? 'bg-emerald-400' : 'bg-cyan-400'
                         }`}
-                        title={
-                          entry.isSharing && entry.isOnline
-                            ? t.statusSharing
-                            : entry.isOnline
-                              ? t.statusOnline
-                              : t.statusOffline
-                        }
+                        title={entry.isSharing ? t.statusSharing : t.statusOnline}
                       />
                       <div className="min-w-0">
                         <p className="truncate font-medium text-slate-200">

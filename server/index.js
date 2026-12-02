@@ -215,6 +215,7 @@ const stmtLeaderboard = db.prepare(`
     last_heartbeat,
     created_at
   FROM nodes
+  WHERE last_heartbeat >= @cutoff
   ORDER BY credits DESC, last_heartbeat DESC
   LIMIT 50
 `);
@@ -312,10 +313,11 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
   if (wss.clients.size === 0) return;
 
   const now = Date.now();
+  const cutoff = now - ONLINE_THRESHOLD_MS;
   const payload = JSON.stringify({
     type: eventType,
     stats: getNetworkStats(now),
-    leaderboard: stmtLeaderboard.all().map((row) => serializeNode(row, now)),
+    leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
     timestamp: now,
   });
 
@@ -328,11 +330,12 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
 
 wss.on('connection', (ws) => {
   const now = Date.now();
+  const cutoff = now - ONLINE_THRESHOLD_MS;
   ws.send(
     JSON.stringify({
       type: 'network-snapshot',
       stats: getNetworkStats(now),
-      leaderboard: stmtLeaderboard.all().map((row) => serializeNode(row, now)),
+      leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
       timestamp: now,
     })
   );
@@ -558,7 +561,8 @@ app.post('/heartbeat', (req, res) => {
 app.get('/leaderboard', (_req, res) => {
   try {
     const now = Date.now();
-    const rows = stmtLeaderboard.all();
+    const cutoff = now - ONLINE_THRESHOLD_MS;
+    const rows = stmtLeaderboard.all({ cutoff });
     const leaderboard = rows.map((row) => serializeNode(row, now));
     const stats = getNetworkStats(now);
 

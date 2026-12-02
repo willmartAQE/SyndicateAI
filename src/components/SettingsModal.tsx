@@ -1,8 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Globe, Power, Save, Server, Settings, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  Award,
+  Cpu,
+  Globe,
+  HardDrive,
+  Monitor,
+  Power,
+  Save,
+  Server,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  User,
+  X,
+} from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
-import { Language } from '../types';
+import { Language, NodeTier } from '../types';
+
+const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
+  S: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
+  A: 'bg-violet-500/20 text-violet-300 ring-violet-400/50',
+  B: 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/50',
+  C: 'bg-slate-700/40 text-slate-300 ring-slate-500/40',
+};
+
+type SettingsTab = 'general' | 'profile';
 
 export const SettingsModal: React.FC = () => {
   const {
@@ -10,7 +33,10 @@ export const SettingsModal: React.FC = () => {
     setLanguage,
     isSettingsOpen,
     setSettingsOpen,
+    nodeId,
     nodeName,
+    tier,
+    hardwareSpecs,
     serverUrl,
     ollamaUrl,
     selectedModel,
@@ -22,6 +48,9 @@ export const SettingsModal: React.FC = () => {
   } = useAppStore();
 
   const t = TRANSLATIONS[language].settings;
+  const tn = TRANSLATIONS[language].network;
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [draftName, setDraftName] = useState(nodeName);
   const [draftServerUrl, setDraftServerUrl] = useState(serverUrl);
   const [draftOllamaUrl, setDraftOllamaUrl] = useState(ollamaUrl);
@@ -64,7 +93,7 @@ export const SettingsModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
         {/* Header modale */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -85,135 +114,249 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="space-y-4 p-5">
-          {/* Toggle rapido Sharing Mode */}
-          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                <Power className="h-3.5 w-3.5 text-emerald-400" />
-                {t.sharingTitle}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-400">{t.sharingDesc}</p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isSharing}
-              disabled={isTogglingShare}
-              onClick={() => void toggleSharingMode()}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
-                isSharing ? 'bg-emerald-500' : 'bg-slate-700'
-              } disabled:opacity-50`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
-                  isSharing ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
+        {/* Tab switcher Generale / Profilo */}
+        <div className="flex gap-1 border-b border-slate-800 bg-slate-950/40 px-5 py-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('general')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'general'
+                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            {t.tabGeneral}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'profile'
+                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <User className="h-3.5 w-3.5" />
+            {t.tabProfile}
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            {activeTab === 'general' ? (
+              <>
+                {/* Toggle rapido Sharing Mode */}
+                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                      <Power className="h-3.5 w-3.5 text-emerald-400" />
+                      {t.sharingTitle}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">{t.sharingDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isSharing}
+                    disabled={isTogglingShare}
+                    onClick={() => void toggleSharingMode()}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                      isSharing ? 'bg-emerald-500' : 'bg-slate-700'
+                    } disabled:opacity-50`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                        isSharing ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Garanzia Privacy-by-Design */}
+                <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <div className="text-[11px]">
+                    <p className="font-semibold text-emerald-300">{t.privacyNoticeTitle}</p>
+                    <p className="mt-0.5 text-slate-300">{t.privacyNoticeBody}</p>
+                  </div>
+                </div>
+
+                {/* Selettore Lingua Interfaccia */}
+                <div>
+                  <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Globe className="h-3.5 w-3.5 text-cyan-400" />
+                    {t.languageLabel}
+                  </label>
+                  <select
+                    value={draftLang}
+                    onChange={(e) => setDraftLang(e.target.value as Language)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  >
+                    <option value="it">{t.languageIt}</option>
+                    <option value="en">{t.languageEn}</option>
+                  </select>
+                </div>
+
+                {/* URL Server Coordinamento */}
+                <div>
+                  <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Server className="h-3.5 w-3.5 text-cyan-400" />
+                    {t.serverUrlLabel}
+                  </label>
+                  <input
+                    type="url"
+                    value={draftServerUrl}
+                    onChange={(e) => setDraftServerUrl(e.target.value)}
+                    placeholder="http://localhost:3001"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                {/* URL & Modello Ollama */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                      {t.ollamaUrlLabel}
+                    </label>
+                    <input
+                      type="url"
+                      value={draftOllamaUrl}
+                      onChange={(e) => setDraftOllamaUrl(e.target.value)}
+                      placeholder="http://localhost:11434"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      {t.defaultModelLabel}
+                    </label>
+                    <select
+                      value={draftModel}
+                      onChange={(e) => setDraftModel(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    >
+                      {modelChoices.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Card Profilo Nodo Anonimo spostata qui sotto Profilo */}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                      <Award className="h-4 w-4 text-cyan-400" />
+                      {tn.nodeProfile}
+                    </span>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-xs font-bold ring-1 ${TIER_BADGE_CLASSES[tier]}`}
+                    >
+                      TIER {tier}
+                    </span>
+                  </div>
+
+                  <p className="mt-1.5 text-xs font-medium text-slate-200">
+                    {draftName || nodeName || hardwareSpecs?.nodeLabel || tn.detecting}
+                  </p>
+                  <p className="text-[11px] text-slate-500">{tn.tierDescriptions[tier]}</p>
+
+                  {hardwareSpecs && (
+                    <div className="mt-3 space-y-2 border-t border-slate-800/80 pt-3 text-xs text-slate-300">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-slate-400">
+                          <Cpu className="h-3.5 w-3.5 text-slate-500" />
+                          CPU
+                        </span>
+                        <span
+                          className="truncate text-right font-medium"
+                          title={hardwareSpecs.cpuModel}
+                        >
+                          {hardwareSpecs.cpuCores} core
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-slate-400">
+                          <HardDrive className="h-3.5 w-3.5 text-slate-500" />
+                          RAM
+                        </span>
+                        <span className="font-medium">{hardwareSpecs.ramGb.toFixed(1)} GB</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-slate-400">
+                          <Monitor className="h-3.5 w-3.5 text-slate-500" />
+                          GPU
+                        </span>
+                        <span
+                          className="max-w-[220px] truncate text-right font-medium"
+                          title={hardwareSpecs.gpuName || tn.noDedicatedGpu}
+                        >
+                          {hardwareSpecs.gpuName
+                            ? `${hardwareSpecs.gpuVramGb > 0 ? `${hardwareSpecs.gpuVramGb}GB • ` : ''}${hardwareSpecs.gpuName}`
+                            : tn.integratedNa}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">{tn.cpuBenchmarkLabel}</span>
+                        <span className="font-mono font-medium text-cyan-300">
+                          {hardwareSpecs.measuredCpuGflops.toFixed(1)} GFLOPS
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">{tn.nodeComputeLabel}</span>
+                        <span className="font-mono font-medium text-emerald-300">
+                          ~{hardwareSpecs.estimatedTotalTflops.toFixed(2)} TFLOPS
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {nodeId && (
+                    <p
+                      className="mt-3 truncate border-t border-slate-800/80 pt-2 font-mono text-[10px] text-slate-500"
+                      title={nodeId}
+                    >
+                      ID: {nodeId}
+                    </p>
+                  )}
+                </div>
+
+                {/* Alias Anonimo Nodo modificabile */}
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t.nodeNameLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder={t.nodeNamePlaceholder}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                {/* Tabella riferimento Tiering */}
+                <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-[11px] text-slate-400">
+                  <p className="mb-1.5 font-semibold text-slate-300">{t.tieringRulesTitle}</p>
+                  <div className="grid grid-cols-2 gap-1">
+                    <span>• {t.tierS}</span>
+                    <span>• {t.tierA}</span>
+                    <span>• {t.tierB}</span>
+                    <span>• {t.tierC}</span>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
-          {/* Garanzia Privacy-by-Design */}
-          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            <div className="text-[11px]">
-              <p className="font-semibold text-emerald-300">{t.privacyNoticeTitle}</p>
-              <p className="mt-0.5 text-slate-300">{t.privacyNoticeBody}</p>
-            </div>
-          </div>
-
-          {/* Selettore Lingua Interfaccia + Nome Nodo */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <Globe className="h-3.5 w-3.5 text-cyan-400" />
-                {t.languageLabel}
-              </label>
-              <select
-                value={draftLang}
-                onChange={(e) => setDraftLang(e.target.value as Language)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
-              >
-                <option value="it">{t.languageIt}</option>
-                <option value="en">{t.languageEn}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                {t.nodeNameLabel}
-              </label>
-              <input
-                type="text"
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
-                placeholder={t.nodeNamePlaceholder}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
-              />
-            </div>
-          </div>
-
-          {/* URL Server Coordinamento */}
-          <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-              <Server className="h-3.5 w-3.5 text-cyan-400" />
-              {t.serverUrlLabel}
-            </label>
-            <input
-              type="url"
-              value={draftServerUrl}
-              onChange={(e) => setDraftServerUrl(e.target.value)}
-              placeholder="http://localhost:3001"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
-            />
-          </div>
-
-          {/* URL & Modello Ollama */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                {t.ollamaUrlLabel}
-              </label>
-              <input
-                type="url"
-                value={draftOllamaUrl}
-                onChange={(e) => setDraftOllamaUrl(e.target.value)}
-                placeholder="http://localhost:11434"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                {t.defaultModelLabel}
-              </label>
-              <select
-                value={draftModel}
-                onChange={(e) => setDraftModel(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
-              >
-                {modelChoices.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Tabella riferimento Tiering */}
-          <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-[11px] text-slate-400">
-            <p className="mb-1.5 font-semibold text-slate-300">{t.tieringRulesTitle}</p>
-            <div className="grid grid-cols-2 gap-1">
-              <span>• {t.tierS}</span>
-              <span>• {t.tierA}</span>
-              <span>• {t.tierB}</span>
-              <span>• {t.tierC}</span>
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
