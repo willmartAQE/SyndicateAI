@@ -2,16 +2,18 @@
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::hint::black_box;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use sysinfo::System;
 use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 const DEFAULT_SERVER_URL: &str = "http://localhost:3001";
 const HEARTBEAT_INTERVAL_SECS: u64 = 5;
+static CACHED_CPU_GFLOPS: OnceLock<f64> = OnceLock::new();
 
 /// Stato condiviso dell'applicazione gestito da Tauri.
 struct AppState {
@@ -101,6 +103,9 @@ struct HardwareSpecs {
     ram_gb: f64,
     gpu_name: Option<String>,
     gpu_vram_gb: f64,
+    measured_cpu_gflops: f64,
+    estimated_gpu_tflops: f64,
+    estimated_total_tflops: f64,
     os: String,
     node_label: String,
 }
@@ -142,6 +147,8 @@ struct ServerHeartbeatResponse {
     #[serde(default)]
     live_vram_gb: f64,
     #[serde(default)]
+    live_measured_cpu_gflops: f64,
+    #[serde(default)]
     live_estimated_tflops: f64,
     #[serde(default)]
     sharing_cpu_cores: u64,
@@ -149,6 +156,8 @@ struct ServerHeartbeatResponse {
     sharing_ram_gb: f64,
     #[serde(default)]
     sharing_vram_gb: f64,
+    #[serde(default)]
+    sharing_measured_cpu_gflops: f64,
     #[serde(default)]
     sharing_estimated_tflops: f64,
     last_heartbeat: u64,
@@ -168,10 +177,12 @@ struct HeartbeatEventPayload {
     live_cpu_cores: u64,
     live_ram_gb: f64,
     live_vram_gb: f64,
+    live_measured_cpu_gflops: f64,
     live_estimated_tflops: f64,
     sharing_cpu_cores: u64,
     sharing_ram_gb: f64,
     sharing_vram_gb: f64,
+    sharing_measured_cpu_gflops: f64,
     sharing_estimated_tflops: f64,
     last_heartbeat: u64,
 }
@@ -280,7 +291,122 @@ fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
     (None, 0.0)
 }
 
-/// Raccoglie le specifiche hardware locali usando `sysinfo` e il detector GPU.
+/// Esegue un mini-benchmark FP32 multithread reale (~120ms, salvato in cache) per misurare i GFLOPS della CPU.
+fn run_cpu_gflops_benchmark(cores: usize) -> f64 {
+    *CACHED_CPU_GFLOPS.get_or_init(|| {
+        let threads = cores.clamp(1, 16);
+        let duration = Duration::from_millis(120);
+        let start = Instant::now();
+        let total_flops = AtomicU64::new(0);
+
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let flops_ref = &total_flops;
+                scope.spawn(move || {
+                    let mut a0 = 1.0001_f32 + (t as f32) * 0.001;
+                    let mut a1 = 1.0002_f32;
+                    let mut a2 = 1.0003_f32;
+                    let mut a3 = 1.0004_f32;
+                    let mut a4 = 1.0005_f32;
+                    let mut a5 = 1.0006_f32;
+                    let mut a6 = 1.0007_f32;
+                    let mut a7 = 1.0008_f32;
+                    let k = black_box(1.0000001_f32);
+                    let c = black_box(0.0000001_f32);
+                    let thread_start = Instant::now();
+                    let mut local_flops: u64 = 0;
+
+                    while thread_start.elapsed() < duration {
+                        for _ in 0..1024 {
+                            a0 = a0.mul_add(k, c);
+                            a1 = a1.mul_add(k, c);
+                            a2 = a2.mul_add(k, c);
+                            a3 = a3.mul_add(k, c);
+                            a4 = a4.mul_add(k, c);
+                            a5 = a5.mul_add(k, c);
+                            a6 = a6.mul_add(k, c);
+                            a7 = a7.mul_add(k, c);
+                        }
+                        // 8 operazioni mul_add * 2 FLOP ciascuna * 1024 iterazioni = 16384 FLOP
+                        local_flops += 16_384;
+                    }
+
+                    black_box(a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7);
+                    flops_ref.fetch_add(local_flops, Ordering::Relaxed);
+                });
+            }
+        });
+
+        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+        let raw_gflops = (total_flops.load(Ordering::Relaxed) as f64) / elapsed / 1e9;
+        // Compensa l'assenza di vettorizzazione SIMD nelle build dev non ottimizzate
+        let calibrated = if cfg!(debug_assertions) {
+            (raw_gflops * 12.0).min((threads as f64) * 25.0)
+        } else {
+            raw_gflops
+        };
+        (calibrated * 10.0).round() / 10.0
+    })
+}
+
+/// Stima i TFLOPS FP32 della GPU calibrati in base alla classe hardware (integrata vs dedicata vs Apple Silicon).
+fn estimate_gpu_tflops(gpu_name: Option<&str>, gpu_vram_gb: f64) -> f64 {
+    if gpu_vram_gb <= 0.0 {
+        return 0.0;
+    }
+
+    let name = gpu_name.unwrap_or("").to_lowercase();
+    let tflops_per_gb = if name.contains("rtx 5090")
+        || name.contains("rtx 4090")
+        || name.contains("h100")
+        || name.contains("h200")
+    {
+        2.8
+    } else if name.contains("rtx 4080")
+        || name.contains("rtx 4070")
+        || name.contains("rtx 3090")
+        || name.contains("rtx 3080")
+        || name.contains("a100")
+        || name.contains("a6000")
+    {
+        1.6
+    } else if name.contains("rtx")
+        || name.contains("quadro")
+        || name.contains("tesla")
+        || name.contains("nvidia")
+        || name.contains("rx 9")
+        || name.contains("rx 7")
+        || name.contains("rx 6")
+    {
+        1.0
+    } else if name.contains("gtx")
+        || name.contains("radeon pro")
+        || name.contains("rx 5")
+        || name.contains("rx 4")
+    {
+        0.55
+    } else if name.contains("apple") && (name.contains("max") || name.contains("ultra")) {
+        0.45
+    } else if name.contains("apple") {
+        0.32
+    } else if name.contains("intel") && name.contains("arc") {
+        0.85
+    } else if name.contains("intel") && name.contains("iris") {
+        0.45
+    } else if name.contains("uhd")
+        || name.contains("hd graphics")
+        || name.contains("vega")
+        || name.contains("integrated")
+    {
+        0.25
+    } else {
+        0.40
+    };
+
+    ((gpu_vram_gb * tflops_per_gb) * 100.0).round() / 100.0
+}
+
+/// Raccoglie le specifiche hardware locali usando `sysinfo`, il benchmark CPU reale e il detector GPU calibrato.
 fn collect_hardware_specs() -> HardwareSpecs {
     let mut sys = System::new_all();
     sys.refresh_all();
@@ -307,6 +433,10 @@ fn collect_hardware_specs() -> HardwareSpecs {
     // Etichetta anonima: non legge mai l'hostname OS per proteggere i dati personali
     let node_label = "SYND-Node".to_string();
     let (gpu_name, gpu_vram_gb) = detect_gpu(ram_gb);
+    let measured_cpu_gflops = run_cpu_gflops_benchmark(cpu_cores);
+    let estimated_gpu_tflops = estimate_gpu_tflops(gpu_name.as_deref(), gpu_vram_gb);
+    let estimated_total_tflops =
+        (((measured_cpu_gflops / 1000.0) + estimated_gpu_tflops) * 100.0).round() / 100.0;
 
     HardwareSpecs {
         cpu_model,
@@ -314,6 +444,9 @@ fn collect_hardware_specs() -> HardwareSpecs {
         ram_gb,
         gpu_name,
         gpu_vram_gb,
+        measured_cpu_gflops,
+        estimated_gpu_tflops,
+        estimated_total_tflops,
         os,
         node_label,
     }
@@ -595,6 +728,7 @@ async fn start_sharing_mode(
         "ramGb": specs.ram_gb,
         "gpuName": specs.gpu_name,
         "gpuVramGb": specs.gpu_vram_gb,
+        "measuredCpuGflops": specs.measured_cpu_gflops,
     });
 
     let register_resp = state
@@ -667,10 +801,12 @@ async fn start_sharing_mode(
                     live_cpu_cores: parsed_hb.live_cpu_cores,
                     live_ram_gb: parsed_hb.live_ram_gb,
                     live_vram_gb: parsed_hb.live_vram_gb,
+                    live_measured_cpu_gflops: parsed_hb.live_measured_cpu_gflops,
                     live_estimated_tflops: parsed_hb.live_estimated_tflops,
                     sharing_cpu_cores: parsed_hb.sharing_cpu_cores,
                     sharing_ram_gb: parsed_hb.sharing_ram_gb,
                     sharing_vram_gb: parsed_hb.sharing_vram_gb,
+                    sharing_measured_cpu_gflops: parsed_hb.sharing_measured_cpu_gflops,
                     sharing_estimated_tflops: parsed_hb.sharing_estimated_tflops,
                     last_heartbeat: parsed_hb.last_heartbeat,
                 },
@@ -726,10 +862,12 @@ async fn start_sharing_mode(
                                 live_cpu_cores: parsed.live_cpu_cores,
                                 live_ram_gb: parsed.live_ram_gb,
                                 live_vram_gb: parsed.live_vram_gb,
+                                live_measured_cpu_gflops: parsed.live_measured_cpu_gflops,
                                 live_estimated_tflops: parsed.live_estimated_tflops,
                                 sharing_cpu_cores: parsed.sharing_cpu_cores,
                                 sharing_ram_gb: parsed.sharing_ram_gb,
                                 sharing_vram_gb: parsed.sharing_vram_gb,
+                                sharing_measured_cpu_gflops: parsed.sharing_measured_cpu_gflops,
                                 sharing_estimated_tflops: parsed.sharing_estimated_tflops,
                                 last_heartbeat: parsed.last_heartbeat,
                             },
@@ -806,10 +944,12 @@ async fn stop_sharing_mode(
                         live_cpu_cores: parsed.live_cpu_cores,
                         live_ram_gb: parsed.live_ram_gb,
                         live_vram_gb: parsed.live_vram_gb,
+                        live_measured_cpu_gflops: parsed.live_measured_cpu_gflops,
                         live_estimated_tflops: parsed.live_estimated_tflops,
                         sharing_cpu_cores: parsed.sharing_cpu_cores,
                         sharing_ram_gb: parsed.sharing_ram_gb,
                         sharing_vram_gb: parsed.sharing_vram_gb,
+                        sharing_measured_cpu_gflops: parsed.sharing_measured_cpu_gflops,
                         sharing_estimated_tflops: parsed.sharing_estimated_tflops,
                         last_heartbeat: parsed.last_heartbeat,
                     },

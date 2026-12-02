@@ -213,6 +213,12 @@ export const NetworkPanel: React.FC = () => {
           </div>
 
           <p className="mt-2 text-[10px] text-slate-400">
+            {t.cpuBenchmarkLabel}:{' '}
+            <span className="font-mono text-cyan-300">
+              {networkStats.liveMeasuredCpuGflops.toFixed(1)} GFLOPS
+            </span>
+          </p>
+          <p className="mt-1 text-[10px] text-slate-400">
             {t.activelySharingLabel}{' '}
             <span className="font-mono text-emerald-300">
               {networkStats.sharingCpuCores} core • {networkStats.sharingRamGb.toFixed(1)} GB RAM •{' '}
@@ -283,6 +289,18 @@ export const NetworkPanel: React.FC = () => {
                   {hardwareSpecs.gpuName
                     ? `${hardwareSpecs.gpuVramGb > 0 ? `${hardwareSpecs.gpuVramGb}GB • ` : ''}${hardwareSpecs.gpuName}`
                     : t.integratedNa}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{t.cpuBenchmarkLabel}</span>
+                <span className="font-mono font-medium text-cyan-300">
+                  {hardwareSpecs.measuredCpuGflops.toFixed(1)} GFLOPS
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">{t.nodeComputeLabel}</span>
+                <span className="font-mono font-medium text-emerald-300">
+                  ~{hardwareSpecs.estimatedTotalTflops.toFixed(2)} TFLOPS
                 </span>
               </div>
             </div>

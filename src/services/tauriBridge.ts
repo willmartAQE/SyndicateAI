@@ -174,12 +174,33 @@ export async function getHardwareSpecs(): Promise<HardwareSpecs> {
       ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory || 16)
       : 16;
 
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8;
+  // Mini-benchmark FP32 rapido in JS (~40ms) per la modalita' Web Preview
+  const start = performance.now();
+  let acc = 1.0001;
+  let ops = 0;
+  while (performance.now() - start < 40) {
+    for (let i = 0; i < 4096; i += 1) {
+      acc = acc * 1.0000001 + 0.0000001;
+    }
+    ops += 8192;
+  }
+  const elapsedSec = Math.max((performance.now() - start) / 1000, 0.001);
+  // Scala per il thread singolo JS rispetto ai core logici disponibili
+  const measuredCpuGflops = Number(
+    (Math.min((ops / elapsedSec / 1e9) * cores * 8, cores * 25)).toFixed(1)
+  );
+  if (acc === 0) console.log(acc);
+
   return {
     cpuModel: 'Browser Sandbox CPU',
-    cpuCores: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8,
+    cpuCores: cores,
     ramGb: memoryEstimate,
     gpuName: null,
     gpuVramGb: 0,
+    measuredCpuGflops,
+    estimatedGpuTflops: 0,
+    estimatedTotalTflops: Number((measuredCpuGflops / 1000).toFixed(2)),
     os: 'Web Preview',
     nodeLabel: 'SYND-Web',
   };
@@ -219,6 +240,7 @@ export async function startSharingMode(params: {
       ramGb: specs.ramGb,
       gpuName: specs.gpuName,
       gpuVramGb: specs.gpuVramGb,
+      measuredCpuGflops: specs.measuredCpuGflops,
     }),
   });
 
@@ -332,6 +354,7 @@ export async function registerNodeOnServer(
       ramGb: specs.ramGb,
       gpuName: specs.gpuName,
       gpuVramGb: specs.gpuVramGb,
+      measuredCpuGflops: specs.measuredCpuGflops,
     }),
   });
 

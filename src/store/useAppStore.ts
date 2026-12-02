@@ -133,10 +133,12 @@ const EMPTY_NETWORK_STATS: NetworkStats = {
   liveCpuCores: 0,
   liveRamGb: 0,
   liveVramGb: 0,
+  liveMeasuredCpuGflops: 0,
   liveEstimatedTflops: 0,
   sharingCpuCores: 0,
   sharingRamGb: 0,
   sharingVramGb: 0,
+  sharingMeasuredCpuGflops: 0,
   sharingEstimatedTflops: 0,
 };
 
@@ -478,11 +480,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         liveCpuCores: payload.liveCpuCores ?? get().networkStats.liveCpuCores,
         liveRamGb: payload.liveRamGb ?? get().networkStats.liveRamGb,
         liveVramGb: payload.liveVramGb ?? get().networkStats.liveVramGb,
+        liveMeasuredCpuGflops:
+          payload.liveMeasuredCpuGflops ?? get().networkStats.liveMeasuredCpuGflops,
         liveEstimatedTflops:
           payload.liveEstimatedTflops ?? get().networkStats.liveEstimatedTflops,
         sharingCpuCores: payload.sharingCpuCores ?? get().networkStats.sharingCpuCores,
         sharingRamGb: payload.sharingRamGb ?? get().networkStats.sharingRamGb,
         sharingVramGb: payload.sharingVramGb ?? get().networkStats.sharingVramGb,
+        sharingMeasuredCpuGflops:
+          payload.sharingMeasuredCpuGflops ?? get().networkStats.sharingMeasuredCpuGflops,
         sharingEstimatedTflops:
           payload.sharingEstimatedTflops ?? get().networkStats.sharingEstimatedTflops,
       },

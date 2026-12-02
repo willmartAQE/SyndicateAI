@@ -76,6 +76,8 @@ export interface TranslationDict {
     livePowerTitle: string;
     livePowerSubtitle: string;
     livePowerEstLabel: string;
+    cpuBenchmarkLabel: string;
+    nodeComputeLabel: string;
     cpuCoresLabel: string;
     ramTotalLabel: string;
     vramTotalLabel: string;
@@ -201,8 +203,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       onlineNodes: 'Nodi Online',
       sharingNodes: 'In Sharing',
       livePowerTitle: 'Potenza Live SYND',
-      livePowerSubtitle: 'Somma di tutti i nodi online in tempo reale',
-      livePowerEstLabel: 'Stima TFLOPS',
+      livePowerSubtitle: 'Benchmark CPU reale + calibrazione per classe GPU',
+      livePowerEstLabel: 'Potenza Calibrata',
+      cpuBenchmarkLabel: 'Benchmark CPU',
+      nodeComputeLabel: 'Potenza Nodo',
       cpuCoresLabel: 'Core CPU',
       ramTotalLabel: 'RAM Live',
       vramTotalLabel: 'GPU VRAM',
@@ -333,8 +337,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       onlineNodes: 'Online Nodes',
       sharingNodes: 'Sharing Now',
       livePowerTitle: 'SYND Live Compute Power',
-      livePowerSubtitle: 'Combined across all live online nodes',
-      livePowerEstLabel: 'Est. TFLOPS',
+      livePowerSubtitle: 'Real CPU benchmark + GPU-class calibration',
+      livePowerEstLabel: 'Calibrated Power',
+      cpuBenchmarkLabel: 'CPU Benchmark',
+      nodeComputeLabel: 'Node Power',
       cpuCoresLabel: 'CPU Cores',
       ramTotalLabel: 'Live RAM',
       vramTotalLabel: 'GPU VRAM',

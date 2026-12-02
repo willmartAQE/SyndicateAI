@@ -12,8 +12,8 @@ const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha invia
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
 const CREDITS_PER_MINUTE = 0.01; // Regola MVP: 0.01 Crediti SYND ogni minuto in Sharing Mode
 
-// Inizializzazione database SQLite locale
-const dbPath = path.join(__dirname, 'db.sqlite');
+// Inizializzazione database SQLite locale (DB_PATH opzionale per test isolati)
+const dbPath = process.env.DB_PATH || path.join(__dirname, 'db.sqlite');
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 
@@ -27,6 +27,8 @@ db.exec(`
     ram_gb REAL NOT NULL,
     gpu_name TEXT,
     gpu_vram_gb REAL NOT NULL DEFAULT 0,
+    measured_cpu_gflops REAL NOT NULL DEFAULT 0,
+    estimated_tflops REAL NOT NULL DEFAULT 0,
     tier TEXT NOT NULL,
     credits REAL NOT NULL DEFAULT 0,
     is_sharing INTEGER NOT NULL DEFAULT 0,
@@ -38,6 +40,111 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_nodes_credits ON nodes(credits DESC);
   CREATE INDEX IF NOT EXISTS idx_nodes_heartbeat ON nodes(last_heartbeat DESC);
 `);
+
+// Migrazione sicura per database esistenti creati prima dell'aggiunta delle metriche calibrate
+const existingColumns = new Set(db.prepare('PRAGMA table_info(nodes)').all().map((c) => c.name));
+if (!existingColumns.has('measured_cpu_gflops')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN measured_cpu_gflops REAL NOT NULL DEFAULT 0;');
+}
+if (!existingColumns.has('estimated_tflops')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN estimated_tflops REAL NOT NULL DEFAULT 0;');
+}
+
+/**
+ * Stima i TFLOPS FP32 della GPU calibrati per classe hardware (integrata, dedicata, Apple Silicon).
+ */
+function estimateGpuTflops(gpuName, gpuVramGb = 0) {
+  const vram = Number(gpuVramGb) || 0;
+  if (vram <= 0) return 0;
+
+  const name = String(gpuName || '').toLowerCase();
+  let multiplier = 0.4;
+
+  if (
+    name.includes('rtx 5090') ||
+    name.includes('rtx 4090') ||
+    name.includes('h100') ||
+    name.includes('h200')
+  ) {
+    multiplier = 2.8;
+  } else if (
+    name.includes('rtx 4080') ||
+    name.includes('rtx 4070') ||
+    name.includes('rtx 3090') ||
+    name.includes('rtx 3080') ||
+    name.includes('a100') ||
+    name.includes('a6000')
+  ) {
+    multiplier = 1.6;
+  } else if (
+    name.includes('rtx') ||
+    name.includes('quadro') ||
+    name.includes('tesla') ||
+    name.includes('nvidia') ||
+    name.includes('rx 9') ||
+    name.includes('rx 7') ||
+    name.includes('rx 6')
+  ) {
+    multiplier = 1.0;
+  } else if (
+    name.includes('gtx') ||
+    name.includes('radeon pro') ||
+    name.includes('rx 5') ||
+    name.includes('rx 4')
+  ) {
+    multiplier = 0.55;
+  } else if (name.includes('apple') && (name.includes('max') || name.includes('ultra'))) {
+    multiplier = 0.45;
+  } else if (name.includes('apple')) {
+    multiplier = 0.32;
+  } else if (name.includes('intel') && name.includes('arc')) {
+    multiplier = 0.85;
+  } else if (name.includes('intel') && name.includes('iris')) {
+    multiplier = 0.45;
+  } else if (
+    name.includes('uhd') ||
+    name.includes('hd graphics') ||
+    name.includes('vega') ||
+    name.includes('integrated')
+  ) {
+    multiplier = 0.25;
+  }
+
+  return Number((vram * multiplier).toFixed(2));
+}
+
+/**
+ * Calcola la potenza stimata totale del nodo combinando il benchmark CPU reale (se presente)
+ * e la calibrazione della GPU.
+ */
+function calculateNodeComputeTflops(cpuCores, measuredCpuGflops, gpuName, gpuVramGb) {
+  const gflops = Number(measuredCpuGflops) || 0;
+  const cpuTflops = gflops > 0 ? gflops / 1000 : (Number(cpuCores) || 0) * 0.025;
+  const gpuTflops = estimateGpuTflops(gpuName, gpuVramGb);
+  return Number((cpuTflops + gpuTflops).toFixed(2));
+}
+
+// Backfill automatico per nodi gia' presenti con estimated_tflops = 0
+const legacyNodes = db
+  .prepare('SELECT id, cpu_cores, measured_cpu_gflops, gpu_name, gpu_vram_gb FROM nodes WHERE estimated_tflops = 0')
+  .all();
+if (legacyNodes.length > 0) {
+  const stmtBackfill = db.prepare('UPDATE nodes SET estimated_tflops = @estimated_tflops WHERE id = @id');
+  const backfillTx = db.transaction((rows) => {
+    for (const r of rows) {
+      stmtBackfill.run({
+        id: r.id,
+        estimated_tflops: calculateNodeComputeTflops(
+          r.cpu_cores,
+          r.measured_cpu_gflops,
+          r.gpu_name,
+          r.gpu_vram_gb
+        ),
+      });
+    }
+  });
+  backfillTx(legacyNodes);
+}
 
 /**
  * Calcola il Tier hardware del nodo secondo le regole MVP:
@@ -61,9 +168,11 @@ const stmtFindNodeById = db.prepare('SELECT * FROM nodes WHERE id = ?');
 const stmtInsertNode = db.prepare(`
   INSERT INTO nodes (
     id, name, cpu_model, cpu_cores, ram_gb, gpu_name, gpu_vram_gb,
+    measured_cpu_gflops, estimated_tflops,
     tier, credits, is_sharing, last_heartbeat, last_credit_at, created_at
   ) VALUES (
     @id, @name, @cpu_model, @cpu_cores, @ram_gb, @gpu_name, @gpu_vram_gb,
+    @measured_cpu_gflops, @estimated_tflops,
     @tier, @credits, @is_sharing, @last_heartbeat, @last_credit_at, @created_at
   )
 `);
@@ -75,6 +184,8 @@ const stmtUpdateNodeSpecs = db.prepare(`
     ram_gb = @ram_gb,
     gpu_name = @gpu_name,
     gpu_vram_gb = @gpu_vram_gb,
+    measured_cpu_gflops = @measured_cpu_gflops,
+    estimated_tflops = @estimated_tflops,
     tier = @tier,
     last_heartbeat = @last_heartbeat
   WHERE id = @id
@@ -96,6 +207,8 @@ const stmtLeaderboard = db.prepare(`
     ram_gb,
     gpu_name,
     gpu_vram_gb,
+    measured_cpu_gflops,
+    estimated_tflops,
     tier,
     credits,
     is_sharing,
@@ -114,14 +227,18 @@ const stmtStats = db.prepare(`
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN COALESCE(cpu_cores, 0) ELSE 0 END), 0) AS liveCpuCores,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN ram_gb ELSE 0 END), 0) AS liveRamGb,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN gpu_vram_gb ELSE 0 END), 0) AS liveVramGb,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN measured_cpu_gflops ELSE 0 END), 0) AS liveMeasuredCpuGflops,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff THEN estimated_tflops ELSE 0 END), 0) AS liveEstimatedTflops,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN COALESCE(cpu_cores, 0) ELSE 0 END), 0) AS sharingCpuCores,
     COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN ram_gb ELSE 0 END), 0) AS sharingRamGb,
-    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN gpu_vram_gb ELSE 0 END), 0) AS sharingVramGb
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN gpu_vram_gb ELSE 0 END), 0) AS sharingVramGb,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN measured_cpu_gflops ELSE 0 END), 0) AS sharingMeasuredCpuGflops,
+    COALESCE(SUM(CASE WHEN last_heartbeat >= @cutoff AND is_sharing = 1 THEN estimated_tflops ELSE 0 END), 0) AS sharingEstimatedTflops
   FROM nodes
 `);
 
 /**
- * Ritorna le statistiche aggregate correnti della rete SYND, inclusa la potenza di calcolo live.
+ * Ritorna le statistiche aggregate correnti della rete SYND, inclusa la potenza di calcolo live calibrata.
  */
 function getNetworkStats(now = Date.now()) {
   const cutoff = now - ONLINE_THRESHOLD_MS;
@@ -130,14 +247,14 @@ function getNetworkStats(now = Date.now()) {
   const liveCpuCores = Number(row.liveCpuCores) || 0;
   const liveRamGb = Number(Number(row.liveRamGb || 0).toFixed(1));
   const liveVramGb = Number(Number(row.liveVramGb || 0).toFixed(1));
-  const liveEstimatedTflops = Number((liveCpuCores * 0.05 + liveVramGb * 1.2).toFixed(2));
+  const liveMeasuredCpuGflops = Number(Number(row.liveMeasuredCpuGflops || 0).toFixed(1));
+  const liveEstimatedTflops = Number(Number(row.liveEstimatedTflops || 0).toFixed(2));
 
   const sharingCpuCores = Number(row.sharingCpuCores) || 0;
   const sharingRamGb = Number(Number(row.sharingRamGb || 0).toFixed(1));
   const sharingVramGb = Number(Number(row.sharingVramGb || 0).toFixed(1));
-  const sharingEstimatedTflops = Number(
-    (sharingCpuCores * 0.05 + sharingVramGb * 1.2).toFixed(2)
-  );
+  const sharingMeasuredCpuGflops = Number(Number(row.sharingMeasuredCpuGflops || 0).toFixed(1));
+  const sharingEstimatedTflops = Number(Number(row.sharingEstimatedTflops || 0).toFixed(2));
 
   return {
     totalNodes: row.totalNodes,
@@ -147,10 +264,12 @@ function getNetworkStats(now = Date.now()) {
     liveCpuCores,
     liveRamGb,
     liveVramGb,
+    liveMeasuredCpuGflops,
     liveEstimatedTflops,
     sharingCpuCores,
     sharingRamGb,
     sharingVramGb,
+    sharingMeasuredCpuGflops,
     sharingEstimatedTflops,
   };
 }
@@ -168,6 +287,8 @@ function serializeNode(row, now = Date.now()) {
     ramGb: row.ram_gb,
     gpuName: row.gpu_name,
     gpuVramGb: row.gpu_vram_gb,
+    measuredCpuGflops: Number(Number(row.measured_cpu_gflops || 0).toFixed(1)),
+    estimatedTflops: Number(Number(row.estimated_tflops || 0).toFixed(2)),
     tier: row.tier,
     credits: Number(Number(row.credits).toFixed(6)),
     isSharing: Boolean(row.is_sharing),
@@ -243,6 +364,7 @@ app.post('/register', (req, res) => {
       ramGb,
       gpuName,
       gpuVramGb,
+      measuredCpuGflops,
     } = req.body || {};
 
     const parsedRam = Number(ramGb);
@@ -253,6 +375,10 @@ app.post('/register', (req, res) => {
     }
 
     const parsedVram = Number.isFinite(Number(gpuVramGb)) ? Number(gpuVramGb) : 0;
+    const parsedCpuGflops =
+      Number.isFinite(Number(measuredCpuGflops)) && Number(measuredCpuGflops) >= 0
+        ? Number(Number(measuredCpuGflops).toFixed(1))
+        : 0;
     const tier = calculateTier(parsedRam, parsedVram);
     const now = Date.now();
     const safeName =
@@ -266,14 +392,26 @@ app.post('/register', (req, res) => {
         : null;
 
     if (existing) {
+      const nextCores = Number.isFinite(Number(cpuCores)) ? Number(cpuCores) : existing.cpu_cores;
+      const nextCpuGflops = parsedCpuGflops > 0 ? parsedCpuGflops : existing.measured_cpu_gflops || 0;
+      const nextGpuName = gpuName ? String(gpuName) : null;
+      const nextEstimatedTflops = calculateNodeComputeTflops(
+        nextCores,
+        nextCpuGflops,
+        nextGpuName,
+        parsedVram
+      );
+
       stmtUpdateNodeSpecs.run({
         id: existing.id,
         name: safeName,
         cpu_model: cpuModel ? String(cpuModel) : existing.cpu_model,
-        cpu_cores: Number.isFinite(Number(cpuCores)) ? Number(cpuCores) : existing.cpu_cores,
+        cpu_cores: nextCores,
         ram_gb: parsedRam,
-        gpu_name: gpuName ? String(gpuName) : null,
+        gpu_name: nextGpuName,
         gpu_vram_gb: parsedVram,
+        measured_cpu_gflops: nextCpuGflops,
+        estimated_tflops: nextEstimatedTflops,
         tier,
         last_heartbeat: now,
       });
@@ -286,19 +424,31 @@ app.post('/register', (req, res) => {
         name: updated.name,
         tier: updated.tier,
         credits: Number(Number(updated.credits).toFixed(6)),
+        measuredCpuGflops: updated.measured_cpu_gflops,
+        estimatedTflops: updated.estimated_tflops,
         isSharing: Boolean(updated.is_sharing),
       });
     }
 
     const newNodeId = crypto.randomUUID();
+    const parsedCores = Number.isFinite(Number(cpuCores)) ? Number(cpuCores) : null;
+    const estimatedTflops = calculateNodeComputeTflops(
+      parsedCores,
+      parsedCpuGflops,
+      gpuName ? String(gpuName) : null,
+      parsedVram
+    );
+
     stmtInsertNode.run({
       id: newNodeId,
       name: safeName,
       cpu_model: cpuModel ? String(cpuModel) : null,
-      cpu_cores: Number.isFinite(Number(cpuCores)) ? Number(cpuCores) : null,
+      cpu_cores: parsedCores,
       ram_gb: parsedRam,
       gpu_name: gpuName ? String(gpuName) : null,
       gpu_vram_gb: parsedVram,
+      measured_cpu_gflops: parsedCpuGflops,
+      estimated_tflops: estimatedTflops,
       tier,
       credits: 0,
       is_sharing: 0,
@@ -314,6 +464,8 @@ app.post('/register', (req, res) => {
       name: safeName,
       tier,
       credits: 0,
+      measuredCpuGflops: parsedCpuGflops,
+      estimatedTflops,
       isSharing: false,
     });
   } catch (err) {
@@ -384,10 +536,12 @@ app.post('/heartbeat', (req, res) => {
       liveCpuCores: stats.liveCpuCores,
       liveRamGb: stats.liveRamGb,
       liveVramGb: stats.liveVramGb,
+      liveMeasuredCpuGflops: stats.liveMeasuredCpuGflops,
       liveEstimatedTflops: stats.liveEstimatedTflops,
       sharingCpuCores: stats.sharingCpuCores,
       sharingRamGb: stats.sharingRamGb,
       sharingVramGb: stats.sharingVramGb,
+      sharingMeasuredCpuGflops: stats.sharingMeasuredCpuGflops,
       sharingEstimatedTflops: stats.sharingEstimatedTflops,
       lastHeartbeat: now,
     });

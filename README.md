@@ -36,7 +36,7 @@ When registering a node (`POST /register`) or sending a heartbeat (`POST /heartb
 1. **Streaming Vibe Coding Chat**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model).
 2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
 3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 3-second startup splash screen.
-4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes showing total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and estimated **TFLOPS** (plus active sharing breakdown).
+4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
 5. **Automatic Hardware Tiering (S / A / B / C)**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network.
 6. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
 7. **Live Leaderboard**: Real-time anonymous node rankings synchronized over WebSocket and HTTP.

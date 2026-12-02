@@ -31,6 +31,9 @@ export interface HardwareSpecs {
   ramGb: number;
   gpuName: string | null;
   gpuVramGb: number;
+  measuredCpuGflops: number;
+  estimatedGpuTflops: number;
+  estimatedTotalTflops: number;
   os: string;
   nodeLabel: string;
 }
@@ -55,10 +58,12 @@ export interface HeartbeatPayload {
   liveCpuCores: number;
   liveRamGb: number;
   liveVramGb: number;
+  liveMeasuredCpuGflops: number;
   liveEstimatedTflops: number;
   sharingCpuCores: number;
   sharingRamGb: number;
   sharingVramGb: number;
+  sharingMeasuredCpuGflops: number;
   sharingEstimatedTflops: number;
   lastHeartbeat: number;
 }
@@ -71,6 +76,8 @@ export interface LeaderboardEntry {
   ramGb: number;
   gpuName: string | null;
   gpuVramGb: number;
+  measuredCpuGflops: number;
+  estimatedTflops: number;
   tier: NodeTier;
   credits: number;
   isSharing: boolean;
@@ -87,10 +94,12 @@ export interface NetworkStats {
   liveCpuCores: number;
   liveRamGb: number;
   liveVramGb: number;
+  liveMeasuredCpuGflops: number;
   liveEstimatedTflops: number;
   sharingCpuCores: number;
   sharingRamGb: number;
   sharingVramGb: number;
+  sharingMeasuredCpuGflops: number;
   sharingEstimatedTflops: number;
 }
 
