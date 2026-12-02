@@ -8,7 +8,7 @@ interface SplashScreenProps {
 }
 
 /**
- * Splash screen iniziale centrato (~3 secondi) con il logo Synd AI.
+ * Splash screen iniziale centrato (~3 secondi) con il logo Synd AI e il motto ufficiale.
  */
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   onComplete,
@@ -41,15 +41,18 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         className="pointer-events-none absolute h-96 w-96 rounded-full bg-gradient-to-tr from-violet-600/25 via-cyan-500/20 to-emerald-400/15 blur-3xl"
       />
 
-      <div className="splash-enter relative flex flex-col items-center text-center">
+      <div className="splash-enter relative flex max-w-xl flex-col items-center text-center">
         <img
           src="/logo.png"
           alt="Synd AI Logo"
           className="h-64 w-64 object-contain drop-shadow-[0_0_45px_rgba(139,92,246,0.4)] sm:h-80 sm:w-80"
         />
 
-        <p className="mt-4 text-sm font-medium tracking-wide text-slate-300 sm:text-base">
-          {t.tagline}
+        <p className="mt-4 bg-gradient-to-r from-white via-cyan-200 to-violet-200 bg-clip-text text-lg font-bold tracking-wide text-transparent sm:text-xl">
+          {t.taglineLine1}
+        </p>
+        <p className="mt-1.5 text-sm font-medium tracking-wide text-slate-300 sm:text-base">
+          {t.taglineLine2}
         </p>
 
         {/* Barra di avanzamento animata per ~3 secondi */}
@@ -65,4 +68,3 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     </div>
   );
 };
-

@@ -2,10 +2,13 @@ import { create } from 'zustand';
 import {
   ChatMessage,
   CodeBlock,
+  DeepLoopLevel,
   HardwareSpecs,
   HeartbeatPayload,
   Language,
   LeaderboardEntry,
+  LoopProgress,
+  LoopSummary,
   NetworkStats,
   NodeTier,
   OllamaModel,
@@ -13,6 +16,7 @@ import {
 } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
+  cancelGeneration,
   checkOllamaStatus,
   fetchLeaderboardFromServer,
   generateCode,
@@ -33,6 +37,7 @@ const STORAGE_KEYS = {
   ollamaUrl: 'synd_ai_ollama_url',
   selectedModel: 'synd_ai_selected_model',
   language: 'synd_ai_language',
+  deepLoopLevel: 'synd_ai_deep_loop',
 };
 
 function readStorage(key: string, fallback: string): string {
@@ -66,6 +71,9 @@ interface AppStoreState {
   // Stato Chat & Codice
   messages: ChatMessage[];
   isGenerating: boolean;
+  isCancelled: boolean;
+  deepLoopLevel: DeepLoopLevel;
+  loopProgress: LoopProgress | null;
   streamingContent: string;
   codeBlocks: CodeBlock[];
   activeCodeBlockId: string | null;
@@ -93,6 +101,8 @@ interface AppStoreState {
 
   // Azioni
   setLanguage: (lang: Language) => void;
+  setDeepLoopLevel: (level: DeepLoopLevel) => void;
+  stopGeneration: () => Promise<void>;
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
   refreshOllama: () => Promise<void>;
@@ -156,7 +166,14 @@ function readInitialLanguage(): Language {
   return saved === 'en' ? 'en' : 'it';
 }
 
+function readInitialDeepLoop(): DeepLoopLevel {
+  const saved = readStorage(STORAGE_KEYS.deepLoopLevel, 'eco');
+  if (saved === 'off' || saved === 'eco' || saved === 'max') return saved;
+  return 'eco';
+}
+
 const initialLanguage = readInitialLanguage();
+const initialDeepLoop = readInitialDeepLoop();
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ollamaStatus: {
@@ -172,6 +189,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   messages: [createWelcomeMessage(initialLanguage)],
   isGenerating: false,
+  isCancelled: false,
+  deepLoopLevel: initialDeepLoop,
+  loopProgress: null,
   streamingContent: '',
   codeBlocks: [],
   activeCodeBlockId: null,
@@ -203,6 +223,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         m.id === 'welcome-msg' ? { ...m, content: TRANSLATIONS[lang].chat.welcomeMessage } : m
       ),
     }));
+  },
+
+  setDeepLoopLevel: (level: DeepLoopLevel) => {
+    writeStorage(STORAGE_KEYS.deepLoopLevel, level);
+    set({ deepLoopLevel: level });
+  },
+
+  stopGeneration: async () => {
+    set({ isCancelled: true });
+    await cancelGeneration();
   },
 
   initializeApp: async () => {
@@ -335,7 +365,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const trimmed = prompt.trim();
     if (!trimmed || get().isGenerating) return;
 
-    const { selectedModel, ollamaUrl, language } = get();
+    const { selectedModel, ollamaUrl, language, deepLoopLevel } = get();
+    const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
+    const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
+    const replyLanguage = language === 'en' ? 'English' : 'Italian';
+    const startedAt = performance.now();
+
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -346,21 +381,146 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       messages: [...state.messages, userMessage],
       isGenerating: true,
+      isCancelled: false,
       streamingContent: '',
+      loopProgress: { phase: 'draft', pass: 1, maxPasses },
     }));
 
+    const runPass = async (opts: {
+      passPrompt: string;
+      systemOverride?: string;
+      temperature: number;
+      maxTokens: number;
+      emitStream: boolean;
+    }) => {
+      return generateCode({
+        prompt: opts.passPrompt,
+        model: selectedModel,
+        ollamaUrl,
+        language,
+        systemOverride: opts.systemOverride,
+        temperature: opts.temperature,
+        maxTokens: opts.maxTokens,
+        emitStream: opts.emitStream,
+        onBrowserChunk: (chunk) => {
+          if (!isTauriRuntime() && opts.emitStream && chunk.token) {
+            get().appendStreamToken(chunk.token);
+          }
+        },
+      });
+    };
+
     try {
-      const fullResponse = await generateCode(trimmed, selectedModel, ollamaUrl, language, (chunk) => {
-        // Callback usata solo in modalita' Web Preview (in Tauri arrivano gli eventi `ollama-chunk`)
-        if (!isTauriRuntime() && chunk.token) {
-          get().appendStreamToken(chunk.token);
-        }
+      // Pass 1: Bozza iniziale veloce a bassa temperatura (code-first)
+      const draftResponse = await runPass({
+        passPrompt: trimmed,
+        temperature: 0.2,
+        maxTokens: 1024,
+        emitStream: true,
       });
 
-      const finalText = fullResponse || get().streamingContent;
+      let bestText = draftResponse || get().streamingContent;
+      let passesUsed = 1;
+      let earlyExit = false;
+      let lastAuditNotes = '';
+
+      // Deep Loop (Inkling-style): Micro-Audit silenzioso + Early-Exit PASS_OK + Rifinitura chirurgica
+      for (let cycle = 1; cycle <= maxAuditCycles; cycle += 1) {
+        if (get().isCancelled) break;
+
+        const currentBlocks = extractCodeBlocks(bestText, `audit-${cycle}`);
+        const codeForAudit =
+          currentBlocks.length > 0
+            ? currentBlocks.map((b) => `\`\`\`${b.language}\n${b.code}\n\`\`\``).join('\n\n')
+            : bestText;
+
+        set({
+          loopProgress: { phase: 'audit', pass: cycle + 1, maxPasses },
+        });
+
+        const auditPrompt = [
+          `User goal: ${trimmed}`,
+          '',
+          'Candidate code:',
+          codeForAudit,
+          '',
+          'Check strictly for real bugs, syntax errors, edge cases, or missing requirements.',
+          'If the code is solid and complete, reply ONLY with: PASS_OK',
+          'Otherwise list at most 3 ultra-short bullet defects (max 15 words each).',
+        ].join('\n');
+
+        const auditRes = (
+          await runPass({
+            passPrompt: auditPrompt,
+            systemOverride:
+              'You are a strict, ultra-concise code auditor. Output ONLY `PASS_OK` or up to 3 short defect bullets. Never write code or prose.',
+            temperature: 0.1,
+            maxTokens: 220,
+            emitStream: false,
+          })
+        ).trim();
+
+        if (get().isCancelled) break;
+
+        // Early-exit: se il codice supera il micro-audit, salta la rifinitura risparmiando tempo e token
+        const upperAudit = auditRes.toUpperCase();
+        const isCleanPass =
+          upperAudit.startsWith('PASS_OK') ||
+          (upperAudit.includes('PASS_OK') && auditRes.length < 40);
+
+        if (isCleanPass || !auditRes) {
+          earlyExit = true;
+          break;
+        }
+
+        lastAuditNotes = auditRes;
+        set({
+          streamingContent: '',
+          loopProgress: { phase: 'refine', pass: cycle + 1, maxPasses },
+        });
+
+        const refinePrompt = [
+          `Original request: ${trimmed}`,
+          '',
+          'Current code:',
+          codeForAudit,
+          '',
+          'Fix ONLY these verified defects:',
+          auditRes,
+          '',
+          `Return the complete corrected code inside a fenced markdown block first, then 1-2 short sentences in ${replyLanguage}.`,
+        ].join('\n');
+
+        const refinedResponse = await runPass({
+          passPrompt: refinePrompt,
+          systemOverride: `You are Synd AI performing a surgical code refinement. Output ONLY the corrected fenced markdown code block followed by 1-2 concise sentences in ${replyLanguage}.`,
+          temperature: 0.15,
+          maxTokens: 1280,
+          emitStream: true,
+        });
+
+        const refinedCandidate = refinedResponse || get().streamingContent;
+        if (refinedCandidate.trim()) {
+          bestText = refinedCandidate;
+          passesUsed = cycle + 1;
+        }
+      }
+
+      const finalText = bestText || get().streamingContent;
       const msgId = `ai-${Date.now()}`;
       const blocks = extractCodeBlocks(finalText, msgId);
       const lastBlock = blocks[blocks.length - 1] || null;
+      const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
+
+      const loopSummary: LoopSummary = {
+        enabled: deepLoopLevel !== 'off',
+        passesUsed,
+        maxPasses,
+        earlyExit,
+        durationSec,
+        auditNotes: lastAuditNotes || undefined,
+        creditsCost: 0, // Inferenza 100% locale su Ollama = 0 Crediti SYND consumati
+      };
 
       const aiMessage: ChatMessage = {
         id: msgId,
@@ -369,11 +529,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         model: selectedModel,
         timestamp: Date.now(),
         codeBlocks: blocks,
+        loopSummary,
       };
 
       set((state) => ({
         messages: [...state.messages, aiMessage],
         isGenerating: false,
+        isCancelled: false,
+        loopProgress: null,
         streamingContent: '',
         codeBlocks: blocks.length > 0 ? blocks : state.codeBlocks,
         activeCodeBlockId: lastBlock ? lastBlock.id : state.activeCodeBlockId,
@@ -394,6 +557,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((state) => ({
         messages: [...state.messages, errorMessage],
         isGenerating: false,
+        isCancelled: false,
+        loopProgress: null,
         streamingContent: '',
       }));
     }

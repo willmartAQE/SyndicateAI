@@ -18,8 +18,23 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-// Timer di fallback usato solo quando l'app e' aperta in puro browser senza Tauri
+// Timer e controller di fallback usati in puro browser senza Tauri
 let browserHeartbeatTimer: number | null = null;
+let browserAbortController: AbortController | null = null;
+
+function detectBrowserRepetitiveLoop(text: string): number | null {
+  const len = text.length;
+  const maxPat = Math.min(Math.floor(len / 3), 240);
+  for (let patLen = 64; patLen <= maxPat; patLen += 1) {
+    const s3 = text.slice(len - patLen, len);
+    const s2 = text.slice(len - 2 * patLen, len - patLen);
+    const s1 = text.slice(len - 3 * patLen, len - 2 * patLen);
+    if (s3 === s2 && s2 === s1) {
+      return len - patLen;
+    }
+  }
+  return null;
+}
 
 /**
  * Controlla lo stato di Ollama (via Tauri Rust o fetch diretto in browser).
@@ -88,34 +103,86 @@ export async function listModels(ollamaUrl: string): Promise<OllamaModel[]> {
   }));
 }
 
+export interface GenerateCodeOptions {
+  prompt: string;
+  model: string;
+  ollamaUrl: string;
+  language?: Language;
+  systemOverride?: string;
+  temperature?: number;
+  maxTokens?: number;
+  emitStream?: boolean;
+  onBrowserChunk?: (payload: OllamaStreamPayload) => void;
+}
+
 /**
- * Avvia la generazione di codice in streaming tramite Ollama.
- * In Tauri delega al comando Rust che emette `ollama-chunk`; in browser usa fetch streaming.
+ * Interrompe la generazione Ollama corrente (Tauri o browser).
  */
-export async function generateCode(
-  prompt: string,
-  model: string,
-  ollamaUrl: string,
-  language: Language = 'it',
-  onBrowserChunk?: (payload: OllamaStreamPayload) => void
-): Promise<string> {
+export async function cancelGeneration(): Promise<void> {
   if (isTauriRuntime()) {
-    return invoke<string>('generate_code', { prompt, model, ollamaUrl, language });
+    await invoke<void>('cancel_generation');
+    return;
+  }
+  browserAbortController?.abort();
+  browserAbortController = null;
+}
+
+/**
+ * Avvia la generazione di codice in streaming tramite Ollama ottimizzata per velocita' e basso consumo token.
+ */
+export async function generateCode(options: GenerateCodeOptions): Promise<string> {
+  const {
+    prompt,
+    model,
+    ollamaUrl,
+    language = 'it',
+    systemOverride,
+    temperature = 0.2,
+    maxTokens = 1024,
+    emitStream = true,
+    onBrowserChunk,
+  } = options;
+
+  if (isTauriRuntime()) {
+    return invoke<string>('generate_code', {
+      prompt,
+      model,
+      ollamaUrl,
+      language,
+      systemOverride,
+      temperature,
+      maxTokens,
+      emitStream,
+    });
   }
 
   const endpoint = ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
   const targetModel = model.trim() || 'codellama:7b';
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
+  const systemPrompt =
+    systemOverride?.trim() ||
+    `You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
+
+  browserAbortController?.abort();
+  browserAbortController = new AbortController();
 
   const res = await fetch(`${endpoint}/api/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: browserAbortController.signal,
     body: JSON.stringify({
       model: targetModel,
       prompt,
-      system:
-        `You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in ${replyLanguage}.`,
+      system: systemPrompt,
       stream: true,
+      keep_alive: '10m',
+      options: {
+        temperature,
+        top_p: 0.9,
+        repeat_penalty: 1.12,
+        num_ctx: 4096,
+        num_predict: maxTokens,
+      },
     }),
   });
 
@@ -134,28 +201,45 @@ export async function generateCode(
   let buffer = '';
   let fullResponse = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = JSON.parse(trimmed) as { response?: string; done?: boolean; error?: string };
-      if (parsed.error) throw new Error(parsed.error);
-      if (parsed.response) {
-        fullResponse += parsed.response;
-        onBrowserChunk?.({
-          token: parsed.response,
-          done: Boolean(parsed.done),
-          model: targetModel,
-        });
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = JSON.parse(trimmed) as { response?: string; done?: boolean; error?: string };
+        if (parsed.error) throw new Error(parsed.error);
+        if (parsed.response) {
+          fullResponse += parsed.response;
+          const cutIdx = detectBrowserRepetitiveLoop(fullResponse);
+          if (cutIdx !== null) {
+            fullResponse = fullResponse.slice(0, cutIdx);
+            await reader.cancel().catch(() => {});
+            return fullResponse;
+          }
+          if (emitStream) {
+            onBrowserChunk?.({
+              token: parsed.response,
+              done: Boolean(parsed.done),
+              model: targetModel,
+            });
+          }
+        }
       }
     }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return fullResponse;
+    }
+    throw err;
+  } finally {
+    browserAbortController = null;
   }
 
   return fullResponse;

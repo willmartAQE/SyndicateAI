@@ -19,6 +19,7 @@ static CACHED_CPU_GFLOPS: OnceLock<f64> = OnceLock::new();
 struct AppState {
     http_client: reqwest::Client,
     is_sharing: Arc<AtomicBool>,
+    cancel_generation: Arc<AtomicBool>,
     node_id: Arc<Mutex<Option<String>>>,
     server_url: Arc<Mutex<String>>,
     /// Contatore incrementale usato per terminare in modo sicuro i vecchi task di heartbeat.
@@ -561,7 +562,35 @@ async fn list_models(
         .collect())
 }
 
-/// Chiama Ollama `/api/generate` in modalita' streaming ed emette i token in tempo reale.
+/// Rileva se la coda del testo ripete 3 volte di fila lo stesso blocco (>= 64 byte) per bloccare loop infiniti.
+fn detect_repetitive_loop(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let max_pat = (len / 3).min(240);
+    for pat_len in 64..=max_pat {
+        let s3 = &bytes[len - pat_len..len];
+        let s2 = &bytes[len - 2 * pat_len..len - pat_len];
+        let s1 = &bytes[len - 3 * pat_len..len - 2 * pat_len];
+        if s3 == s2 && s2 == s1 {
+            // Restituisce il taglio sicuro al confine UTF-8 piu' vicino
+            let mut cut = len - pat_len;
+            while cut > 0 && !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            return Some(cut);
+        }
+    }
+    None
+}
+
+/// Interrompe immediatamente la generazione Ollama in corso.
+#[tauri::command]
+fn cancel_generation(state: State<'_, AppState>) -> Result<(), String> {
+    state.cancel_generation.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Chiama Ollama `/api/generate` in modalita' streaming ottimizzata per velocita', precisione e anti-loop.
 #[tauri::command]
 async fn generate_code(
     app: AppHandle,
@@ -570,7 +599,13 @@ async fn generate_code(
     model: String,
     ollama_url: Option<String>,
     language: Option<String>,
+    system_override: Option<String>,
+    temperature: Option<f64>,
+    max_tokens: Option<u32>,
+    emit_stream: Option<bool>,
 ) -> Result<String, String> {
+    state.cancel_generation.store(false, Ordering::SeqCst);
+
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
     let url = format!("{}/api/generate", endpoint);
     let target_model = if model.trim().is_empty() {
@@ -582,12 +617,34 @@ async fn generate_code(
         Some("en") => "English",
         _ => "Italian",
     };
+    let system_prompt = system_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                explanation_lang
+            )
+        });
 
+    let resolved_temp = temperature.unwrap_or(0.2);
+    let resolved_max_tokens = max_tokens.unwrap_or(1024);
+    let should_emit = emit_stream.unwrap_or(true);
+
+    // Mantiene il modello caldo in RAM (keep_alive) e limita contesto/ripetizioni per latenza minima
     let body = serde_json::json!({
         "model": target_model,
         "prompt": prompt,
-        "system": format!("You are Synd AI, an expert AI coding assistant. Provide clean, well-structured code inside fenced markdown blocks with the appropriate language tag, followed by concise explanations in {}.", explanation_lang),
-        "stream": true
+        "system": system_prompt,
+        "stream": true,
+        "keep_alive": "10m",
+        "options": {
+            "temperature": resolved_temp,
+            "top_p": 0.9,
+            "repeat_penalty": 1.12,
+            "num_ctx": 4096,
+            "num_predict": resolved_max_tokens
+        }
     });
 
     let response = state
@@ -622,6 +679,10 @@ async fn generate_code(
     let mut full_response = String::new();
 
     while let Some(chunk_res) = stream.next().await {
+        if state.cancel_generation.load(Ordering::SeqCst) {
+            break;
+        }
+
         let chunk = chunk_res.map_err(|e| {
             let msg = format!("Connessione interrotta durante lo streaming Ollama: {}", e);
             let _ = app.emit("ollama-error", msg.clone());
@@ -633,6 +694,10 @@ async fn generate_code(
 
         // Elabora tutte le righe NDJSON complete presenti nel buffer
         while let Some(newline_idx) = line_buffer.find('\n') {
+            if state.cancel_generation.load(Ordering::SeqCst) {
+                break;
+            }
+
             let line = line_buffer[..newline_idx].trim().to_string();
             line_buffer.drain(..=newline_idx);
 
@@ -651,17 +716,34 @@ async fn generate_code(
 
                 if !token.is_empty() {
                     full_response.push_str(&token);
-                    let _ = app.emit(
-                        "ollama-chunk",
-                        OllamaStreamPayload {
-                            token,
-                            done,
-                            model: target_model.clone(),
-                        },
-                    );
+
+                    if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
+                        full_response.truncate(cut_idx);
+                        if should_emit {
+                            let _ = app.emit(
+                                "ollama-done",
+                                OllamaDonePayload {
+                                    full_response: full_response.clone(),
+                                    model: target_model.clone(),
+                                },
+                            );
+                        }
+                        return Ok(full_response);
+                    }
+
+                    if should_emit {
+                        let _ = app.emit(
+                            "ollama-chunk",
+                            OllamaStreamPayload {
+                                token,
+                                done,
+                                model: target_model.clone(),
+                            },
+                        );
+                    }
                 }
 
-                if done {
+                if done && should_emit {
                     let _ = app.emit(
                         "ollama-done",
                         OllamaDonePayload {
@@ -676,19 +758,21 @@ async fn generate_code(
 
     // Emette l'eventuale residuo finale nel buffer se non terminava con '\n'
     let trailing = line_buffer.trim();
-    if !trailing.is_empty() {
+    if !trailing.is_empty() && !state.cancel_generation.load(Ordering::SeqCst) {
         if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
             if let Some(token) = parsed.response {
                 if !token.is_empty() {
                     full_response.push_str(&token);
-                    let _ = app.emit(
-                        "ollama-chunk",
-                        OllamaStreamPayload {
-                            token,
-                            done: parsed.done.unwrap_or(true),
-                            model: target_model.clone(),
-                        },
-                    );
+                    if should_emit {
+                        let _ = app.emit(
+                            "ollama-chunk",
+                            OllamaStreamPayload {
+                                token,
+                                done: parsed.done.unwrap_or(true),
+                                model: target_model.clone(),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -974,6 +1058,7 @@ fn main() {
             .build()
             .expect("Impossibile inizializzare il client HTTP reqwest"),
         is_sharing: Arc::new(AtomicBool::new(false)),
+        cancel_generation: Arc::new(AtomicBool::new(false)),
         node_id: Arc::new(Mutex::new(None)),
         server_url: Arc::new(Mutex::new(DEFAULT_SERVER_URL.to_string())),
         sharing_task_id: Arc::new(AtomicU64::new(0)),
@@ -985,6 +1070,7 @@ fn main() {
             check_ollama_status,
             list_models,
             generate_code,
+            cancel_generation,
             get_hardware_specs,
             start_sharing_mode,
             stop_sharing_mode

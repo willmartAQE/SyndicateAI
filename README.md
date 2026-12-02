@@ -5,7 +5,7 @@
 <h1 align="center">Synd AI — Decentralized Vibe Coding</h1>
 
 <p align="center">
-  <em>A decentralized SYND AI compute network powered by community hardware. No data centers, no tokens, no gatekeepers, and zero personal data collected. Just shared compute power and open intelligence.</em>
+  <em>SYND: The Alliance They Can’t Control. One Machine is a Tool. The Syndicate is a Weapon.</em>
 </p>
 
 ---
@@ -33,7 +33,7 @@ When registering a node (`POST /register`) or sending a heartbeat (`POST /heartb
 
 ## Key Features
 
-1. **Streaming Vibe Coding Chat**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model).
+1. **Streaming Vibe Coding Chat + Deep Loop Mode**: Write coding prompts and stream code directly from your local Ollama model (`codellama:7b`, `starcoder`, or any locally installed model). Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, instant **Stop**, and **0 SYND Credits** consumed locally.
 2. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and file download.
 3. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 3-second startup splash screen.
 4. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.

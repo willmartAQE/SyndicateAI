@@ -110,6 +110,24 @@ export interface CodeBlock {
   filenameHint?: string;
 }
 
+export type DeepLoopLevel = 'off' | 'eco' | 'max';
+
+export interface LoopProgress {
+  phase: 'draft' | 'audit' | 'refine';
+  pass: number;
+  maxPasses: number;
+}
+
+export interface LoopSummary {
+  enabled: boolean;
+  passesUsed: number;
+  maxPasses: number;
+  earlyExit: boolean;
+  durationSec: number;
+  auditNotes?: string;
+  creditsCost: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -117,6 +135,7 @@ export interface ChatMessage {
   model?: string;
   timestamp: number;
   codeBlocks?: CodeBlock[];
+  loopSummary?: LoopSummary;
   isError?: boolean;
 }
 

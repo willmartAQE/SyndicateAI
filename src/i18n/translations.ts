@@ -2,7 +2,8 @@ import { Language, NodeTier } from '../types';
 
 export interface TranslationDict {
   splash: {
-    tagline: string;
+    taglineLine1: string;
+    taglineLine2: string;
     initializing: string;
   };
   header: {
@@ -35,6 +36,20 @@ export interface TranslationDict {
     shiftEnterHint: string;
     generate: string;
     generating: string;
+    stop: string;
+    deepLoopLabel: string;
+    deepLoopOff: string;
+    deepLoopEco: string;
+    deepLoopMax: string;
+    deepLoopTooltip: string;
+    phaseDraft: string;
+    phaseAudit: string;
+    phaseRefine: string;
+    passLabel: (pass: number, max: number) => string;
+    earlyExitBadge: string;
+    refinedBadge: string;
+    directBadge: string;
+    zeroCreditsLocal: string;
     unexpectedError: string;
     syndFallbackNote: string;
   };
@@ -123,7 +138,8 @@ export interface TranslationDict {
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
   it: {
     splash: {
-      tagline: 'Vibe Coding Decentralizzato • Potenza AI Condivisa',
+      taglineLine1: 'SYND: The Alliance They Can’t Control.',
+      taglineLine2: 'One Machine is a Tool. The Syndicate is a Weapon.',
       initializing: 'Inizializzazione nodo locale anonimo...',
     },
     header: {
@@ -162,6 +178,21 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       shiftEnterHint: 'Shift+Invio per andare a capo',
       generate: 'Genera',
       generating: 'Genero...',
+      stop: 'Stop',
+      deepLoopLabel: 'Deep Loop:',
+      deepLoopOff: 'Off',
+      deepLoopEco: '2× Eco',
+      deepLoopMax: '3× Max',
+      deepLoopTooltip:
+        'Bozza → Micro-Audit silenzioso (max 220 token) → Rifinitura solo se necessario (Early-Exit PASS_OK = 0 sprechi)',
+      phaseDraft: 'Bozza veloce...',
+      phaseAudit: 'Micro-Audit codice...',
+      phaseRefine: 'Rifinitura chirurgica...',
+      passLabel: (pass, max) => `Pass ${pass}/${max}`,
+      earlyExitBadge: 'Early Exit ✓',
+      refinedBadge: 'Rifinito',
+      directBadge: 'Diretto',
+      zeroCreditsLocal: '0 SYND • Locale',
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
       syndFallbackNote:
         "Nota SYND: nella versione completa del protocollo, se il modello non è disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete SYND.",
@@ -257,7 +288,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
   },
   en: {
     splash: {
-      tagline: 'Decentralized Vibe Coding • Community Compute Network',
+      taglineLine1: 'SYND: The Alliance They Can’t Control.',
+      taglineLine2: 'One Machine is a Tool. The Syndicate is a Weapon.',
       initializing: 'Initializing anonymous local node...',
     },
     header: {
@@ -296,6 +328,21 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       shiftEnterHint: 'Shift+Enter for new line',
       generate: 'Generate',
       generating: 'Generating...',
+      stop: 'Stop',
+      deepLoopLabel: 'Deep Loop:',
+      deepLoopOff: 'Off',
+      deepLoopEco: '2× Eco',
+      deepLoopMax: '3× Max',
+      deepLoopTooltip:
+        'Draft → Silent Micro-Audit (max 220 tokens) → Refine only if defects are found (Early-Exit PASS_OK = zero waste)',
+      phaseDraft: 'Fast draft...',
+      phaseAudit: 'Micro-Audit...',
+      phaseRefine: 'Surgical refine...',
+      passLabel: (pass, max) => `Pass ${pass}/${max}`,
+      earlyExitBadge: 'Early Exit ✓',
+      refinedBadge: 'Refined',
+      directBadge: 'Direct',
+      zeroCreditsLocal: '0 SYND • Local',
       unexpectedError: 'Unexpected error while generating with Ollama.',
       syndFallbackNote:
         'SYND Note: in the full protocol release, if a model is missing locally, the task will be routed to Tier S/A nodes on the SYND network.',

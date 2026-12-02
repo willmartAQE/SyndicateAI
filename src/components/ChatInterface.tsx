@@ -2,27 +2,35 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  CheckCircle2,
   Code2,
   Cpu,
   Loader2,
+  Repeat,
   Send,
   Sparkles,
+  Square,
   Trash2,
   User,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
+import { DeepLoopLevel } from '../types';
 
 export const ChatInterface: React.FC = () => {
   const {
     language,
     messages,
     isGenerating,
+    deepLoopLevel,
+    loopProgress,
     streamingContent,
     selectedModel,
     models,
     ollamaStatus,
     sendPrompt,
+    stopGeneration,
+    setDeepLoopLevel,
     setSelectedModel,
     clearChat,
   } = useAppStore();
@@ -34,7 +42,7 @@ export const ChatInterface: React.FC = () => {
   // Scorre automaticamente fino all'ultimo messaggio durante lo streaming
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingContent]);
+  }, [messages, streamingContent, loopProgress]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -60,6 +68,20 @@ export const ChatInterface: React.FC = () => {
       ...models.map((m) => m.name),
     ])
   ).filter(Boolean);
+
+  const loopLevels: Array<{ value: DeepLoopLevel; label: string }> = [
+    { value: 'off', label: t.deepLoopOff },
+    { value: 'eco', label: t.deepLoopEco },
+    { value: 'max', label: t.deepLoopMax },
+  ];
+
+  const activePhaseText = loopProgress
+    ? loopProgress.phase === 'draft'
+      ? t.phaseDraft
+      : loopProgress.phase === 'audit'
+        ? t.phaseAudit
+        : t.phaseRefine
+    : t.inProgress;
 
   return (
     <aside className="flex h-full flex-col border-r border-slate-800/80 bg-slate-900/60">
@@ -107,6 +129,42 @@ export const ChatInterface: React.FC = () => {
             );
           })}
         </select>
+      </div>
+
+      {/* Selettore Deep Loop (Inkling-style con Early-Exit per minimo consumo) */}
+      <div
+        className="flex items-center justify-between gap-2 border-b border-slate-800/60 bg-slate-950/30 px-4 py-2"
+        title={t.deepLoopTooltip}
+      >
+        <span className="flex items-center gap-1.5 text-xs text-slate-400">
+          <Repeat className="h-3.5 w-3.5 text-violet-400" />
+          {t.deepLoopLabel}
+        </span>
+
+        <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
+          {loopLevels.map((lvl) => {
+            const active = deepLoopLevel === lvl.value;
+            return (
+              <button
+                key={lvl.value}
+                type="button"
+                disabled={isGenerating}
+                onClick={() => setDeepLoopLevel(lvl.value)}
+                className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                  active
+                    ? lvl.value === 'off'
+                      ? 'bg-slate-700 text-white'
+                      : lvl.value === 'eco'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-violet-500 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                } disabled:opacity-50`}
+              >
+                {lvl.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Storico messaggi */}
@@ -158,8 +216,32 @@ export const ChatInterface: React.FC = () => {
                   </div>
                 )}
 
+                {msg.loopSummary && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-700/60 pt-1.5 text-[10px] text-slate-400">
+                    <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 font-medium text-slate-300">
+                      {msg.loopSummary.earlyExit ? (
+                        <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Repeat className="h-3 w-3 text-violet-400" />
+                      )}
+                      {t.passLabel(msg.loopSummary.passesUsed, msg.loopSummary.maxPasses)} •{' '}
+                      {msg.loopSummary.earlyExit
+                        ? t.earlyExitBadge
+                        : msg.loopSummary.enabled
+                          ? t.refinedBadge
+                          : t.directBadge}
+                    </span>
+                    <span className="font-mono text-slate-400">
+                      {msg.loopSummary.durationSec}s
+                    </span>
+                    <span className="font-mono text-emerald-400">
+                      {t.zeroCreditsLocal}
+                    </span>
+                  </div>
+                )}
+
                 {msg.model && (
-                  <div className="mt-1.5 text-[10px] text-slate-500">
+                  <div className="mt-1 text-[10px] text-slate-500">
                     {t.modelTag} {msg.model}
                   </div>
                 )}
@@ -168,20 +250,29 @@ export const ChatInterface: React.FC = () => {
           );
         })}
 
-        {/* Messaggio in streaming live */}
+        {/* Messaggio in streaming live con indicatore di fase Deep Loop */}
         {isGenerating && (
           <div className="flex gap-2.5">
             <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400">
               <Loader2 className="h-4 w-4 animate-spin" />
             </div>
             <div className="max-w-[85%] rounded-xl bg-slate-800/70 px-3.5 py-2.5 text-xs leading-relaxed text-slate-200 ring-1 ring-cyan-500/30">
+              {loopProgress && (
+                <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-md bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200 ring-1 ring-violet-500/30">
+                  <Repeat className="h-3 w-3 animate-pulse text-violet-400" />
+                  <span>
+                    {t.passLabel(loopProgress.pass, loopProgress.maxPasses)} • {activePhaseText}
+                  </span>
+                </div>
+              )}
+
               {streamingContent ? (
                 <p className="whitespace-pre-wrap break-words">{streamingContent}</p>
               ) : (
-                <span className="text-slate-400">
+                <p className="text-slate-400">
                   {t.generatingWith}{' '}
-                  <strong className="text-cyan-300">{selectedModel}</strong> {t.inProgress}
-                </span>
+                  <strong className="text-cyan-300">{selectedModel}</strong> ({activePhaseText})
+                </p>
               )}
             </div>
           </div>
@@ -228,23 +319,25 @@ export const ChatInterface: React.FC = () => {
           />
           <div className="flex items-center justify-between px-3 pb-2 pt-1">
             <span className="text-[10px] text-slate-500">{t.shiftEnterHint}</span>
-            <button
-              type="submit"
-              disabled={!input.trim() || isGenerating}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {t.generating}
-                </>
-              ) : (
-                <>
-                  <Send className="h-3.5 w-3.5" />
-                  {t.generate}
-                </>
-              )}
-            </button>
+            {isGenerating ? (
+              <button
+                type="button"
+                onClick={() => void stopGeneration()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/30"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                {t.stop}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {t.generate}
+              </button>
+            )}
           </div>
         </div>
       </form>
