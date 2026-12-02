@@ -59,8 +59,15 @@ export interface TranslationDict {
     phaseDraft: string;
     phaseAudit: string;
     phaseRefine: string;
+    phasePlanning: string;
     phaseSwarm: string;
     phaseSynthesize: string;
+    assemblyLineTitle: string;
+    assemblyLocalTitle: string;
+    sharedContractLabel: string;
+    reassignedBadge: string;
+    microtasksAssembled: (count: number) => string;
+    localReassemblyBadge: string;
     passLabel: (pass: number, max: number) => string;
     earlyExitBadge: string;
     refinedBadge: string;
@@ -199,7 +206,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       routingNetwork: 'Rete',
       routingSwarm: 'Swarm',
       routingTooltip:
-        'Locale = solo il tuo PC (0 SYND). Auto = locale se hai il modello, altrimenti Rete. Rete = 1 nodo alla volta. Swarm = Fan-Out parallelo su più nodi live simultaneamente + Sintesi finale (pagando SYND in proporzione a TFLOPS × secondi).',
+        'Locale = solo il tuo PC (0 SYND). Auto = locale se hai il modello, altrimenti Rete. Rete = 1 nodo alla volta. Swarm = Catena di Montaggio: assegna un Hash al task, lo spezza in micro-task paralleli sui nodi live con contratto condiviso e riassegnazione automatica, poi li ricompone sul tuo PC.',
       routingReadyWorkers: (count) => `${count} nodi pronti`,
       remoteWorkerActive: (name, tier, tflops) =>
         `Nodo ${name} (Tier ${tier} • ${tflops.toFixed(2)} TFLOPS)`,
@@ -238,8 +245,15 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       phaseDraft: 'Bozza veloce...',
       phaseAudit: 'Micro-Audit codice...',
       phaseRefine: 'Rifinitura chirurgica...',
+      phasePlanning: 'Capofficina: scomposizione micro-task...',
       phaseSwarm: 'Swarm parallelo in corso...',
-      phaseSynthesize: 'Sintesi Fan-In...',
+      phaseSynthesize: 'Ricomposizione soluzione finale...',
+      assemblyLineTitle: 'Catena di Montaggio SYND (Micro-Task):',
+      assemblyLocalTitle: 'Catena di Montaggio Locale (0 nodi remoti • 0 SYND):',
+      sharedContractLabel: 'Contratto condiviso:',
+      reassignedBadge: '↻ riassegnato',
+      microtasksAssembled: (count) => `${count} micro-task ricomposti`,
+      localReassemblyBadge: 'Ricomposto in locale',
       passLabel: (pass, max) => `Pass ${pass}/${max}`,
       earlyExitBadge: 'Early Exit ✓',
       refinedBadge: 'Rifinito',
@@ -385,7 +399,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       routingNetwork: 'Net',
       routingSwarm: 'Swarm',
       routingTooltip:
-        'Local = your machine only (0 SYND). Auto = local if installed, otherwise Net. Net = single remote node. Swarm = parallel Fan-Out across multiple live workers simultaneously + Fan-In synthesis (paying SYND in proportion to TFLOPS × seconds).',
+        'Local = your machine only (0 SYND). Auto = local if installed, otherwise Net. Net = single remote node. Swarm = Assembly Line: assigns a Task Hash, splits into parallel micro-tasks across live workers with a shared contract and auto-failover, then reassembles locally.',
       routingReadyWorkers: (count) => `${count} workers ready`,
       remoteWorkerActive: (name, tier, tflops) =>
         `Node ${name} (Tier ${tier} • ${tflops.toFixed(2)} TFLOPS)`,
@@ -424,8 +438,15 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       phaseDraft: 'Fast draft...',
       phaseAudit: 'Micro-Audit...',
       phaseRefine: 'Surgical refine...',
+      phasePlanning: 'Foreman: decomposing micro-tasks...',
       phaseSwarm: 'Parallel Swarm running...',
-      phaseSynthesize: 'Fan-In Synthesis...',
+      phaseSynthesize: 'Reassembling final solution...',
+      assemblyLineTitle: 'SYND Assembly Line (Micro-Tasks):',
+      assemblyLocalTitle: 'Local Assembly Line (0 remote nodes • 0 SYND):',
+      sharedContractLabel: 'Shared contract:',
+      reassignedBadge: '↻ reassigned',
+      microtasksAssembled: (count) => `${count} micro-tasks reassembled`,
+      localReassemblyBadge: 'Local Reassembly',
       passLabel: (pass, max) => `Pass ${pass}/${max}`,
       earlyExitBadge: 'Early Exit ✓',
       refinedBadge: 'Refined',

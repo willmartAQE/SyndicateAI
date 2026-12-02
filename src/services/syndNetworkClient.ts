@@ -78,6 +78,7 @@ export interface RemoteTaskResult {
 
 export interface SwarmSubtaskInput {
   subtaskId: string;
+  microtaskHash?: string;
   label: string;
   prompt: string;
   systemOverride?: string;
@@ -88,6 +89,7 @@ export interface SwarmSubtaskInput {
 
 export interface SwarmAssignmentInfo {
   subtaskId: string;
+  microtaskHash?: string;
   label: string;
   jobId: string;
   workerNodeId: string;
@@ -98,8 +100,25 @@ export interface SwarmAssignmentInfo {
   e2eEncrypted?: boolean;
 }
 
+export interface SwarmReassignmentInfo {
+  subtaskId: string;
+  microtaskHash?: string;
+  label: string;
+  oldJobId: string;
+  jobId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  workerTflops: number;
+  model: string;
+  retryCount: number;
+  reasonCode: string;
+  e2eEncrypted?: boolean;
+}
+
 export interface SwarmSubtaskResult {
   subtaskId: string;
+  microtaskHash?: string;
   label: string;
   jobId: string;
   workerNodeId: string;
@@ -112,6 +131,7 @@ export interface SwarmSubtaskResult {
 
 export interface SwarmTaskResult {
   swarmId: string;
+  taskHash?: string;
   results: SwarmSubtaskResult[];
   totalComputeUnits: number;
   totalCreditsTransferred: number;
@@ -121,13 +141,16 @@ export interface SwarmTaskResult {
 
 export interface DispatchSwarmTaskOptions {
   sessionId: string;
+  taskHash?: string;
   requesterNodeId: string;
   authToken?: string | null;
   model: string;
   language: Language;
   autoTrimToWorkers?: boolean;
+  allowReassign?: boolean;
   subtasks: SwarmSubtaskInput[];
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskReassigned?: (info: SwarmReassignmentInfo) => void;
   onSubtaskChunk?: (subtaskId: string, token: string) => void;
   onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
   onSubtaskError?: (subtaskId: string, error: string) => void;
@@ -156,6 +179,7 @@ interface PendingOutboundRequest {
 
 interface PendingSwarmRequest {
   swarmId: string;
+  taskHash?: string;
   language: Language;
   subtaskMap: Map<
     string,
@@ -165,6 +189,7 @@ interface PendingSwarmRequest {
   e2eEncrypted: boolean;
   decryptedSubtasks: Map<string, SwarmSubtaskResult>;
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskReassigned?: (info: SwarmReassignmentInfo) => void;
   onSubtaskChunk?: (subtaskId: string, token: string) => void;
   onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
   onSubtaskError?: (subtaskId: string, error: string) => void;
@@ -485,6 +510,7 @@ class SyndNetworkClient {
         e2eKeyPair
           ? {
               subtaskId: sub.subtaskId,
+              ...(sub.microtaskHash ? { microtaskHash: sub.microtaskHash } : {}),
               label: sub.label,
               phase: sub.phase,
               requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
@@ -497,12 +523,14 @@ class SyndNetworkClient {
       this.activeSwarmIds.add(swarmId);
       this.pendingSwarms.set(swarmId, {
         swarmId,
+        taskHash: options.taskHash,
         language: options.language,
         subtaskMap,
         assignedJobIds: [],
         e2eEncrypted: false,
         decryptedSubtasks: new Map(),
         onAssigned: options.onAssigned,
+        onSubtaskReassigned: options.onSubtaskReassigned,
         onSubtaskChunk: options.onSubtaskChunk,
         onSubtaskComplete: options.onSubtaskComplete,
         onSubtaskError: options.onSubtaskError,
@@ -513,12 +541,14 @@ class SyndNetworkClient {
       const sent = this.sendJson({
         type: 'swarm-request',
         swarmId,
+        ...(options.taskHash ? { taskHash: options.taskHash } : {}),
         sessionId: options.sessionId,
         requesterNodeId: options.requesterNodeId,
         authToken: options.authToken ?? this.capabilities.authToken ?? undefined,
         model: options.model,
         language: options.language,
         autoTrimToWorkers: options.autoTrimToWorkers ?? true,
+        ...(options.allowReassign ? { allowReassign: true } : {}),
         ...(useE2e ? { e2e: true } : {}),
         subtasks: wireSubtasks,
       });
@@ -592,6 +622,11 @@ class SyndNetworkClient {
 
     if (type === 'swarm-assigned') {
       void this.handleSwarmAssigned(msg);
+      return;
+    }
+
+    if (type === 'swarm-subtask-reassigned') {
+      void this.handleSwarmSubtaskReassigned(msg);
       return;
     }
 
@@ -872,6 +907,94 @@ class SyndNetworkClient {
     );
   }
 
+  private async handleSwarmSubtaskReassigned(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    if (!pending) return;
+
+    const subtaskId = String(msg.subtaskId || '');
+    const oldJobId = String(msg.oldJobId || '');
+    const newJobId = String(msg.jobId || '');
+    if (!subtaskId || !newJobId) return;
+
+    if (oldJobId) {
+      this.cleanupRequesterJob(oldJobId);
+    }
+
+    const entry = pending.subtaskMap.get(subtaskId);
+    if (!entry) return;
+
+    entry.jobId = newJobId;
+    pending.assignedJobIds.push(newJobId);
+
+    const isE2e = msg.e2e === true && typeof msg.workerE2ePublicKey === 'string';
+    if (isE2e) {
+      try {
+        const freshKeyPair = await generateEphemeralE2eKeyPair();
+        entry.e2eKeyPair = freshKeyPair;
+        const aesKey = await deriveJobAesKey(
+          freshKeyPair.privateKey,
+          String(msg.workerE2ePublicKey),
+          newJobId
+        );
+        this.requesterJobKeys.set(newJobId, aesKey);
+        this.requesterDecryptQueues.set(newJobId, Promise.resolve());
+
+        const encryptedPayload = await encryptJsonPayload<SealedTaskPayload>(
+          aesKey,
+          newJobId,
+          {
+            prompt: entry.input.prompt,
+            language: pending.language,
+            systemOverride: entry.input.systemOverride,
+            temperature: entry.input.temperature,
+            maxTokens: entry.input.maxTokens,
+          }
+        );
+
+        this.sendJson({
+          type: 'swarm-payload',
+          swarmId,
+          payloads: [
+            {
+              subtaskId,
+              jobId: newJobId,
+              requesterE2ePublicKey: freshKeyPair.publicKeyB64,
+              encryptedPayload,
+            },
+          ],
+        });
+      } catch (err) {
+        pending.onSubtaskError?.(
+          subtaskId,
+          err instanceof Error
+            ? err.message
+            : 'Errore nella cifratura E2E dopo riassegnazione.'
+        );
+        return;
+      }
+    }
+
+    pending.onSubtaskReassigned?.({
+      subtaskId,
+      microtaskHash:
+        typeof msg.microtaskHash === 'string'
+          ? msg.microtaskHash
+          : entry.input.microtaskHash,
+      label: String(msg.label || entry.input.label),
+      oldJobId,
+      jobId: newJobId,
+      workerNodeId: String(msg.workerNodeId || ''),
+      workerName: String(msg.workerName || ''),
+      workerTier: (msg.workerTier as NodeTier) || 'C',
+      workerTflops: Number(msg.workerTflops || 0),
+      model: String(msg.model || ''),
+      retryCount: Number(msg.retryCount || 1),
+      reasonCode: String(msg.reasonCode || 'REASSIGNED'),
+      e2eEncrypted: isE2e || pending.e2eEncrypted,
+    });
+  }
+
   private handleSwarmChunk(msg: Record<string, unknown>) {
     const swarmId = String(msg.swarmId || '');
     const pending = this.pendingSwarms.get(swarmId);
@@ -935,6 +1058,10 @@ class SyndNetworkClient {
 
     const subResult: SwarmSubtaskResult = {
       subtaskId: String(msg.subtaskId || ''),
+      microtaskHash:
+        typeof msg.microtaskHash === 'string'
+          ? msg.microtaskHash
+          : pending.subtaskMap.get(String(msg.subtaskId || ''))?.input.microtaskHash,
       label:
         pending.subtaskMap.get(String(msg.subtaskId || ''))?.input.label ||
         String(msg.subtaskId || ''),
@@ -997,6 +1124,9 @@ class SyndNetworkClient {
 
         finalResults.push({
           subtaskId: r.subtaskId,
+          microtaskHash:
+            r.microtaskHash ||
+            pending.subtaskMap.get(r.subtaskId)?.input.microtaskHash,
           label: r.label,
           jobId: r.jobId,
           workerNodeId: r.workerNodeId,
@@ -1010,6 +1140,8 @@ class SyndNetworkClient {
 
       pending.resolve({
         swarmId,
+        taskHash:
+          typeof msg.taskHash === 'string' ? msg.taskHash : pending.taskHash,
         results: finalResults,
         totalComputeUnits: Number(msg.totalComputeUnits || 0),
         totalCreditsTransferred: Number(msg.totalCreditsTransferred || 0),

@@ -35,6 +35,17 @@ import {
   stopSharingMode,
 } from '../services/tauriBridge';
 import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
+import {
+  buildForemanPrompt,
+  buildMicrotaskHash,
+  buildMicrotaskPrompt,
+  buildReassemblyPrompt,
+  CompletedMicrotask,
+  computeTaskHash,
+  isTrivialPrompt,
+  parseForemanBlueprint,
+  TaskBlueprint,
+} from '../utils/taskAssemblyLine';
 
 // Chiavi localStorage per persistenza leggera delle preferenze utente
 const STORAGE_KEYS = {
@@ -202,6 +213,16 @@ function hasLocalModelInstalled(models: OllamaModel[], selectedModel: string): b
     if (req.endsWith(':latest') && m.name === req.slice(0, -7)) return true;
     return false;
   });
+}
+
+function workerMatchesModel(workerModels: string[] | undefined, requestedModel: string): boolean {
+  if (!Array.isArray(workerModels) || workerModels.length === 0) return false;
+  const req = requestedModel.trim();
+  if (!req) return false;
+  if (workerModels.includes(req)) return true;
+  if (!req.includes(':') && workerModels.includes(`${req}:latest`)) return true;
+  if (req.endsWith(':latest') && workerModels.includes(req.slice(0, -7))) return true;
+  return workerModels.some((candidate) => candidate.endsWith(':latest') && candidate.slice(0, -7) === req);
 }
 
 function buildContributionsSummary(settlements: TaskSettlement[]): {
@@ -446,7 +467,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const availableModels = await listModels(ollamaUrl).catch(() => []);
         // Se il modello salvato non e' presente ma ci sono altri modelli, mantiene comunque la selezione oppure suggerisce
         const hasCodellama = availableModels.some((m) => m.name.startsWith('codellama'));
-        const hasStarcoder = availableModels.some((m) => m.name.startsWith('starcoder'));
         let nextModel = selectedModel;
 
         if (
@@ -455,8 +475,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ) {
           if (hasCodellama) {
             nextModel = availableModels.find((m) => m.name.startsWith('codellama'))!.name;
-          } else if (hasStarcoder) {
-            nextModel = availableModels.find((m) => m.name.startsWith('starcoder'))!.name;
           } else {
             nextModel = availableModels[0].name;
           }
@@ -566,9 +584,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       isCancelled: false,
       streamingContent: '',
       loopProgress: {
-        phase: shouldUseSwarm ? 'swarm' : 'draft',
+        phase: shouldUseSwarm ? 'planning' : 'draft',
         pass: 1,
-        maxPasses: shouldUseSwarm ? 2 : maxPasses,
+        maxPasses: shouldUseSwarm ? 3 : maxPasses,
         executionMode: shouldUseSwarm
           ? 'swarm'
           : shouldUseNetwork
@@ -583,10 +601,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let usedE2e = false;
     let resolvedModelName = selectedModel;
 
-    // Modalita' Swarm Parallelo: Fan-Out su piu' nodi live in parallelo + Fan-In Synthesis
+    // Modalita' Catena di Montaggio (Swarm Dinamico):
+    // 1. Hash SHA-256 + Capofficina (Blueprint + Contratto Condiviso)
+    // 2. Micro-task paralleli su worker live (con riassegnazione automatica su caduta) o fallback locale
+    // 3. Ricomposizione finale sul nodo richiedente
     if (shouldUseSwarm) {
       try {
-        if (!nodeId) {
+        const { leaderboard, tier: localTier, hardwareSpecs } = get();
+        const readyRemoteWorkers = leaderboard.filter(
+          (entry) =>
+            entry.nodeId !== nodeId &&
+            entry.isOnline &&
+            entry.isSharing &&
+            entry.workerReady &&
+            workerMatchesModel(entry.models, selectedModel)
+        );
+        const remoteWorkerCount = readyRemoteWorkers.length;
+        const canRunLocalOllama = ollamaStatus.running && models.length > 0;
+        const localPlannerModel = localModelAvailable
+          ? selectedModel
+          : models[0]?.name || selectedModel;
+
+        if (remoteWorkerCount === 0 && !canRunLocalOllama) {
+          throw new Error(
+            language === 'en'
+              ? `No local Ollama model or live SYND worker available for '${selectedModel}'.`
+              : `Nessun modello Ollama locale né worker SYND live disponibile per '${selectedModel}'.`
+          );
+        }
+
+        if (remoteWorkerCount > 0 && !nodeId) {
           throw new Error(
             language === 'en'
               ? 'Node is not registered on the SYND coordinator yet.'
@@ -594,96 +638,343 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           );
         }
 
-        const swarmSubtasks = [
-          {
-            subtaskId: 'architect',
-            label: language === 'en' ? 'Architect' : 'Architettura',
-            prompt: trimmed,
-            systemOverride: `You are Synd AI Specialist #1 (Architecture & Clarity). Output clean, modular code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
-            temperature: 0.2,
-            maxTokens: 1024,
-            phase: 'swarm-architect',
-          },
-          {
-            subtaskId: 'optimizer',
-            label: language === 'en' ? 'Edge-Cases & Perf' : 'Edge-Case & Perf',
-            prompt: trimmed,
-            systemOverride: `You are Synd AI Specialist #2 (Edge Cases, Types & Performance). Output robust, edge-case-safe code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
-            temperature: 0.25,
-            maxTokens: 1024,
-            phase: 'swarm-optimizer',
-          },
-        ];
+        const { shortHash: taskHash, fullHash } = await computeTaskHash(
+          trimmed,
+          selectedModel
+        );
 
-        if (deepLoopLevel === 'max') {
-          swarmSubtasks.push({
-            subtaskId: 'security',
-            label: language === 'en' ? 'Security Audit' : 'Sicurezza',
-            prompt: trimmed,
-            systemOverride: `You are Synd AI Specialist #3 (Defensive Validation & Security). Output secure, validated code inside fenced markdown blocks first, followed by 1 concise sentence in ${replyLanguage}.`,
-            temperature: 0.15,
-            maxTokens: 1024,
-            phase: 'swarm-security',
-          });
+        const targetMicrotasks = isTrivialPrompt(trimmed)
+          ? remoteWorkerCount >= 2
+            ? 2
+            : 1
+          : remoteWorkerCount >= 2
+            ? Math.min(remoteWorkerCount, deepLoopLevel === 'max' ? 5 : 4)
+            : deepLoopLevel === 'max'
+              ? 3
+              : 2;
+
+        set({
+          loopProgress: {
+            phase: 'planning',
+            pass: 1,
+            maxPasses: 3,
+            executionMode: remoteWorkerCount > 0 ? 'swarm' : 'local',
+            taskHash,
+            assemblyLocalFallback: remoteWorkerCount === 0,
+          },
+        });
+
+        let blueprint: TaskBlueprint;
+        if (targetMicrotasks >= 2) {
+          const foreman = buildForemanPrompt(trimmed, targetMicrotasks, language);
+          let foremanRaw = '';
+
+          if (canRunLocalOllama) {
+            usedLocal = true;
+            foremanRaw = await generateCode({
+              prompt: foreman.prompt,
+              model: localPlannerModel,
+              ollamaUrl,
+              language,
+              systemOverride: foreman.systemOverride,
+              temperature: 0.1,
+              maxTokens: 520,
+              emitStream: false,
+            });
+          } else if (nodeId) {
+            const remoteForeman = await syndNetworkClient.dispatchRemoteTask({
+              sessionId,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: foreman.prompt,
+              model: selectedModel,
+              language,
+              systemOverride: foreman.systemOverride,
+              temperature: 0.1,
+              maxTokens: 520,
+              phase: 'planning' as unknown as 'draft',
+              emitStream: false,
+              onAssigned: (info) => {
+                if (info.e2eEncrypted) usedE2e = true;
+                resolvedModelName = info.model || resolvedModelName;
+              },
+            });
+            foremanRaw = remoteForeman.fullResponse;
+            if (remoteForeman.settlement) {
+              remoteSettlements.push(remoteForeman.settlement);
+              if (typeof remoteForeman.settlement.requesterBalanceAfter === 'number') {
+                set({ credits: remoteForeman.settlement.requesterBalanceAfter });
+              }
+            }
+          }
+
+          blueprint = parseForemanBlueprint(
+            foremanRaw,
+            trimmed,
+            taskHash,
+            fullHash,
+            targetMicrotasks,
+            language
+          );
+        } else {
+          blueprint = {
+            taskHash,
+            fullHash,
+            summary: language === 'en' ? 'Single-unit local task' : 'Task singolo locale',
+            sharedContract: '',
+            microtasks: [
+              {
+                subtaskId: 'mt-1',
+                index: 0,
+                microtaskHash: buildMicrotaskHash(taskHash, 0),
+                title: language === 'en' ? 'Direct Implementation' : 'Implementazione Diretta',
+                scope: trimmed,
+                deliverable: 'Complete solution',
+              },
+            ],
+            fromFallback: false,
+          };
+        }
+
+        if (get().isCancelled) {
+          set({ isGenerating: false, isCancelled: false, loopProgress: null, streamingContent: '' });
+          return;
         }
 
         let liveBranches: SwarmBranchProgress[] = [];
+        let totalReassigned = 0;
+        const completedParts: CompletedMicrotask[] = [];
 
-        const swarmRes = await syndNetworkClient.dispatchSwarmTask({
-          sessionId,
-          requesterNodeId: nodeId,
-          authToken,
-          model: selectedModel,
-          language,
-          autoTrimToWorkers: true,
-          subtasks: swarmSubtasks,
-          onAssigned: (assignments) => {
-            liveBranches = assignments.map((a) => ({
-              subtaskId: a.subtaskId,
-              label: a.label,
-              workerNodeId: a.workerNodeId,
-              workerName: a.workerName,
-              workerTier: a.workerTier,
-              workerTflops: a.workerTflops,
-              status: 'running',
-              tokensCount: 0,
-            }));
-            if (assignments[0]?.model) {
-              resolvedModelName = assignments[0].model;
+        if (remoteWorkerCount > 0 && nodeId) {
+          const microSubtasks = blueprint.microtasks.map((mt) => {
+            const built = buildMicrotaskPrompt(blueprint, mt, language);
+            return {
+              subtaskId: mt.subtaskId,
+              microtaskHash: mt.microtaskHash,
+              label: mt.title,
+              prompt: built.prompt,
+              systemOverride: built.systemOverride,
+              temperature: 0.2,
+              maxTokens: 1024,
+              phase: `mt-${mt.microtaskHash}`,
+            };
+          });
+
+          const swarmRes = await syndNetworkClient.dispatchSwarmTask({
+            sessionId,
+            taskHash,
+            requesterNodeId: nodeId,
+            authToken,
+            model: selectedModel,
+            language,
+            autoTrimToWorkers: false,
+            allowReassign: true,
+            subtasks: microSubtasks,
+            onAssigned: (assignments) => {
+              liveBranches = assignments.map((a) => {
+                const spec = blueprint.microtasks.find((m) => m.subtaskId === a.subtaskId);
+                return {
+                  subtaskId: a.subtaskId,
+                  microtaskHash: a.microtaskHash || spec?.microtaskHash,
+                  label: a.label,
+                  scopeSummary: spec?.scope,
+                  workerNodeId: a.workerNodeId,
+                  workerName: a.workerName,
+                  workerTier: a.workerTier,
+                  workerTflops: a.workerTflops,
+                  status: 'running',
+                  tokensCount: 0,
+                  reassignedCount: 0,
+                };
+              });
+              if (assignments[0]?.model) {
+                resolvedModelName = assignments[0].model;
+              }
+              if (assignments.some((a) => a.e2eEncrypted)) {
+                usedE2e = true;
+              }
+              set({
+                loopProgress: {
+                  phase: 'swarm',
+                  pass: 2,
+                  maxPasses: 3,
+                  executionMode: 'swarm',
+                  e2eEncrypted: assignments.some((a) => a.e2eEncrypted),
+                  taskHash,
+                  blueprintSummary: blueprint.summary,
+                  sharedContract: blueprint.sharedContract,
+                  assemblyLocalFallback: false,
+                  swarmBranches: liveBranches,
+                },
+              });
+            },
+            onSubtaskReassigned: (info) => {
+              totalReassigned += 1;
+              liveBranches = liveBranches.map((b) =>
+                b.subtaskId === info.subtaskId
+                  ? {
+                      ...b,
+                      workerNodeId: info.workerNodeId,
+                      workerName: info.workerName,
+                      workerTier: info.workerTier,
+                      workerTflops: info.workerTflops,
+                      status: 'reassigned',
+                      tokensCount: 0,
+                      reassignedCount: (b.reassignedCount || 0) + 1,
+                      error: undefined,
+                    }
+                  : b
+              );
+              set((state) => ({
+                loopProgress: state.loopProgress
+                  ? { ...state.loopProgress, swarmBranches: liveBranches }
+                  : null,
+              }));
+            },
+            onSubtaskChunk: (subtaskId, token) => {
+              if (!token) return;
+              liveBranches = liveBranches.map((b) =>
+                b.subtaskId === subtaskId
+                  ? {
+                      ...b,
+                      status: b.status === 'reassigned' ? 'running' : b.status,
+                      tokensCount: b.tokensCount + 1,
+                    }
+                  : b
+              );
+              set((state) => ({
+                loopProgress: state.loopProgress
+                  ? { ...state.loopProgress, swarmBranches: liveBranches }
+                  : null,
+              }));
+            },
+            onSubtaskComplete: (subRes) => {
+              liveBranches = liveBranches.map((b) =>
+                b.subtaskId === subRes.subtaskId
+                  ? {
+                      ...b,
+                      status: 'done',
+                      durationSec: subRes.settlement?.durationSec,
+                      creditsTransferred: subRes.settlement?.creditsTransferred,
+                    }
+                  : b
+              );
+              set((state) => ({
+                loopProgress: state.loopProgress
+                  ? { ...state.loopProgress, swarmBranches: liveBranches }
+                  : null,
+              }));
+            },
+            onSubtaskError: (subtaskId, errMsg) => {
+              liveBranches = liveBranches.map((b) =>
+                b.subtaskId === subtaskId
+                  ? { ...b, status: 'error', error: errMsg }
+                  : b
+              );
+              set((state) => ({
+                loopProgress: state.loopProgress
+                  ? { ...state.loopProgress, swarmBranches: liveBranches }
+                  : null,
+              }));
+            },
+          });
+
+          for (const r of swarmRes.results) {
+            if (r.settlement) {
+              remoteSettlements.push(r.settlement);
             }
-            if (assignments.some((a) => a.e2eEncrypted)) {
-              usedE2e = true;
-            }
-            set({
-              loopProgress: {
-                phase: 'swarm',
-                pass: 1,
-                maxPasses: 2,
-                executionMode: 'swarm',
-                e2eEncrypted: assignments.some((a) => a.e2eEncrypted),
-                swarmBranches: liveBranches,
-              },
+            const spec = blueprint.microtasks.find((m) => m.subtaskId === r.subtaskId);
+            completedParts.push({
+              subtaskId: r.subtaskId,
+              microtaskHash: r.microtaskHash || spec?.microtaskHash || r.subtaskId,
+              title: r.label,
+              workerName: r.workerName,
+              workerTier: r.workerTier,
+              response: r.fullResponse,
             });
-          },
-          onSubtaskChunk: (subtaskId, token) => {
-            if (!token) return;
+          }
+          if (swarmRes.e2eEncrypted) {
+            usedE2e = true;
+          }
+          if (typeof swarmRes.requesterBalanceAfter === 'number') {
+            set({ credits: swarmRes.requesterBalanceAfter });
+          }
+        } else {
+          // Fallback locale quando non ci sono altri nodi live connessi (0 SYND)
+          usedLocal = true;
+          const localWorkerName = language === 'en' ? 'Local' : 'Locale';
+          const localTflops = hardwareSpecs?.estimatedTotalTflops || 0;
+          liveBranches = blueprint.microtasks.map((mt) => ({
+            subtaskId: mt.subtaskId,
+            microtaskHash: mt.microtaskHash,
+            label: mt.title,
+            scopeSummary: mt.scope,
+            workerNodeId: nodeId || 'local',
+            workerName: localWorkerName,
+            workerTier: localTier,
+            workerTflops: localTflops,
+            status: 'pending',
+            tokensCount: 0,
+            reassignedCount: 0,
+          }));
+
+          set({
+            loopProgress: {
+              phase: 'swarm',
+              pass: 2,
+              maxPasses: 3,
+              executionMode: 'local',
+              taskHash,
+              blueprintSummary: blueprint.summary,
+              sharedContract: blueprint.sharedContract,
+              assemblyLocalFallback: true,
+              swarmBranches: liveBranches,
+            },
+          });
+
+          for (const mt of blueprint.microtasks) {
+            if (get().isCancelled) break;
+            const partStart = performance.now();
             liveBranches = liveBranches.map((b) =>
-              b.subtaskId === subtaskId ? { ...b, tokensCount: b.tokensCount + 1 } : b
+              b.subtaskId === mt.subtaskId ? { ...b, status: 'running' } : b
             );
             set((state) => ({
               loopProgress: state.loopProgress
                 ? { ...state.loopProgress, swarmBranches: liveBranches }
                 : null,
             }));
-          },
-          onSubtaskComplete: (subRes) => {
+
+            const built = buildMicrotaskPrompt(blueprint, mt, language);
+            const partResp = await generateCode({
+              prompt: built.prompt,
+              model: localPlannerModel,
+              ollamaUrl,
+              language,
+              systemOverride: built.systemOverride,
+              temperature: 0.2,
+              maxTokens: 1024,
+              emitStream: blueprint.microtasks.length === 1,
+              onBrowserChunk: (chunk) => {
+                if (
+                  !isTauriRuntime() &&
+                  blueprint.microtasks.length === 1 &&
+                  chunk.token
+                ) {
+                  get().appendStreamToken(chunk.token);
+                }
+              },
+            });
+
+            const partDuration = Number(
+              ((performance.now() - partStart) / 1000).toFixed(1)
+            );
             liveBranches = liveBranches.map((b) =>
-              b.subtaskId === subRes.subtaskId
+              b.subtaskId === mt.subtaskId
                 ? {
                     ...b,
                     status: 'done',
-                    durationSec: subRes.settlement?.durationSec,
-                    creditsTransferred: subRes.settlement?.creditsTransferred,
+                    durationSec: partDuration,
+                    tokensCount: Math.max(1, Math.round(partResp.length / 4)),
                   }
                 : b
             );
@@ -692,107 +983,146 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? { ...state.loopProgress, swarmBranches: liveBranches }
                 : null,
             }));
-          },
-          onSubtaskError: (subtaskId, errMsg) => {
-            liveBranches = liveBranches.map((b) =>
-              b.subtaskId === subtaskId
-                ? { ...b, status: 'error', error: errMsg }
-                : b
-            );
-            set((state) => ({
-              loopProgress: state.loopProgress
-                ? { ...state.loopProgress, swarmBranches: liveBranches }
-                : null,
-            }));
-          },
-        });
 
-        for (const r of swarmRes.results) {
-          if (r.settlement) {
-            remoteSettlements.push(r.settlement);
+            completedParts.push({
+              subtaskId: mt.subtaskId,
+              microtaskHash: mt.microtaskHash,
+              title: mt.title,
+              workerName: localWorkerName,
+              workerTier: localTier,
+              response: partResp,
+            });
           }
         }
-        if (swarmRes.e2eEncrypted) {
-          usedE2e = true;
-        }
-        if (typeof swarmRes.requesterBalanceAfter === 'number') {
-          set({ credits: swarmRes.requesterBalanceAfter });
-        }
 
-        let finalText = swarmRes.results[0]?.fullResponse || '';
+        // Ordina i micro-task completati secondo l'ordine del blueprint prima della ricomposizione
+        const orderIndex = new Map(
+          blueprint.microtasks.map((m, idx) => [m.subtaskId, idx])
+        );
+        completedParts.sort(
+          (a, b) =>
+            (orderIndex.get(a.subtaskId) ?? 999) -
+            (orderIndex.get(b.subtaskId) ?? 999)
+        );
 
-        // Fase 2 Fan-In Synthesis: se almeno 2 nodi hanno prodotto soluzioni, fonde il meglio in streaming
-        if (swarmRes.results.length >= 2 && !get().isCancelled) {
-          set({
-            streamingContent: '',
-            loopProgress: {
-              phase: 'synthesize',
-              pass: 2,
-              maxPasses: 2,
-              executionMode: 'swarm',
-              swarmBranches: liveBranches,
-            },
-          });
+        let finalText = completedParts[0]?.response || '';
+        let reassembledLocally = false;
 
-          const candidateSections = swarmRes.results
-            .map(
-              (r, idx) =>
-                `### Candidate #${idx + 1} (${r.label} • ${r.workerName} Tier ${r.workerTier})\n${r.fullResponse}`
-            )
-            .join('\n\n');
+        // Fase 3 Ricomposizione finale: preferisce sempre Ollama locale sulla macchina richiedente
+        if (completedParts.length >= 2 && !get().isCancelled) {
+          const reassembly = buildReassemblyPrompt(
+            trimmed,
+            blueprint,
+            completedParts,
+            language
+          );
 
-          const synthPrompt = [
-            `Original user request: ${trimmed}`,
-            '',
-            candidateSections,
-            '',
-            `Synthesize the strongest, bug-free, complete solution combining the best parts of all candidates. Output the final code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`,
-          ].join('\n');
+          if (canRunLocalOllama) {
+            usedLocal = true;
+            reassembledLocally = true;
+            set({
+              streamingContent: '',
+              loopProgress: {
+                phase: 'synthesize',
+                pass: 3,
+                maxPasses: 3,
+                executionMode: remoteWorkerCount > 0 ? 'swarm' : 'local',
+                e2eEncrypted: usedE2e,
+                taskHash,
+                blueprintSummary: blueprint.summary,
+                sharedContract: blueprint.sharedContract,
+                assemblyLocalFallback: remoteWorkerCount === 0,
+                workerName: language === 'en' ? 'Local' : 'Locale',
+                workerTier: localTier,
+                workerTflops: hardwareSpecs?.estimatedTotalTflops || 0,
+                swarmBranches: liveBranches,
+              },
+            });
 
-          const synthRes = await syndNetworkClient.dispatchRemoteTask({
-            sessionId,
-            requesterNodeId: nodeId,
-            authToken,
-            prompt: synthPrompt,
-            model: selectedModel,
-            language,
-            systemOverride: `You are Synd AI Fan-In Synthesizer. Combine multiple parallel specialist outputs into one clean, optimal, bug-free solution inside fenced markdown blocks first, followed by 1-2 short sentences in ${replyLanguage}.`,
-            temperature: 0.15,
-            maxTokens: 1280,
-            phase: 'synthesize',
-            emitStream: true,
-            onAssigned: (info) => {
-              resolvedModelName = info.model || resolvedModelName;
-              if (info.e2eEncrypted) {
-                usedE2e = true;
-              }
-              set({
-                loopProgress: {
-                  phase: 'synthesize',
-                  pass: 2,
-                  maxPasses: 2,
-                  executionMode: 'swarm',
-                  e2eEncrypted: info.e2eEncrypted,
-                  workerName: info.workerName,
-                  workerTier: info.workerTier,
-                  workerTflops: info.workerTflops,
-                  swarmBranches: liveBranches,
-                },
-              });
-            },
-            onChunk: (token) => {
-              if (token) get().appendStreamToken(token);
-            },
-          });
-
-          if (synthRes.settlement) {
-            remoteSettlements.push(synthRes.settlement);
-            if (typeof synthRes.settlement.requesterBalanceAfter === 'number') {
-              set({ credits: synthRes.settlement.requesterBalanceAfter });
+            const localAssembled = await generateCode({
+              prompt: reassembly.prompt,
+              model: localPlannerModel,
+              ollamaUrl,
+              language,
+              systemOverride: reassembly.systemOverride,
+              temperature: 0.15,
+              maxTokens: 1536,
+              emitStream: true,
+              onBrowserChunk: (chunk) => {
+                if (!isTauriRuntime() && chunk.token) {
+                  get().appendStreamToken(chunk.token);
+                }
+              },
+            });
+            if (localAssembled.trim()) {
+              finalText = localAssembled;
             }
-          }
-          if (synthRes.fullResponse.trim()) {
-            finalText = synthRes.fullResponse;
+          } else if (nodeId) {
+            set({
+              streamingContent: '',
+              loopProgress: {
+                phase: 'synthesize',
+                pass: 3,
+                maxPasses: 3,
+                executionMode: 'swarm',
+                e2eEncrypted: usedE2e,
+                taskHash,
+                blueprintSummary: blueprint.summary,
+                sharedContract: blueprint.sharedContract,
+                assemblyLocalFallback: false,
+                swarmBranches: liveBranches,
+              },
+            });
+
+            const synthRes = await syndNetworkClient.dispatchRemoteTask({
+              sessionId,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: reassembly.prompt,
+              model: selectedModel,
+              language,
+              systemOverride: reassembly.systemOverride,
+              temperature: 0.15,
+              maxTokens: 1536,
+              phase: 'synthesize',
+              emitStream: true,
+              onAssigned: (info) => {
+                resolvedModelName = info.model || resolvedModelName;
+                if (info.e2eEncrypted) {
+                  usedE2e = true;
+                }
+                set({
+                  loopProgress: {
+                    phase: 'synthesize',
+                    pass: 3,
+                    maxPasses: 3,
+                    executionMode: 'swarm',
+                    e2eEncrypted: info.e2eEncrypted,
+                    taskHash,
+                    blueprintSummary: blueprint.summary,
+                    sharedContract: blueprint.sharedContract,
+                    assemblyLocalFallback: false,
+                    workerName: info.workerName,
+                    workerTier: info.workerTier,
+                    workerTflops: info.workerTflops,
+                    swarmBranches: liveBranches,
+                  },
+                });
+              },
+              onChunk: (token) => {
+                if (token) get().appendStreamToken(token);
+              },
+            });
+
+            if (synthRes.settlement) {
+              remoteSettlements.push(synthRes.settlement);
+              if (typeof synthRes.settlement.requesterBalanceAfter === 'number') {
+                set({ credits: synthRes.settlement.requesterBalanceAfter });
+              }
+            }
+            if (synthRes.fullResponse.trim()) {
+              finalText = synthRes.fullResponse;
+            }
           }
         }
 
@@ -812,16 +1142,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           codeBlocks: blocks,
           loopSummary: {
             enabled: true,
-            passesUsed: swarmRes.results.length >= 2 ? 2 : 1,
-            maxPasses: 2,
-            earlyExit: swarmRes.results.length < 2,
+            passesUsed: completedParts.length >= 2 ? 3 : 2,
+            maxPasses: 3,
+            earlyExit: completedParts.length < 2,
             durationSec,
             creditsCost: totalCreditsCost,
-            executionMode: 'swarm',
+            executionMode: contributions.length > 0 ? 'swarm' : 'local',
             e2eEncrypted: usedE2e,
-            contributions,
-            totalComputeUnits,
-            swarmBranchesCount: swarmRes.results.length,
+            taskHash,
+            microtasksCount: completedParts.length,
+            reassembledLocally,
+            reassignedCount: totalReassigned,
+            contributions: contributions.length > 0 ? contributions : undefined,
+            totalComputeUnits: totalComputeUnits > 0 ? totalComputeUnits : undefined,
+            swarmBranchesCount: completedParts.length,
           },
         };
 

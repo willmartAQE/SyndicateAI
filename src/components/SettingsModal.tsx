@@ -72,7 +72,7 @@ export const SettingsModal: React.FC = () => {
   if (!isSettingsOpen) return null;
 
   const modelChoices = Array.from(
-    new Set(['codellama:7b', 'starcoder', draftModel, ...models.map((m) => m.name)])
+    new Set(['codellama:7b', draftModel, ...models.map((m) => m.name)])
   ).filter(Boolean);
 
   const handleSave = async (e: React.FormEvent) => {

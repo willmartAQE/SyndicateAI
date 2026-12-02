@@ -71,7 +71,6 @@ export const ChatInterface: React.FC = () => {
     new Set([
       selectedModel,
       'codellama:7b',
-      'starcoder',
       ...models.map((m) => m.name),
       ...networkModels.map((nm) => nm.name),
     ])
@@ -93,15 +92,17 @@ export const ChatInterface: React.FC = () => {
   ];
 
   const activePhaseText = loopProgress
-    ? loopProgress.phase === 'draft'
-      ? t.phaseDraft
-      : loopProgress.phase === 'audit'
-        ? t.phaseAudit
-        : loopProgress.phase === 'swarm'
-          ? t.phaseSwarm
-          : loopProgress.phase === 'synthesize'
-            ? t.phaseSynthesize
-            : t.phaseRefine
+    ? loopProgress.phase === 'planning'
+      ? t.phasePlanning
+      : loopProgress.phase === 'draft'
+        ? t.phaseDraft
+        : loopProgress.phase === 'audit'
+          ? t.phaseAudit
+          : loopProgress.phase === 'swarm'
+            ? t.phaseSwarm
+            : loopProgress.phase === 'synthesize'
+              ? t.phaseSynthesize
+              : t.phaseRefine
     : t.inProgress;
 
   return (
@@ -329,6 +330,25 @@ export const ChatInterface: React.FC = () => {
                           {t.e2eShortBadge}
                         </span>
                       )}
+                      {msg.loopSummary.taskHash && (
+                        <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-violet-200 ring-1 ring-violet-500/30">
+                          #{msg.loopSummary.taskHash}
+                          {typeof msg.loopSummary.microtasksCount === 'number' &&
+                            msg.loopSummary.microtasksCount > 0 && (
+                              <> • {t.microtasksAssembled(msg.loopSummary.microtasksCount)}</>
+                            )}
+                        </span>
+                      )}
+                      {msg.loopSummary.reassembledLocally && (
+                        <span className="inline-flex items-center rounded bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300 ring-1 ring-emerald-500/25">
+                          {t.localReassemblyBadge}
+                        </span>
+                      )}
+                      {(msg.loopSummary.reassignedCount || 0) > 0 && (
+                        <span className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                          {t.reassignedBadge} ×{msg.loopSummary.reassignedCount}
+                        </span>
+                      )}
                     </div>
 
                     {msg.loopSummary.contributions &&
@@ -403,14 +423,36 @@ export const ChatInterface: React.FC = () => {
                       <span>{t.e2eBadge}</span>
                     </div>
                   )}
+                  {loopProgress.taskHash && (
+                    <div className="inline-flex items-center rounded-md bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-300 ring-1 ring-violet-500/30">
+                      #{loopProgress.taskHash}
+                    </div>
+                  )}
                 </div>
               )}
 
               {loopProgress?.swarmBranches && loopProgress.swarmBranches.length > 0 && (
                 <div className="mb-2 rounded-lg bg-slate-900/75 p-2 ring-1 ring-violet-500/30">
-                  <p className="mb-1 text-[10px] font-semibold text-violet-300">
-                    {t.swarmParallelLabel}
-                  </p>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold text-violet-300">
+                      {loopProgress.assemblyLocalFallback
+                        ? t.assemblyLocalTitle
+                        : t.assemblyLineTitle}
+                    </p>
+                    {loopProgress.taskHash && (
+                      <span className="font-mono text-[10px] text-slate-400">
+                        #{loopProgress.taskHash}
+                      </span>
+                    )}
+                  </div>
+                  {loopProgress.sharedContract && (
+                    <p className="mb-1.5 truncate text-[10px] text-slate-400">
+                      <span className="font-semibold text-slate-300">
+                        {t.sharedContractLabel}
+                      </span>{' '}
+                      {loopProgress.sharedContract}
+                    </p>
+                  )}
                   <div className="space-y-1">
                     {loopProgress.swarmBranches.map((b) => (
                       <div
@@ -418,7 +460,10 @@ export const ChatInterface: React.FC = () => {
                         className="flex items-center justify-between gap-2 font-mono text-[10px]"
                       >
                         <span className="truncate text-slate-300">
-                          [{b.label}] {b.workerName} (T{b.workerTier})
+                          [#{b.microtaskHash || b.subtaskId}] {b.label} • {b.workerName} (T{b.workerTier})
+                          {(b.reassignedCount || 0) > 0 && (
+                            <span className="ml-1 text-amber-300">{t.reassignedBadge}</span>
+                          )}
                         </span>
                         <span
                           className={`shrink-0 ${
@@ -426,14 +471,24 @@ export const ChatInterface: React.FC = () => {
                               ? 'text-emerald-300'
                               : b.status === 'error'
                                 ? 'text-rose-300'
-                                : 'text-cyan-300'
+                                : b.status === 'reassigned'
+                                  ? 'text-amber-300'
+                                  : b.status === 'pending'
+                                    ? 'text-slate-400'
+                                    : 'text-cyan-300'
                           }`}
                         >
                           {b.status === 'done'
-                            ? `✓ +${(b.creditsTransferred || 0).toFixed(4)}`
+                            ? loopProgress.assemblyLocalFallback
+                              ? `✓ ${b.durationSec || 0}s`
+                              : `✓ +${(b.creditsTransferred || 0).toFixed(4)}`
                             : b.status === 'error'
                               ? '✕'
-                              : `${b.tokensCount} tok...`}
+                              : b.status === 'pending'
+                                ? '…'
+                                : b.status === 'reassigned'
+                                  ? t.reassignedBadge
+                                  : `${b.tokensCount} tok...`}
                         </span>
                       </div>
                     ))}

@@ -666,6 +666,70 @@ function selectDistinctWorkers({
 }
 
 /**
+ * Seleziona un worker di fallback per riassegnare un micro-task fallito o disconnesso.
+ */
+function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
+  const candidates = [];
+  const activeSwarmWorkerIds = new Set();
+
+  for (const activeJobId of swarm.jobIds) {
+    const activeJob = activeJobs.get(activeJobId);
+    if (activeJob?.workerNodeId) {
+      activeSwarmWorkerIds.add(activeJob.workerNodeId);
+    }
+  }
+
+  for (const worker of activeWorkers.values()) {
+    if (
+      !worker.ws ||
+      worker.ws.readyState !== 1 ||
+      !worker.isSharing ||
+      !worker.ollamaRunning
+    ) {
+      continue;
+    }
+    if (swarm.e2e && !worker.e2ePublicKey) {
+      continue;
+    }
+    if (worker.nodeId === swarm.requesterNodeId || failedWorkerIds.has(worker.nodeId)) {
+      continue;
+    }
+
+    const matchedModel = matchWorkerModel(worker.models, swarm.requestedModel);
+    if (!matchedModel) {
+      continue;
+    }
+
+    const row = stmtFindNodeById.get(worker.nodeId);
+    if (!row || !row.is_sharing) {
+      continue;
+    }
+
+    candidates.push({
+      worker,
+      row,
+      matchedModel,
+      alreadyInSwarm: activeSwarmWorkerIds.has(worker.nodeId) ? 1 : 0,
+      busyCount: worker.busyJobs.size,
+      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tierRank: TIER_RANK[row.tier] || 0,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort(
+    (a, b) =>
+      a.alreadyInSwarm - b.alreadyInSwarm ||
+      a.busyCount - b.busyCount ||
+      b.tflops - a.tflops ||
+      b.tierRank - a.tierRank
+  );
+
+  return candidates[0];
+}
+
+/**
  * Transazione atomica SQLite per trasferire crediti SYND dal richiedente al worker
  * in proporzione esatta a (potenza_nodo_TFLOPS * durata_sec).
  */
@@ -978,6 +1042,7 @@ function finalizeSwarmIfDone(swarmId) {
   sendWsJson(swarm.requesterWs, {
     type: 'swarm-complete',
     swarmId,
+    ...(swarm.taskHash ? { taskHash: swarm.taskHash } : {}),
     results: swarm.results,
     errors: swarm.errors,
     totalComputeUnits: Number(totalComputeUnits.toFixed(4)),
@@ -989,12 +1054,120 @@ function finalizeSwarmIfDone(swarmId) {
 }
 
 /**
- * Registra il fallimento di una singola subtask appartenente a uno Swarm.
+ * Registra il fallimento di una singola subtask appartenente a uno Swarm
+ * e tenta la riassegnazione automatica a un altro worker se abilitata.
  */
 function handleSwarmSubtaskFailure(job, code, error) {
   const swarm = activeSwarms.get(job.swarmId);
   if (!swarm) return;
   swarm.jobIds.delete(job.jobId);
+
+  const meta = swarm.subtaskMeta?.get(job.subtaskId);
+  const canReassign =
+    swarm.allowReassign === true &&
+    meta &&
+    code !== 'SETTLEMENT_ERROR' &&
+    code !== 'INVALID_ENCRYPTED_PAYLOAD' &&
+    meta.retries < swarm.maxRetriesPerSubtask;
+
+  if (canReassign) {
+    if (job.workerNodeId) {
+      meta.failedWorkerIds.add(job.workerNodeId);
+    }
+    const fallback = selectFallbackWorkerForSwarm(swarm, meta.failedWorkerIds);
+    if (fallback) {
+      meta.retries += 1;
+      const newJobId = crypto.randomUUID();
+      const startedAt = Date.now();
+      const isE2e = swarm.e2e === true;
+
+      const timeoutHandle = setTimeout(() => {
+        const timedOut = releaseActiveJob(newJobId);
+        if (!timedOut) return;
+        if (timedOut.state === 'running') {
+          sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId: newJobId });
+        }
+        handleSwarmSubtaskFailure(
+          timedOut,
+          timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+          timedOut.state === 'awaiting-payload'
+            ? 'Timeout invio payload cifrato E2E.'
+            : 'Timeout esecuzione subtask nello Swarm.'
+        );
+        broadcastNetworkUpdate('network-update');
+      }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
+
+      fallback.worker.busyJobs.add(newJobId);
+      swarm.jobIds.add(newJobId);
+      activeJobs.set(newJobId, {
+        jobId: newJobId,
+        requestId: null,
+        swarmId: swarm.swarmId,
+        taskHash: swarm.taskHash || null,
+        subtaskId: job.subtaskId,
+        microtaskHash: meta.microtaskHash || job.microtaskHash || null,
+        subtaskLabel: meta.label,
+        sessionId: swarm.sessionId,
+        requesterWs: swarm.requesterWs,
+        requesterNodeId: swarm.requesterNodeId,
+        workerWs: fallback.worker.ws,
+        workerNodeId: fallback.worker.nodeId,
+        model: fallback.matchedModel,
+        phase: meta.phase,
+        e2e: isE2e,
+        state: isE2e ? 'awaiting-payload' : 'running',
+        requesterE2ePublicKey: null,
+        startedAt,
+        timeoutHandle,
+      });
+
+      const workerTflops = Math.max(
+        Number(fallback.row.estimated_tflops) || 0,
+        MIN_NODE_TFLOPS
+      );
+
+      sendWsJson(swarm.requesterWs, {
+        type: 'swarm-subtask-reassigned',
+        swarmId: swarm.swarmId,
+        ...(swarm.taskHash ? { taskHash: swarm.taskHash } : {}),
+        subtaskId: job.subtaskId,
+        ...(meta.microtaskHash ? { microtaskHash: meta.microtaskHash } : {}),
+        label: meta.label,
+        oldJobId: job.jobId,
+        jobId: newJobId,
+        workerNodeId: fallback.row.id,
+        workerName: fallback.row.name,
+        workerTier: fallback.row.tier,
+        workerTflops: Number(workerTflops.toFixed(2)),
+        model: fallback.matchedModel,
+        retryCount: meta.retries,
+        reasonCode: code,
+        ...(isE2e ? { e2e: true, workerE2ePublicKey: fallback.worker.e2ePublicKey } : {}),
+      });
+
+      if (!isE2e) {
+        sendWsJson(fallback.worker.ws, {
+          type: 'worker-task-assign',
+          jobId: newJobId,
+          model: fallback.matchedModel,
+          prompt: String(meta.sub.prompt || ''),
+          language: swarm.language === 'en' ? 'en' : 'it',
+          systemOverride:
+            typeof meta.sub.systemOverride === 'string'
+              ? meta.sub.systemOverride
+              : undefined,
+          temperature:
+            typeof meta.sub.temperature === 'number' ? meta.sub.temperature : undefined,
+          maxTokens:
+            typeof meta.sub.maxTokens === 'number' ? meta.sub.maxTokens : undefined,
+        });
+      }
+
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+  }
+
   swarm.errors.push({
     subtaskId: job.subtaskId,
     jobId: job.jobId,
@@ -1378,6 +1551,11 @@ wss.on('connection', (ws) => {
     // 2b. Richiesta Parallel Swarm Fan-Out su piu' worker simultanei
     if (msg.type === 'swarm-request') {
       const swarmId = typeof msg.swarmId === 'string' ? msg.swarmId.trim() : '';
+      const taskHash =
+        typeof msg.taskHash === 'string' && msg.taskHash.trim()
+          ? msg.taskHash.trim().slice(0, 64)
+          : null;
+      const allowReassign = msg.allowReassign === true;
       const requesterNodeId =
         typeof msg.requesterNodeId === 'string' ? msg.requesterNodeId.trim() : '';
       const requestedModel = typeof msg.model === 'string' ? msg.model.trim() : '';
@@ -1461,11 +1639,17 @@ wss.on('connection', (ws) => {
       const activeSubtasks = rawSubtasks.slice(0, selectedWorkers.length);
       const swarmState = {
         swarmId,
+        taskHash,
+        requestedModel,
+        language: msg.language === 'en' ? 'en' : 'it',
+        allowReassign,
+        maxRetriesPerSubtask: 2,
         sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
         requesterWs: ws,
         requesterNodeId,
         e2e: isE2e,
         jobIds: new Set(),
+        subtaskMeta: new Map(),
         totalSubtasks: activeSubtasks.length,
         results: [],
         errors: [],
@@ -1486,6 +1670,20 @@ wss.on('connection', (ws) => {
           typeof sub.label === 'string' && sub.label.trim()
             ? sub.label.trim()
             : subtaskId;
+        const microtaskHash =
+          typeof sub.microtaskHash === 'string' && sub.microtaskHash.trim()
+            ? sub.microtaskHash.trim().slice(0, 64)
+            : null;
+        const subtaskPhase =
+          typeof sub.phase === 'string' ? sub.phase : `swarm-${subtaskId}`;
+        swarmState.subtaskMeta.set(subtaskId, {
+          sub,
+          label: subtaskLabel,
+          microtaskHash,
+          phase: subtaskPhase,
+          failedWorkerIds: new Set(),
+          retries: 0,
+        });
         const jobId = crypto.randomUUID();
         const startedAt = Date.now();
 
@@ -1511,7 +1709,9 @@ wss.on('connection', (ws) => {
           jobId,
           requestId: null,
           swarmId,
+          taskHash,
           subtaskId,
+          microtaskHash,
           subtaskLabel,
           sessionId: swarmState.sessionId,
           requesterWs: ws,
@@ -1519,7 +1719,7 @@ wss.on('connection', (ws) => {
           workerWs: selected.worker.ws,
           workerNodeId: selected.worker.nodeId,
           model: selected.matchedModel,
-          phase: typeof sub.phase === 'string' ? sub.phase : `swarm-${subtaskId}`,
+          phase: subtaskPhase,
           e2e: isE2e,
           state: isE2e ? 'awaiting-payload' : 'running',
           requesterE2ePublicKey:
@@ -1537,6 +1737,7 @@ wss.on('connection', (ws) => {
 
         assignments.push({
           subtaskId,
+          ...(microtaskHash ? { microtaskHash } : {}),
           label: subtaskLabel,
           jobId,
           workerNodeId: selected.row.id,
@@ -1569,6 +1770,7 @@ wss.on('connection', (ws) => {
       sendWsJson(ws, {
         type: 'swarm-assigned',
         swarmId,
+        ...(taskHash ? { taskHash } : {}),
         ...(isE2e ? { e2e: true } : {}),
         assignments,
       });
@@ -1758,6 +1960,7 @@ wss.on('connection', (ws) => {
             swarm.jobIds.delete(jobId);
             swarm.results.push({
               subtaskId: job.subtaskId,
+              ...(job.microtaskHash ? { microtaskHash: job.microtaskHash } : {}),
               label: job.subtaskLabel || job.subtaskId,
               jobId,
               workerNodeId: job.workerNodeId,
@@ -1770,7 +1973,9 @@ wss.on('connection', (ws) => {
             sendWsJson(job.requesterWs, {
               type: 'swarm-subtask-complete',
               swarmId: job.swarmId,
+              ...(job.taskHash ? { taskHash: job.taskHash } : {}),
               subtaskId: job.subtaskId,
+              ...(job.microtaskHash ? { microtaskHash: job.microtaskHash } : {}),
               jobId,
               ...responsePayload,
               model: settlement.model,

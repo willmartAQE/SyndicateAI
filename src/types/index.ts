@@ -166,24 +166,31 @@ export type DeepLoopLevel = 'off' | 'eco' | 'max';
 
 export interface SwarmBranchProgress {
   subtaskId: string;
+  microtaskHash?: string;
   label: string;
+  scopeSummary?: string;
   workerNodeId: string;
   workerName: string;
   workerTier: NodeTier;
   workerTflops: number;
-  status: 'running' | 'done' | 'error';
+  status: 'pending' | 'running' | 'reassigned' | 'done' | 'error';
   tokensCount: number;
+  reassignedCount?: number;
   durationSec?: number;
   creditsTransferred?: number;
   error?: string;
 }
 
 export interface LoopProgress {
-  phase: 'draft' | 'audit' | 'refine' | 'swarm' | 'synthesize';
+  phase: 'planning' | 'draft' | 'audit' | 'refine' | 'swarm' | 'synthesize';
   pass: number;
   maxPasses: number;
   executionMode?: 'local' | 'network' | 'swarm';
   e2eEncrypted?: boolean;
+  taskHash?: string;
+  blueprintSummary?: string;
+  sharedContract?: string;
+  assemblyLocalFallback?: boolean;
   workerName?: string;
   workerTier?: NodeTier;
   workerTflops?: number;
@@ -200,6 +207,10 @@ export interface LoopSummary {
   creditsCost: number;
   executionMode?: 'local' | 'network' | 'hybrid' | 'swarm';
   e2eEncrypted?: boolean;
+  taskHash?: string;
+  microtasksCount?: number;
+  reassembledLocally?: boolean;
+  reassignedCount?: number;
   contributions?: NodeContributionSummary[];
   totalComputeUnits?: number;
   swarmBranchesCount?: number;
