@@ -17,6 +17,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { Language, NodeTier } from '../types';
+import { getTierCreditsPerMinute } from '../utils/codeExtractor';
 import { EngineRecommendationCard } from './EngineRecommendationCard';
 
 const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
@@ -163,7 +164,9 @@ export const SettingsModal: React.FC = () => {
                       <Power className="h-3.5 w-3.5 text-emerald-400" />
                       {t.sharingTitle}
                     </p>
-                    <p className="mt-0.5 text-[11px] text-slate-400">{t.sharingDesc}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      {t.sharingDesc(getTierCreditsPerMinute(tier), tier)}
+                    </p>
                   </div>
                   <button
                     type="button"

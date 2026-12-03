@@ -13,14 +13,22 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '2mb';
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
-const CREDITS_PER_MINUTE = 0.01; // Regola MVP: 0.01 Crediti SYND ogni minuto in Sharing Mode
+const TIER_CREDITS_PER_MINUTE = {
+  S: 0.2,
+  A: 0.15,
+  B: 0.1,
+  C: 0.05,
+}; // Time-for-Compute in Sharing Mode differenziato per Tier (SYND/min)
+function getCreditsPerMinuteForTier(tier) {
+  return TIER_CREDITS_PER_MINUTE[String(tier || 'C').toUpperCase()] ?? TIER_CREDITS_PER_MINUTE.C;
+}
 const WS_PING_INTERVAL_MS = 25_000; // Keepalive WS per reverse proxy (Cloudflare/Nginx/Railway)
 const AUTH_TIMESTAMP_WINDOW_MS = 300_000; // Finestra replay +/- 5 min per firme /register
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_PER_MIN = 30;
 
 // Regole Task Routing distribuito & accredito proporzionale alla potenza di calcolo usata
-const COMPUTE_RATE_PER_TFLOP_SEC = 0.0001; // 0.0001 SYND per (TFLOPS * secondo)
+const COMPUTE_RATE_PER_TFLOP_SEC = 0.001; // 0.001 SYND per (TFLOPS * secondo)
 const MIN_TASK_COST = 0.0001; // Costo minimo per task remoto completato
 const MIN_CREDITS_TO_ROUTE = 0.0001; // Saldo minimo richiesto per inviare un task sulla rete
 const MIN_NODE_TFLOPS = 0.1; // Soglia minima per dare peso anche a nodi solo CPU
@@ -2280,7 +2288,8 @@ app.post('/register', (req, res) => {
 /**
  * POST /heartbeat
  * Riceve il ping periodico (ogni ~5s) dai nodi.
- * Se il nodo e' in Sharing Mode, accredita 0.01 Crediti SYND al minuto.
+ * Se il nodo e' in Sharing Mode, accredita Crediti SYND al minuto in base al Tier:
+ * Tier S: 0.20/min | Tier A: 0.15/min | Tier B: 0.10/min | Tier C: 0.05/min.
  */
 app.post('/heartbeat', (req, res) => {
   try {
@@ -2313,6 +2322,7 @@ app.post('/heartbeat', (req, res) => {
 
     const now = Date.now();
     const isSharingNow = Boolean(sharing);
+    const creditsPerMinute = getCreditsPerMinuteForTier(node.tier);
     let updatedCredits = Number(node.credits) || 0;
     let earnedThisTick = 0;
     let nextCreditAt = null;
@@ -2322,7 +2332,7 @@ app.post('/heartbeat', (req, res) => {
         // Calcola i secondi trascorsi dall'ultimo accredito, con tetto di sicurezza
         const rawElapsedSec = Math.max(0, (now - node.last_credit_at) / 1000);
         const boundedElapsedSec = Math.min(rawElapsedSec, MAX_CREDIT_DELTA_SEC);
-        earnedThisTick = (boundedElapsedSec / 60) * CREDITS_PER_MINUTE;
+        earnedThisTick = (boundedElapsedSec / 60) * creditsPerMinute;
         updatedCredits += earnedThisTick;
       }
       // Avvia o aggiorna il timestamp di riferimento per il prossimo intervallo
@@ -2354,6 +2364,7 @@ app.post('/heartbeat', (req, res) => {
       tier: node.tier,
       credits: roundedCredits,
       earnedThisTick: Number(earnedThisTick.toFixed(6)),
+      creditsPerMinute,
       isSharing: isSharingNow,
       onlineNodes: stats.onlineNodes,
       sharingNodes: stats.sharingNodes,

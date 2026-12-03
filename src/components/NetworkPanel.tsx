@@ -18,11 +18,13 @@ import {
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
+import { getTierCreditsPerMinute } from '../utils/codeExtractor';
 
 export const NetworkPanel: React.FC = () => {
   const {
     language,
     nodeId,
+    tier,
     credits,
     isSharing,
     isTogglingShare,
@@ -108,7 +110,10 @@ export const NetworkPanel: React.FC = () => {
           </div>
 
           <p className="mt-1 text-[11px] text-slate-400">
-            {t.ratePrefix} <strong className="text-slate-200">{t.rateUnit}</strong>
+            {t.ratePrefix}{' '}
+            <strong className="text-slate-200">
+              {t.rateUnit(getTierCreditsPerMinute(tier), tier)}
+            </strong>
           </p>
 
           <button

@@ -101,6 +101,17 @@ export function extractCodeBlocks(markdown: string, messageId = 'stream'): CodeB
  * - Tier B: RAM >= 16GB
  * - Tier C: Tutto il resto
  */
+export const TIER_CREDITS_PER_MINUTE: Record<NodeTier, number> = {
+  S: 0.2,
+  A: 0.15,
+  B: 0.1,
+  C: 0.05,
+};
+
+export function getTierCreditsPerMinute(tier: NodeTier): number {
+  return TIER_CREDITS_PER_MINUTE[tier] ?? TIER_CREDITS_PER_MINUTE.C;
+}
+
 export function calculateLocalTier(ramGb: number, gpuVramGb = 0): NodeTier {
   if (ramGb >= 64 || gpuVramGb >= 24) return 'S';
   if (ramGb >= 32 || gpuVramGb >= 12) return 'A';

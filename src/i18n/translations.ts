@@ -104,7 +104,7 @@ export interface TranslationDict {
     sharingActive: string;
     paused: string;
     ratePrefix: string;
-    rateUnit: string;
+    rateUnit: (rate: number, tier: NodeTier) => string;
     syncing: string;
     deactivateSharing: string;
     activateSharing: string;
@@ -153,7 +153,7 @@ export interface TranslationDict {
     tabGeneral: string;
     tabProfile: string;
     sharingTitle: string;
-    sharingDesc: string;
+    sharingDesc: (rate: number, tier: NodeTier) => string;
     privacyNoticeTitle: string;
     privacyNoticeBody: string;
     languageLabel: string;
@@ -313,7 +313,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       sharingActive: 'Sharing Attivo',
       paused: 'In Pausa',
       ratePrefix: 'Tariffa Time-for-Compute:',
-      rateUnit: '+0.01 SYND / min',
+      rateUnit: (rate, tier) => `+${rate.toFixed(2)} SYND / min (Tier ${tier})`,
       syncing: 'Sincronizzazione...',
       deactivateSharing: 'Disattiva Sharing Mode',
       activateSharing: 'Attiva Sharing Mode',
@@ -368,7 +368,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       tabGeneral: 'Generale',
       tabProfile: 'Profilo',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
-      sharingDesc: 'Invia heartbeat ogni 5s e accumula 0.01 Crediti SYND/min',
+      sharingDesc: (rate, tier) =>
+        `Invia heartbeat ogni 5s e accumula ${rate.toFixed(2)} Crediti SYND/min (Tier ${tier})`,
       privacyNoticeTitle: 'Garanzia Privacy-by-Design',
       privacyNoticeBody:
         'Usa un alias anonimo: SYND AI non raccoglie email, IP, nome dispositivo, prompt o codice.',
@@ -381,10 +382,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ollamaUrlLabel: 'Endpoint Ollama Locale',
       defaultModelLabel: 'Modello Predefinito',
       tieringRulesTitle: 'Regole Tiering MVP:',
-      tierS: 'Tier S: RAM >= 64GB o VRAM >= 24GB',
-      tierA: 'Tier A: RAM >= 32GB o VRAM >= 12GB',
-      tierB: 'Tier B: RAM >= 16GB',
-      tierC: 'Tier C: Tutto il resto',
+      tierS: 'Tier S: RAM >= 64GB o VRAM >= 24GB (+0.20/min)',
+      tierA: 'Tier A: RAM >= 32GB o VRAM >= 12GB (+0.15/min)',
+      tierB: 'Tier B: RAM >= 16GB (+0.10/min)',
+      tierC: 'Tier C: Tutto il resto (+0.05/min)',
       cancel: 'Annulla',
       save: 'Salva Impostazioni',
       saving: 'Salvataggio...',
@@ -528,7 +529,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       sharingActive: 'Sharing Active',
       paused: 'Paused',
       ratePrefix: 'Time-for-Compute rate:',
-      rateUnit: '+0.01 SYND / min',
+      rateUnit: (rate, tier) => `+${rate.toFixed(2)} SYND / min (Tier ${tier})`,
       syncing: 'Syncing...',
       deactivateSharing: 'Stop Sharing Mode',
       activateSharing: 'Start Sharing Mode',
@@ -583,7 +584,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       tabGeneral: 'General',
       tabProfile: 'Profile',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
-      sharingDesc: 'Sends a heartbeat every 5s to earn 0.01 SYND Credits/min',
+      sharingDesc: (rate, tier) =>
+        `Sends a heartbeat every 5s to earn ${rate.toFixed(2)} SYND Credits/min (Tier ${tier})`,
       privacyNoticeTitle: 'Privacy-by-Design Guarantee',
       privacyNoticeBody:
         'Use an anonymous alias: SYND AI never collects emails, IPs, device names, prompts, or code.',
@@ -596,10 +598,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ollamaUrlLabel: 'Local Ollama Endpoint',
       defaultModelLabel: 'Default Model',
       tieringRulesTitle: 'MVP Tiering Rules:',
-      tierS: 'Tier S: RAM >= 64GB or VRAM >= 24GB',
-      tierA: 'Tier A: RAM >= 32GB or VRAM >= 12GB',
-      tierB: 'Tier B: RAM >= 16GB',
-      tierC: 'Tier C: Everything else',
+      tierS: 'Tier S: RAM >= 64GB or VRAM >= 24GB (+0.20/min)',
+      tierA: 'Tier A: RAM >= 32GB or VRAM >= 12GB (+0.15/min)',
+      tierB: 'Tier B: RAM >= 16GB (+0.10/min)',
+      tierC: 'Tier C: Everything else (+0.05/min)',
       cancel: 'Cancel',
       save: 'Save Settings',
       saving: 'Saving...',

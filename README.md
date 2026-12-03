@@ -81,12 +81,12 @@ User Prompt
 ## Key Features
 
 1. **Streaming Vibe Coding Chat + Deep Loop + Distributed Assembly-Line Swarm**: Write coding prompts and stream code from your local Ollama model (`qwen2.5-coder:3b`, `qwen2.5-coder:latest`, `codellama:7b`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Dynamic Assembly-Line Swarm (`Swarm`)** to hash the task, plan a Foreman **Shared Contract**, fan out isolated E2E micro-tasks across multiple live nodes with automatic failover reassignment, and reassemble everything locally. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
-2. **Proportional Compute Settlement & Signed Anonymous Identity**: When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** from requester to each contributing worker in exact proportion to `worker_tflops × duration_sec` (`0.0001 SYND / (TFLOPS·s)`, minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
+2. **Proportional Compute Settlement & Signed Anonymous Identity**: When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** from requester to each contributing worker in exact proportion to `worker_tflops × duration_sec` (`0.001 SYND / (TFLOPS·s)`, minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
 3. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and native OS Save File dialog (`tauri-plugin-dialog`).
 4. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
 5. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
 6. **Automatic Hardware Tiering (S / A / B / C) & Node Profile**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network, with your hardware summary and node profile available under **Settings → Profile**.
-7. **Sharing Mode & "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.01 SYND Credits per minute** persisted in SQLite.
+7. **Sharing Mode & Tiered "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.20 (Tier S) / 0.15 (Tier A) / 0.10 (Tier B) / 0.05 (Tier C) SYND Credits per minute** persisted in SQLite.
 8. **Live-Only Leaderboard**: Real-time anonymous online node rankings synchronized over WebSocket and HTTP.
 
 ---
@@ -474,16 +474,16 @@ node server/test-assembly-line.mjs
 
 The coordination server ([server/index.js](./server/index.js)) classifies each registered node based on the anonymous hardware specs reported by the Rust client:
 
-| Tier | Hardware Requirements |
-| :--- | :--- |
-| **Tier S** | RAM `>= 64 GB` **OR** GPU VRAM `>= 24 GB` |
-| **Tier A** | RAM `>= 32 GB` **OR** GPU VRAM `>= 12 GB` |
-| **Tier B** | RAM `>= 16 GB` |
-| **Tier C** | Everything else |
+| Tier | Hardware Requirements | Time-for-Compute Rate |
+| :--- | :--- | :--- |
+| **Tier S** | RAM `>= 64 GB` **OR** GPU VRAM `>= 24 GB` | **`0.20 SYND / min`** (`12.0 SYND/h`) |
+| **Tier A** | RAM `>= 32 GB` **OR** GPU VRAM `>= 12 GB` | **`0.15 SYND / min`** (`9.0 SYND/h`) |
+| **Tier B** | RAM `>= 16 GB` | **`0.10 SYND / min`** (`6.0 SYND/h`) |
+| **Tier C** | Everything else | **`0.05 SYND / min`** (`3.0 SYND/h`) |
 
 ### Credit & Settlement Rules
-- **Time-for-Compute (Sharing Mode)**: While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**. The server credits **0.01 SYND Credits per minute** of active sharing (`elapsedSeconds / 60 * 0.01`) and persists balances in `server/db.sqlite`.
-- **Proportional Compute Settlement (Network & Swarm Tasks)**: Remote tasks executed on worker nodes settle at **0.0001 SYND / (TFLOPS·s)** (minimum **0.0001 SYND** per completed remote task, minimum `0.1 TFLOPS` floor for CPU-only workers), recorded in the `task_settlements` table.
+- **Time-for-Compute (Sharing Mode)**: While **Sharing Mode** is active, the Rust backend sends a `POST /heartbeat` request every **5 seconds**. The server credits **SYND Credits per minute based on your hardware Tier** (`0.20` Tier S, `0.15` Tier A, `0.10` Tier B, `0.05` Tier C — computed as `elapsedSeconds / 60 * tierRate`, capped at `15s` per tick) and persists balances in `server/db.sqlite`.
+- **Proportional Compute Settlement (Network & Swarm Tasks)**: Remote tasks executed on worker nodes settle at **0.001 SYND / (TFLOPS·s)** (minimum **0.0001 SYND** per completed remote task, minimum `0.1 TFLOPS` floor for CPU-only workers), recorded in the `task_settlements` table.
 - **Local Execution**: Running prompts locally via your own Ollama instance always costs **0 SYND Credits**.
 
 ---
