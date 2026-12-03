@@ -10,6 +10,8 @@ export interface TranslationDict {
     subtitle: string;
     ollamaActive: string;
     ollamaOffline: string;
+    tutorialButton: string;
+    tutorialTooltip: string;
     settings: string;
     bannerNotDetectedPrefix: string;
     bannerNotDetectedMiddle: string;
@@ -194,6 +196,63 @@ export interface TranslationDict {
     retryCheck: string;
     continueToApp: string;
   };
+  tutorial: {
+    badge: string;
+    title: string;
+    subtitle: string;
+    close: string;
+    tabManifesto: string;
+    tabHowItWorks: string;
+    tabEarn: string;
+    tabSpend: string;
+    manifestoSlogan: string;
+    manifestoPitch: string;
+    manifestoCards: Array<{
+      title: string;
+      desc: string;
+    }>;
+    howIntro: string;
+    howPanels: Array<{
+      step: string;
+      title: string;
+      desc: string;
+    }>;
+    howEngineTitle: string;
+    howEngineBody: string;
+    earnIntro: string;
+    earnMethod1Title: string;
+    earnMethod1Body: string;
+    earnTierHeaders: {
+      tier: string;
+      hardware: string;
+      rate: string;
+    };
+    earnTiers: Array<{
+      tier: string;
+      hardware: string;
+      rate: string;
+    }>;
+    earnMethod2Title: string;
+    earnMethod2Body: string;
+    earnPrivacyTitle: string;
+    earnPrivacyBody: string;
+    spendIntro: string;
+    spendModes: Array<{
+      badge: string;
+      title: string;
+      cost: string;
+      desc: string;
+    }>;
+    spendAssemblyTitle: string;
+    spendAssemblySteps: string[];
+    spendCostTitle: string;
+    spendCostFormula: string;
+    spendCostExample: string;
+    stepCounter: (current: number, total: number) => string;
+    prev: string;
+    next: string;
+    startCoding: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
@@ -207,6 +266,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Vibe Coding Decentralizzato',
       ollamaActive: 'Attivo',
       ollamaOffline: 'Ollama Offline',
+      tutorialButton: 'Tutorial & Manifesto',
+      tutorialTooltip: 'Guida per principianti: Manifesto, Crediti SYND e come generare task',
       settings: 'Impostazioni',
       bannerNotDetectedPrefix: 'Ollama non rilevato su',
       bannerNotDetectedMiddle: 'Installalo e avvialo, poi esegui',
@@ -412,6 +473,119 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       retryCheck: 'Ricontrolla',
       continueToApp: 'Entra nel Workspace',
     },
+    tutorial: {
+      badge: 'GUIDA & MANIFESTO',
+      title: 'Benvenuto nel Sindacato SYND AI',
+      subtitle: 'Tutto quello che ti serve per iniziare: la nostra missione, i Crediti SYND e come far lavorare l’AI.',
+      close: 'Chiudi',
+      tabManifesto: '1. Manifesto',
+      tabHowItWorks: '2. Come Funziona',
+      tabEarn: '3. Guadagna Crediti',
+      tabSpend: '4. Genera Task',
+      manifestoSlogan: '“One Machine is a Tool. The Syndicate is a Weapon.”',
+      manifestoPitch:
+        'Cursor e Copilot affittano la tua intelligenza alle Big Tech, trasformando il tuo codice proprietario nel loro addestramento. SYND è il primo Sindacato di sviluppatori: unisci la potenza idle del tuo hardware alla community, esegui AI locale e distribuita a privacy radicale, e trasforma ogni riga in codice davvero tuo.',
+      manifestoCards: [
+        {
+          title: 'Codice Davvero Tuo',
+          desc: 'Nessun abbonamento mensile, nessun cloud proprietario, nessun addestramento sui tuoi sorgenti: ogni riga generata resta sotto il tuo pieno controllo.',
+        },
+        {
+          title: 'Privacy Radicale (Zero Dati Personali)',
+          desc: 'Nessun account, email, nome o IP tracciato. In Locale nulla esce dal tuo PC; in Rete i task vengono spezzati in micro-pezzi cifrati End-to-End.',
+        },
+        {
+          title: 'Potenza Collettiva del Sindacato',
+          desc: 'Anche un normale portatile contribuisce: quando non usi il PC condividi la tua potenza libera e in cambio accedi alla potenza unita della community.',
+        },
+      ],
+      howIntro:
+        'Synd AI è pensato per essere semplicissimo anche se è la tua prima volta con l’AI locale. La schermata è divisa in tre aree chiare:',
+      howPanels: [
+        {
+          step: 'Sinistra · Chat & Regia',
+          title: 'Descrivi cosa vuoi creare',
+          desc: 'Scegli il modello AI (es. Qwen 2.5 Coder), seleziona la modalità di Routing (Locale, Auto, Rete o Swarm) e scrivi in linguaggio naturale cosa vuoi programmare.',
+        },
+        {
+          step: 'Centro · Code Workspace',
+          title: 'Vedi, modifica e salva il codice',
+          desc: 'Tutto il codice generato viene estratto automaticamente qui in tempo reale con colori sintattici, modifica rapida, copia in 1 clic e salvataggio su file.',
+        },
+        {
+          step: 'Destra · Rete SYND & Crediti',
+          title: 'Condividi potenza e controlla il saldo',
+          desc: 'Attiva o metti in pausa la Sharing Mode con un clic, controlla i tuoi Crediti SYND, guarda la potenza live totale della community e la classifica anonima.',
+        },
+      ],
+      howEngineTitle: 'Cos’è Ollama e cos’è il Deep Loop?',
+      howEngineBody:
+        'Ollama è il motore gratuito che fa girare l’AI direttamente sul tuo computer (puoi installare il modello migliore per il tuo PC in Impostazioni → Generale). Il Deep Loop (Off / 2× Eco / 3× Max) fa fare all’AI una bozza rapida seguita da un controllo errori automatico prima di consegnarti il codice.',
+      earnIntro:
+        'Non servono carte di credito né soldi reali: i Crediti SYND si guadagnano semplicemente aiutando la community in due modi:',
+      earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Anche mentre non generi nulla',
+      earnMethod1Body:
+        'Quando il tuo computer è acceso ma fermo, premi "Attiva Sharing Mode" nel pannello a destra. Ogni 5 secondi il nodo invia un segnale anonimo e guadagni crediti al minuto in base alla potenza del tuo hardware:',
+      earnTierHeaders: {
+        tier: 'Tier',
+        hardware: 'Hardware Rilevato',
+        rate: 'Guadagno al minuto',
+      },
+      earnTiers: [
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB o VRAM ≥ 24 GB', rate: '+0.20 SYND / min (12.0/h)' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB o VRAM ≥ 12 GB', rate: '+0.15 SYND / min (9.0/h)' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND / min (6.0/h)' },
+        { tier: 'Tier C', hardware: 'Configurazione base', rate: '+0.05 SYND / min (3.0/h)' },
+      ],
+      earnMethod2Title: '2) Esecuzione Task per Altri Nodi (Compute Settlement)',
+      earnMethod2Body:
+        'Mentre sei in Sharing Mode con Ollama acceso, se un altro sviluppatore invia un task compatibile con i tuoi modelli, il tuo PC lo elabora in background senza toccare la tua chat e incassa crediti extra pari a: TFLOPS × secondi × 0.001 SYND.',
+      earnPrivacyTitle: 'La Sharing Mode è sicura per i miei file?',
+      earnPrivacyBody:
+        'Sì: i worker eseguono solo prompt di codice isolati dentro Ollama e non hanno mai accesso ai tuoi file, cartelle, cronologia o identità.',
+      spendIntro:
+        'Puoi scegliere tu di volta in volta come generare il codice usando il selettore Routing sopra la chat:',
+      spendModes: [
+        {
+          badge: '0 SYND',
+          title: 'Locale',
+          cost: 'Sempre gratis',
+          desc: 'Usa esclusivamente il tuo computer tramite Ollama. Privacy assoluta, 0 crediti spesi.',
+        },
+        {
+          badge: 'Smart',
+          title: 'Auto',
+          cost: '0 SYND se ce l’hai',
+          desc: 'Usa il tuo PC se il modello scelto è installato in locale; altrimenti chiede aiuto alla Rete SYND.',
+        },
+        {
+          badge: '1 Nodo',
+          title: 'Rete',
+          cost: 'Paga al secondo',
+          desc: 'Invia il singolo task cifrato End-to-End a un nodo libero più potente del tuo.',
+        },
+        {
+          badge: 'Fabbrica AI',
+          title: 'Swarm (Catena di Montaggio)',
+          cost: 'Micro-task paralleli',
+          desc: 'Assegna un Hash al task, lo spezza in 2–5 micro-task paralleli su più nodi live (nessun nodo vede l’intero progetto) e ricompone la soluzione sul tuo PC.',
+        },
+      ],
+      spendAssemblyTitle: 'Come funziona la Catena di Montaggio (Swarm) in 3 passi:',
+      spendAssemblySteps: [
+        '1. Capofficina Locale (0 SYND): assegna un Hash (es. #a1b2c3d4), definisce le interfacce comuni e divide il lavoro.',
+        '2. Operai Cifrati E2E: ogni nodo remoto riceve solo il proprio pezzetto; se un nodo cade, viene riassegnato in automatico (e il nodo caduto prende 0 SYND).',
+        '3. Ricomposizione Locale (0 SYND): i pezzi tornano ordinati e vengono assemblati in un’unica soluzione sul tuo PC.',
+      ],
+      spendCostTitle: 'Quanto si spende in pratica per un task remoto?',
+      spendCostFormula: 'Costo = TFLOPS del worker × secondi reali × 0.001 SYND (minimo 0.0001 SYND)',
+      spendCostExample:
+        'Esempio concreto: un task da 10 secondi su un PC Tier B (~1 TFLOPS) costa circa 0.010 SYND. Con appena 1 minuto di Sharing Mode su Tier B (+0.10 SYND) ti ripaghi circa 10 task remoti!',
+      stepCounter: (current, total) => `Passo ${current} di ${total}`,
+      prev: 'Indietro',
+      next: 'Avanti',
+      startCoding: 'Inizia a Programmare',
+    },
   },
   en: {
     splash: {
@@ -423,6 +597,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Decentralized Vibe Coding',
       ollamaActive: 'Online',
       ollamaOffline: 'Ollama Offline',
+      tutorialButton: 'Tutorial & Manifesto',
+      tutorialTooltip: 'Beginner guide: Manifesto, SYND Credits, and how to run tasks',
       settings: 'Settings',
       bannerNotDetectedPrefix: 'Ollama not detected at',
       bannerNotDetectedMiddle: 'Install and start it, then run',
@@ -627,6 +803,119 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       downloadOllama: 'Download Ollama',
       retryCheck: 'Re-check',
       continueToApp: 'Enter Workspace',
+    },
+    tutorial: {
+      badge: 'GUIDE & MANIFESTO',
+      title: 'Welcome to the SYND AI Syndicate',
+      subtitle: 'Everything you need to get started: our mission, SYND Credits, and how to generate code.',
+      close: 'Close',
+      tabManifesto: '1. Manifesto',
+      tabHowItWorks: '2. How It Works',
+      tabEarn: '3. Earn Credits',
+      tabSpend: '4. Run Tasks',
+      manifestoSlogan: '“One Machine is a Tool. The Syndicate is a Weapon.”',
+      manifestoPitch:
+        'Cursor and Copilot rent your intelligence to Big Tech, turning your proprietary code into their training data. SYND is the first Developers’ Syndicate: pool your hardware’s idle power with the community, run local and distributed AI with radical privacy, and turn every line into code that is truly yours.',
+      manifestoCards: [
+        {
+          title: 'Code That Stays Truly Yours',
+          desc: 'No monthly subscriptions, no proprietary cloud lock-in, no training on your source code: every generated line remains 100% under your ownership.',
+        },
+        {
+          title: 'Radical Privacy (Zero Personal Data)',
+          desc: 'No accounts, emails, names, or IP tracking. In Local mode nothing leaves your machine; on the Network, tasks are split into End-to-End encrypted micro-pieces.',
+        },
+        {
+          title: 'Collective Syndicate Power',
+          desc: 'Even an everyday laptop contributes: share idle compute when you step away and tap the combined horsepower of the developer community when you need it.',
+        },
+      ],
+      howIntro:
+        'Synd AI is built to be intuitive even if it is your first time running local AI. The workspace has three clear panels:',
+      howPanels: [
+        {
+          step: 'Left · Chat & Controls',
+          title: 'Describe what you want to build',
+          desc: 'Pick an AI model (such as Qwen 2.5 Coder), choose a Routing mode (Local, Auto, Net, or Swarm), and write what you want to program in plain language.',
+        },
+        {
+          step: 'Center · Code Workspace',
+          title: 'Inspect, edit, and save code',
+          desc: 'Every generated code block appears here in real time with syntax highlighting, live editing, one-click copy, and native file saving.',
+        },
+        {
+          step: 'Right · SYND Network & Credits',
+          title: 'Share compute & track your balance',
+          desc: 'Toggle Sharing Mode in one click, monitor your SYND Credits balance, view live community compute power, and check the anonymous leaderboard.',
+        },
+      ],
+      howEngineTitle: 'What are Ollama and Deep Loop?',
+      howEngineBody:
+        'Ollama is the free local engine that runs AI models directly on your computer (you can auto-install the best match for your hardware in Settings → General). Deep Loop (Off / 2× Eco / 3× Max) runs a fast draft followed by an automatic silent defect audit before delivering the final code.',
+      earnIntro:
+        'No credit cards or real money are involved. You earn SYND Credits simply by helping the community in two ways:',
+      earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Passive earnings while idle',
+      earnMethod1Body:
+        'While your computer is idle, click "Activate Sharing Mode" on the right panel. Every 5 seconds your node sends an anonymous ping and earns SYND Credits per minute based on your hardware Tier:',
+      earnTierHeaders: {
+        tier: 'Tier',
+        hardware: 'Detected Hardware',
+        rate: 'Earning Rate',
+      },
+      earnTiers: [
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB or VRAM ≥ 24 GB', rate: '+0.20 SYND / min (12.0/h)' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB or VRAM ≥ 12 GB', rate: '+0.15 SYND / min (9.0/h)' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND / min (6.0/h)' },
+        { tier: 'Tier C', hardware: 'Base configuration', rate: '+0.05 SYND / min (3.0/h)' },
+      ],
+      earnMethod2Title: '2) Executing Tasks for Other Nodes (Compute Settlement)',
+      earnMethod2Body:
+        'When Sharing Mode and Ollama are active, if another developer sends a task matching one of your models, your node processes it cleanly in the background and earns extra credits equal to: TFLOPS × seconds × 0.001 SYND.',
+      earnPrivacyTitle: 'Is Sharing Mode safe for my personal files?',
+      earnPrivacyBody:
+        'Yes: workers only run isolated coding prompts inside Ollama and never access your files, folders, browser history, or identity.',
+      spendIntro:
+        'You control where every prompt runs using the Routing selector right above the chat:',
+      spendModes: [
+        {
+          badge: '0 SYND',
+          title: 'Local',
+          cost: 'Always free',
+          desc: 'Runs strictly on your own Ollama instance. Total privacy, zero SYND spent.',
+        },
+        {
+          badge: 'Smart',
+          title: 'Auto',
+          cost: '0 SYND if installed',
+          desc: 'Uses your own machine if the model is installed locally; otherwise routes to the SYND Network.',
+        },
+        {
+          badge: '1 Node',
+          title: 'Net',
+          cost: 'Pay per second',
+          desc: 'Sends a single End-to-End encrypted task to an available remote node stronger than yours.',
+        },
+        {
+          badge: 'AI Factory',
+          title: 'Swarm (Assembly Line)',
+          cost: 'Parallel micro-tasks',
+          desc: 'Assigns a Task Hash, splits the job into 2–5 parallel micro-tasks across live nodes (no worker sees the full project), and reassembles everything locally.',
+        },
+      ],
+      spendAssemblyTitle: 'How the Assembly Line (Swarm) works in 3 steps:',
+      spendAssemblySteps: [
+        '1. Local Foreman (0 SYND): assigns a Task Hash (e.g. #a1b2c3d4), defines shared interfaces, and splits the task.',
+        '2. E2E Encrypted Workers: each remote node only sees its isolated piece; if a worker drops, it auto-reassigns (and the dropped node earns 0 SYND).',
+        '3. Local Reassembly (0 SYND): completed pieces return in order and are stitched together on your own machine.',
+      ],
+      spendCostTitle: 'How much does a remote task cost in practice?',
+      spendCostFormula: 'Cost = worker TFLOPS × actual seconds × 0.001 SYND (min 0.0001 SYND)',
+      spendCostExample:
+        'Real example: a 10-second task on a Tier B machine (~1 TFLOPS) costs about 0.010 SYND. Just 1 minute of Tier B Sharing Mode (+0.10 SYND) pays for ~10 remote tasks!',
+      stepCounter: (current, total) => `Step ${current} of ${total}`,
+      prev: 'Previous',
+      next: 'Next',
+      startCoding: 'Start Coding',
     },
   },
 };

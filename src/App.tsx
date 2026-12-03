@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Cpu,
   ExternalLink,
   Globe,
@@ -13,6 +14,7 @@ import { EngineRecommendationCard } from './components/EngineRecommendationCard'
 import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
+import { TutorialModal } from './components/TutorialModal';
 import { TRANSLATIONS } from './i18n/translations';
 import { syndNetworkClient } from './services/syndNetworkClient';
 import { subscribeTauriEvents } from './services/tauriBridge';
@@ -46,6 +48,7 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
+  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [showEngineAdvisorModal, setShowEngineAdvisorModal] = useState(() => {
     try {
       return localStorage.getItem('synd_ai_engine_onboarded_v1') !== '1';
@@ -147,8 +150,8 @@ export const App: React.FC = () => {
       )}
 
       {/* Barra superiore dell'applicazione */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4">
-        <div className="flex items-center gap-2.5">
+      <header className="grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-slate-800/80 bg-slate-950/90 px-4">
+        <div className="flex items-center gap-2.5 justify-self-start">
           <img
             src="/logo.png"
             alt="Synd AI"
@@ -158,14 +161,25 @@ export const App: React.FC = () => {
             <h1 className="text-sm font-bold tracking-tight text-white">
               Synd AI
             </h1>
-            <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 sm:inline">
+            <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline">
               {t.header.subtitle}
             </span>
           </div>
         </div>
 
+        {/* Bottone centrale Tutorial & Manifesto */}
+        <button
+          type="button"
+          onClick={() => setIsTutorialOpen(true)}
+          title={t.header.tutorialTooltip}
+          className="justify-self-center inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)] transition hover:border-cyan-400/70 hover:bg-cyan-500/20 hover:text-white"
+        >
+          <BookOpen className="h-3.5 w-3.5 text-cyan-300" />
+          <span>{t.header.tutorialButton}</span>
+        </button>
+
         {/* Indicatori di stato rapidi + switch lingua IT/EN */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 justify-self-end">
           <div
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
               ollamaStatus.running
@@ -292,6 +306,9 @@ export const App: React.FC = () => {
 
       {/* Modale Impostazioni */}
       <SettingsModal />
+
+      {/* Modale Tutorial & Manifesto per principianti (IT / EN) */}
+      <TutorialModal isOpen={isTutorialOpen} onClose={() => setIsTutorialOpen(false)} />
 
       {/* Modale Tech-Noir consigliere motore al primo avvio (dopo lo splash) */}
       {!showSplash && showEngineAdvisorModal && engineRecommendation && (
