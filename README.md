@@ -1,4 +1,3 @@
-<meta name="google-site-verification" content="vxYO8frZ2Kzt5HQ6m2HVu5emRQYW7woz8bQYKMTzjA8" />
 <p align="center">
   <img src="./logo.png" alt="Synd AI Logo" width="260" />
 </p>
