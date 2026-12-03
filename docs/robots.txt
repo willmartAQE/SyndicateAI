@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://willmartaqe.github.io/syndAI/sitemap.xml
