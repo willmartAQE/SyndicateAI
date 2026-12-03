@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Synd AI — Social Preview Template (1280×640)</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 1280px;
+        height: 640px;
+        overflow: hidden;
+        background: #040710;
+        color: #f8fafc;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .canvas {
+        position: relative;
+        width: 1280px;
+        height: 640px;
+        padding: 48px 54px;
+        display: grid;
+        grid-template-columns: 1.24fr 0.92fr;
+        gap: 38px;
+        align-items: center;
+        background:
+          radial-gradient(circle at 14% 16%, rgba(34, 211, 238, 0.16), transparent 42%),
+          radial-gradient(circle at 86% 18%, rgba(167, 139, 250, 0.2), transparent 45%),
+          radial-gradient(circle at 52% 92%, rgba(52, 211, 153, 0.12), transparent 46%),
+          #040710;
+      }
+
+      .grid-overlay {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background-image:
+          linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+        background-size: 40px 40px;
+        mask-image: radial-gradient(ellipse at center, black 48%, transparent 92%);
+      }
+
+      .frame-border {
+        position: absolute;
+        inset: 16px;
+        border-radius: 22px;
+        border: 1px solid rgba(34, 211, 238, 0.2);
+        pointer-events: none;
+        box-shadow: inset 0 0 40px rgba(34, 211, 238, 0.04);
+      }
+
+      .left {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        height: 100%;
+      }
+
+      .top-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        align-self: flex-start;
+        padding: 7px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        background: rgba(16, 185, 129, 0.12);
+        color: #6ee7b7;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #34d399;
+        box-shadow: 0 0 12px #34d399;
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        margin-top: 18px;
+      }
+
+      .logo {
+        width: 86px;
+        height: 86px;
+        border-radius: 20px;
+        object-fit: contain;
+        filter: drop-shadow(0 0 24px rgba(34, 211, 238, 0.35))
+          drop-shadow(0 0 16px rgba(167, 139, 250, 0.32));
+      }
+
+      .wordmark {
+        font-size: 52px;
+        font-weight: 900;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        color: #ffffff;
+      }
+
+      .version-badge {
+        display: inline-block;
+        margin-left: 10px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(167, 139, 250, 0.45);
+        background: rgba(139, 92, 246, 0.16);
+        color: #ddd6fe;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-align: middle;
+      }
+
+      .subtitle-tag {
+        margin-top: 6px;
+        font-size: 15px;
+        font-weight: 600;
+        color: #67e8f9;
+        letter-spacing: 0.02em;
+      }
+
+      .headline {
+        margin: 22px 0 14px;
+        font-size: 40px;
+        font-weight: 900;
+        letter-spacing: -0.025em;
+        line-height: 1.12;
+        background: linear-gradient(135deg, #ffffff 35%, #67e8f9 75%, #c4b5fd 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .desc {
+        margin: 0;
+        max-width: 630px;
+        font-size: 18px;
+        line-height: 1.48;
+        color: #cbd5e1;
+      }
+
+      .pills-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 22px;
+      }
+
+      .meta-pill {
+        padding: 7px 13px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        background: rgba(11, 18, 36, 0.88);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+      }
+
+      .meta-pill.repo {
+        border-color: rgba(34, 211, 238, 0.42);
+        color: #67e8f9;
+      }
+
+      /* Right Column: Tech-Noir Assembly-Line Swarm Card */
+      .right {
+        position: relative;
+        z-index: 2;
+      }
+
+      .swarm-card {
+        border-radius: 20px;
+        border: 1px solid rgba(167, 139, 250, 0.42);
+        background: linear-gradient(160deg, rgba(13, 19, 38, 0.96), rgba(6, 10, 20, 0.98));
+        box-shadow:
+          0 24px 64px rgba(0, 0, 0, 0.65),
+          0 0 38px rgba(139, 92, 246, 0.18);
+        padding: 22px;
+      }
+
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 14px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      }
+
+      .card-title {
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #e2e8f0;
+      }
+
+      .hash-pill {
+        padding: 4px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(167, 139, 250, 0.45);
+        background: rgba(139, 92, 246, 0.18);
+        color: #ddd6fe;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .contract-box {
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(34, 211, 238, 0.25);
+        background: rgba(8, 145, 178, 0.08);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+        color: #a5f3fc;
+      }
+
+      .tasks-list {
+        margin-top: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .task-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 11px 13px;
+        border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        background: rgba(15, 23, 42, 0.72);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12.5px;
+      }
+
+      .task-left {
+        color: #f1f5f9;
+        font-weight: 600;
+      }
+
+      .task-hash {
+        color: #c4b5fd;
+      }
+
+      .task-status-ok {
+        color: #34d399;
+        font-weight: 700;
+      }
+
+      .task-status-failover {
+        color: #fbbf24;
+        font-weight: 700;
+      }
+
+      .reassemble-bar {
+        margin-top: 14px;
+        padding: 11px 14px;
+        border-radius: 12px;
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        background: rgba(16, 185, 129, 0.12);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #6ee7b7;
+      }
+
+      .tier-strip {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        justify-content: space-between;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11.5px;
+        color: #94a3b8;
+      }
+
+      .tier-strip strong {
+        color: #fbbf24;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="canvas">
+      <div class="grid-overlay"></div>
+      <div class="frame-border"></div>
+
+      <!-- Left Column -->
+      <div class="left">
+        <div>
+          <div class="top-pill">
+            <span class="dot"></span>
+            <span>LOCAL-FIRST · E2E AES-256-GCM · ZERO PERSONAL DATA</span>
+          </div>
+
+          <div class="brand-row">
+            <img class="logo" src="./logo.png" alt="Synd AI Logo" />
+            <div>
+              <div class="wordmark">
+                Synd AI<span class="version-badge">v0.1.0</span>
+              </div>
+              <div class="subtitle-tag">Decentralized Vibe Coding · The Developers’ Syndicate</div>
+            </div>
+          </div>
+
+          <h1 class="headline">
+            One Machine is a Tool.<br />
+            The Syndicate is a Weapon.
+          </h1>
+
+          <p class="desc">
+            Free, privacy-first Cursor &amp; Copilot alternative built with Tauri v2, Rust &amp; Ollama.
+            Run AI 100% locally or pool idle compute in an encrypted micro-task assembly line.
+          </p>
+        </div>
+
+        <div class="pills-row">
+          <span class="meta-pill">macOS · Windows · Linux</span>
+          <span class="meta-pill">0 SYND Local</span>
+          <span class="meta-pill">ECDH P-256 E2E</span>
+          <span class="meta-pill repo">github.com/willmartAQE/syndAI</span>
+        </div>
+      </div>
+
+      <!-- Right Column -->
+      <div class="right">
+        <div class="swarm-card">
+          <div class="card-head">
+            <span class="card-title">Swarm Assembly Line</span>
+            <span class="hash-pill">#a1b2c3d4</span>
+          </div>
+
+          <div class="contract-box">
+            Foreman Shared Contract · 0 SYND Local
+          </div>
+
+          <div class="tasks-list">
+            <div class="task-row">
+              <span class="task-left"><span class="task-hash">[#a1b2c3d4-1]</span> Core · Tier S</span>
+              <span class="task-status-ok">✓ E2E</span>
+            </div>
+            <div class="task-row">
+              <span class="task-left"><span class="task-hash">[#a1b2c3d4-2]</span> API · Tier A</span>
+              <span class="task-status-ok">✓ E2E</span>
+            </div>
+            <div class="task-row">
+              <span class="task-left"><span class="task-hash">[#a1b2c3d4-3]</span> Guards · Tier B</span>
+              <span class="task-status-failover">↻ auto-failover</span>
+            </div>
+          </div>
+
+          <div class="reassemble-bar">
+            ✓ Reassembled locally on your Ollama · 0 SYND
+          </div>
+
+          <div class="tier-strip">
+            <span><strong>S</strong> +0.20</span>
+            <span><strong>A</strong> +0.15</span>
+            <span><strong>B</strong> +0.10</span>
+            <span><strong>C</strong> +0.05 SYND/min</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
+

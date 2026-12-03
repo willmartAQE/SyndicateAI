@@ -25,6 +25,24 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="./docs/screenshots/2.png" alt="Synd AI — Live Local Code Generation & Code Workspace" width="100%" />
+</p>
+
+| Workspace & Live Compute Power | Built-In Tutorial & Manifesto |
+| :---: | :---: |
+| <img src="./docs/screenshots/1.png" alt="3-Column Workspace & Live Compute Power" width="100%" /> | <img src="./docs/screenshots/3.png" alt="Developers' Syndicate Manifesto" width="100%" /> |
+| **Beginner's Guide & Deep Loop** | **Tiered Credit Rates & Settlement** |
+| <img src="./docs/screenshots/4.png" alt="Beginner Guide to Workspace & Deep Loop" width="100%" /> | <img src="./docs/screenshots/5.png" alt="Tiered Time-for-Compute Credit Rates" width="100%" /> |
+
+<p align="center">
+  <img src="./docs/screenshots/6.png" alt="Local / Auto / Net / Assembly-Line Swarm Routing Guide" width="75%" />
+</p>
+
+---
+
 ## Privacy & Zero Personal Data Guarantee
 
 Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute capacity is ever shared — **never personal data**.
