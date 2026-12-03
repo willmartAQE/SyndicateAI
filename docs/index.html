@@ -1183,11 +1183,19 @@
           <strong>Synd AI</strong> &middot; Copyright &copy; 2026 Luca Perini &middot;
           <span data-i18n="footLicense">PolyForm Noncommercial License 1.0.0</span>
         </div>
+        <div
+          id="unique-visitors-badge"
+          style="display:inline-flex;align-items:center;gap:8px;padding:4px 11px;border-radius:999px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.03);font-size:12px;"
+        >
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span data-i18n="footVisitors">Unique Visitors:</span>
+          <strong id="unique-visitors-count" class="mono">—</strong>
+        </div>
         <div class="foot-links">
           <a href="https://github.com/willmartAQE/syndAI" target="_blank" rel="noreferrer">GitHub Repo</a>
           <a href="https://github.com/willmartAQE/syndAI/blob/main/README.md" target="_blank" rel="noreferrer">README</a>
-          <a href="https://github.com/willmartAQE/syndAI/blob/main/LICENSE" target="_blank" rel="noreferrer">LICENSE</a>
-          <a href="https://github.com/willmartAQE/syndAI/blob/main/NOTICE" target="_blank" rel="noreferrer">NOTICE</a>
+          <a href="./LICENSE.txt" target="_blank" rel="noreferrer">LICENSE</a>
+          <a href="./NOTICE.txt" target="_blank" rel="noreferrer">NOTICE</a>
         </div>
       </div>
     </footer>
@@ -1280,6 +1288,7 @@
           instFullGuide: 'Need step-by-step system prerequisites (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Read the full per-OS setup guide on GitHub →',
           footLicense: 'PolyForm Noncommercial License 1.0.0',
+          footVisitors: 'Unique Visitors:',
         },
         it: {
           navManifesto: 'Manifesto',
@@ -1358,6 +1367,7 @@
           instFullGuide: 'Ti servono i comandi completi per i requisiti (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Leggi la guida completa per singolo OS su GitHub →',
           footLicense: 'Licenza PolyForm Noncommercial 1.0.0',
+          footVisitors: 'Visitatori Unici:',
         },
       };
 
@@ -1623,8 +1633,37 @@
         });
       }
 
+      async function loadUniqueVisitors() {
+        const countEl = document.getElementById('unique-visitors-count');
+        if (!countEl) return;
+        const storageKey = 'synd_ai_unique_visitor_v1';
+        const base = 'https://abacus.jasoncameron.dev';
+        const path = 'willmartaqe-syndai/unique-visitors';
+        let seen = false;
+        try {
+          seen = localStorage.getItem(storageKey) === '1';
+        } catch (_) {}
+        try {
+          let res = await fetch(`${base}/${seen ? 'get' : 'hit'}/${path}`);
+          if (res.status === 404 && seen) {
+            res = await fetch(`${base}/hit/${path}`);
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          if (typeof data.value === 'number') {
+            countEl.textContent = data.value.toLocaleString();
+            if (!seen) {
+              try {
+                localStorage.setItem(storageKey, '1');
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
+
       renderOs('mac');
       renderLang('en');
+      loadUniqueVisitors();
     </script>
   </body>
 </html>
