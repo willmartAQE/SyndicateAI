@@ -196,7 +196,7 @@ cd SyndicateAI
 npm run install:all
 ```
 This installs root frontend/Tauri dependencies, installs coordination server dependencies (`server/`), and creates **`Syndicate AI.app`** on your Desktop (`~/Desktop/Syndicate AI.app`).
-- Double-clicking `~/Desktop/Syndicate AI.app` automatically starts the local coordination server on port `3001` (if not already listening) and launches Syndicate AI (in dev mode if no release binary has been built yet).
+- Double-clicking `~/Desktop/Syndicate AI.app` connects directly to the default public coordinator (`https://synd-ai-wm-01.fly.dev`) and launches Syndicate AI (the compiled release binary if built, or dev mode otherwise).
 - To build the standalone macOS release `.app` and link it to the Desktop launcher in one command:
   ```bash
   npm run install:desktop -- --build
@@ -277,7 +277,7 @@ npm run install:all
 This installs root and `server/` dependencies and automatically creates:
 - Desktop shortcut: `Desktop\Syndicate AI.lnk`
 - Start Menu shortcut: `Start Menu\Programs\Syndicate AI.lnk`
-- Hidden launcher scripts in `%USERPROFILE%\.synd-ai\` (`synd-ai-launch.ps1` and `synd-ai-launch.vbs`) that start the local coordination server on port `3001` before opening Syndicate AI.
+- Hidden launcher scripts in `%USERPROFILE%\.synd-ai\` (`synd-ai-launch.ps1` and `synd-ai-launch.vbs`) that launch Syndicate AI (already preconfigured for `https://synd-ai-wm-01.fly.dev`).
 
 To compile the native release `.exe` and refresh the shortcuts:
 ```powershell
@@ -399,7 +399,7 @@ npm run install:all
 This installs root and `server/` dependencies and creates:
 - Desktop launcher: `~/Desktop/synd-ai.desktop`
 - Application Menu entry: `~/.local/share/applications/synd-ai.desktop`
-- Helper script: `~/.synd-ai/synd-ai-launch.sh` (auto-starts the local coordinator on port `3001` before launching Syndicate AI)
+- Helper script: `~/.synd-ai/synd-ai-launch.sh` (launches Syndicate AI preconfigured for the public coordinator `https://synd-ai-wm-01.fly.dev`)
 
 > **GNOME / Ubuntu Note:** If double-clicking `synd-ai.desktop` on your Desktop opens it as text or asks for permission, right-click the icon and choose **Allow Launching**.
 
@@ -412,15 +412,23 @@ npm run install:desktop -- --build
 
 ## Running Syndicate AI
 
-### Option 1: Start Everything with One Command (Server + Tauri Desktop App)
+By default, every new installation connects automatically to the public SYND coordinator (**`https://synd-ai-wm-01.fly.dev`**) so nodes across macOS, Windows, and Linux see each other immediately.
+
+### Option 1: Launch Connected to the Public Network
+```bash
+npm run tauri:dev
+```
+(Or double-click the Desktop shortcut created by `npm run install:desktop -- --build`.)
+
+### Option 2: Local Testing / Self-Hosting (Server + Tauri Desktop App)
 ```bash
 npm run dev:all
 ```
 This launches simultaneously:
-- The **SYND Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
-- The **Syndicate AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
+- The local **SYND Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
+- The **Syndicate AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`) — set **Settings → SYND Coordination Server URL** to `http://localhost:3001` (or pass `VITE_SYND_SERVER_URL=http://localhost:3001`) to point the client to your local server.
 
-### Option 2: Separate Terminals
+### Option 3: Separate Terminals (Local Server + Desktop Client)
 Terminal 1 — Coordination server:
 ```bash
 npm run dev:server
@@ -567,7 +575,7 @@ SyndicateAI/
 
 - **"Ollama not detected" banner**: Make sure the Ollama service is running (`ollama serve` or launch the Ollama desktop app) and reachable at `http://localhost:11434`.
 - **Model not found**: Run `ollama pull codellama:7b` (or another coding model) and click **Retry** in the app, **or** switch the routing selector to **Auto**, **Net**, or **Swarm** to route your prompt to live SYND Network workers that host the model.
-- **Coordination server offline**: Ensure `npm run dev:server` is running on port `3001` (verify `http://localhost:3001/health`), or update the Server URL inside **Settings**.
+- **Coordination server offline**: By default, the app uses `https://synd-ai-wm-01.fly.dev` (check `https://synd-ai-wm-01.fly.dev/health`). If you switched **Settings** to a local/self-hosted server, ensure `npm run dev:server` is running on port `3001` (verify `http://localhost:3001/health`) or update the Server URL inside **Settings**.
 - **`better-sqlite3` fails to install or compile**: Use **Node.js 20 LTS** or **22 LTS** so prebuilt binaries are downloaded automatically; if using a newer/non-LTS Node version, ensure **Python 3** and a C/C++ compiler (`xcode-select --install` on macOS, Visual Studio "Desktop development with C++" on Windows, `build-essential python3` on Linux) are installed.
 - **`rustc` or `cargo` command not found**: After installing Rust via `rustup`, run `source "$HOME/.cargo/env"` (macOS/Linux) or close and reopen PowerShell/Terminal (Windows).
 - **Linux build fails on WebKitGTK / GTK headers**: Tauri v2 requires `libwebkit2gtk-4.1-dev` (not `4.0`). Re-run the `apt` / `dnf` / `pacman` dependency command in the Linux section above.

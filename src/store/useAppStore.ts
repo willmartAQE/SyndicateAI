@@ -68,7 +68,7 @@ const STORAGE_KEYS = {
 const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SYND_SERVER_URL
     ?.trim()
-    .replace(/\/+$/, '') || 'http://localhost:3001';
+    .replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
 
 function readStorage(key: string, fallback: string): string {
   try {
@@ -1725,7 +1725,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
     const prevServer = get().serverUrl;
-    const cleanServer = serverUrl.trim().replace(/\/+$/, '') || 'http://localhost:3001';
+    const cleanServer =
+      serverUrl.trim().replace(/\/+$/, '') || DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL;
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
     const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
     const serverChanged = cleanServer !== prevServer;

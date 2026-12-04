@@ -9,8 +9,7 @@ const __dirname = path.dirname(__filename);
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const HOME_DIR = os.homedir();
 const HELPER_DIR = path.join(HOME_DIR, '.synd-ai');
-const NODE_BIN = process.execPath;
-const NODE_BIN_DIR = path.dirname(NODE_BIN);
+const NODE_BIN_DIR = path.dirname(process.execPath);
 const IS_OPTIONAL = process.argv.includes('--optional');
 
 // Se passato `--build`, compila prima il binario nativo release di Tauri
@@ -111,14 +110,8 @@ function installMacShortcut(desktopDir) {
 export PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 PROJECT_DIR="${PROJECT_DIR}"
-NODE_BIN="${NODE_BIN}"
 RELEASE_BIN="${releaseBin}"
 DIRECT_BIN="${directCargoBin}"
-
-if ! /usr/sbin/lsof -iTCP:3001 -sTCP:LISTEN -t >/dev/null 2>&1; then
-  nohup "$NODE_BIN" "$PROJECT_DIR/server/index.js" >/tmp/synd-ai-server.log 2>&1 &
-  sleep 0.6
-fi
 
 if [ -x "$RELEASE_BIN" ]; then
   exec "$RELEASE_BIN"
@@ -151,13 +144,7 @@ function installLinuxShortcut(desktopDir) {
   const scriptBody = `#!/usr/bin/env bash
 export PATH="${NODE_BIN_DIR}:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 PROJECT_DIR="${PROJECT_DIR}"
-NODE_BIN="${NODE_BIN}"
 RELEASE_BIN="${releaseBin}"
-
-if ! ss -ltn 2>/dev/null | grep -q ':3001 ' && ! lsof -iTCP:3001 -sTCP:LISTEN -t >/dev/null 2>&1; then
-  nohup "$NODE_BIN" "$PROJECT_DIR/server/index.js" >/tmp/synd-ai-server.log 2>&1 &
-  sleep 0.6
-fi
 
 if [ -x "$RELEASE_BIN" ]; then
   exec "$RELEASE_BIN"
@@ -209,25 +196,8 @@ function installWindowsShortcut(desktopDir) {
   const psLauncherPath = path.join(HELPER_DIR, 'synd-ai-launch.ps1');
   const vbsLauncherPath = path.join(HELPER_DIR, 'synd-ai-launch.vbs');
   const releaseExe = path.join(PROJECT_DIR, 'src-tauri', 'target', 'release', 'synd-ai.exe');
-  const serverScript = path.join(PROJECT_DIR, 'server', 'index.js');
 
   const psScript = `$ErrorActionPreference = 'SilentlyContinue'
-$portOpen = $false
-try {
-  $client = New-Object System.Net.Sockets.TcpClient
-  $iar = $client.BeginConnect('127.0.0.1', 3001, $null, $null)
-  if ($iar.AsyncWaitHandle.WaitOne(250, $false)) {
-    $client.EndConnect($iar)
-    $portOpen = $true
-  }
-  $client.Close()
-} catch {}
-
-if (-not $portOpen) {
-  Start-Process -FilePath '${NODE_BIN.replace(/'/g, "''")}' -ArgumentList '"${serverScript.replace(/'/g, "''")}"' -WindowStyle Hidden
-  Start-Sleep -Milliseconds 600
-}
-
 if (Test-Path '${releaseExe.replace(/'/g, "''")}') {
   Start-Process -FilePath '${releaseExe.replace(/'/g, "''")}'
 } else {

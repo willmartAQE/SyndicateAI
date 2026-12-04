@@ -221,7 +221,7 @@ export const SettingsModal: React.FC = () => {
                     type="url"
                     value={draftServerUrl}
                     onChange={(e) => setDraftServerUrl(e.target.value)}
-                    placeholder="http://localhost:3001"
+                    placeholder="https://synd-ai-wm-01.fly.dev"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
                 </div>

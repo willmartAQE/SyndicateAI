@@ -199,7 +199,7 @@ interface PendingSwarmRequest {
 
 class SyndNetworkClient {
   private ws: WebSocket | null = null;
-  private serverUrl = 'http://localhost:3001';
+  private serverUrl = 'https://synd-ai-wm-01.fly.dev';
   private reconnectTimer: number | null = null;
   private disposed = false;
   private handlers: NetworkSnapshotHandlers | null = null;
@@ -225,7 +225,7 @@ class SyndNetworkClient {
   private requesterDecryptQueues = new Map<string, Promise<void>>();
 
   connect(serverUrl: string, handlers: NetworkSnapshotHandlers): () => void {
-    this.serverUrl = serverUrl.replace(/\/+$/, '') || 'http://localhost:3001';
+    this.serverUrl = serverUrl.replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
     this.handlers = handlers;
     this.disposed = false;
 
