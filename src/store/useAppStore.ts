@@ -1282,7 +1282,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }));
       } catch (err) {
         const t = TRANSLATIONS[get().language];
-        const errMsg = err instanceof Error ? err.message : t.chat.unexpectedError;
+        const errMsg = extractErrorMessage(err, t.chat.unexpectedError);
 
         set((state) => ({
           messages: [
@@ -1290,7 +1290,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             {
               id: `err-${Date.now()}`,
               role: 'assistant',
-              content: `${errMsg}\n\n*${t.chat.syndFallbackNote}*`,
+              content: `${errMsg}\n\n${t.chat.syndFallbackNote}`,
               timestamp: Date.now(),
               isError: true,
             },
@@ -1554,12 +1554,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }));
     } catch (err) {
       const t = TRANSLATIONS[get().language];
-      const errMsg = err instanceof Error ? err.message : t.chat.unexpectedError;
+      const errMsg = extractErrorMessage(err, t.chat.unexpectedError);
 
       const errorMessage: ChatMessage = {
         id: `err-${Date.now()}`,
         role: 'assistant',
-        content: `${errMsg}\n\n*${t.chat.syndFallbackNote}*`,
+        content: `${errMsg}\n\n${t.chat.syndFallbackNote}`,
         timestamp: Date.now(),
         isError: true,
       };

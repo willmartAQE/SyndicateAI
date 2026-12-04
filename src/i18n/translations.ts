@@ -345,7 +345,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       e2eShortBadge: 'E2E',
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
       syndFallbackNote:
-        "Nota SYND: nella versione completa del protocollo, se il modello non è disponibile in locale, la richiesta viene instradata verso i nodi Tier S/A della rete SYND.",
+        'Suggerimento: scegli un modello con badge Rete (ospitato da altri nodi online), passa a modalità Auto/Locale, oppure verifica che il nodo worker abbia RAM/Ollama pronti per quel modello.',
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',
@@ -676,7 +676,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       e2eShortBadge: 'E2E',
       unexpectedError: 'Unexpected error while generating with Ollama.',
       syndFallbackNote:
-        'SYND Note: in the full protocol release, if a model is missing locally, the task will be routed to Tier S/A nodes on the SYND network.',
+        'Tip: pick a model with a Net badge (hosted by other online nodes), switch to Auto/Local mode, or verify that the worker node has enough RAM and Ollama ready for that model.',
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',

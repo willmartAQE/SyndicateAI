@@ -55,7 +55,8 @@ export const ChatInterface: React.FC = () => {
     selectedModel,
     models,
     networkModels,
-    networkStats,
+    nodeId,
+    leaderboard,
     ollamaStatus,
     sendPrompt,
     stopGeneration,
@@ -106,7 +107,10 @@ export const ChatInterface: React.FC = () => {
     { value: 'swarm', label: t.routingSwarm },
   ];
 
-  const readyWorkerCount = networkStats.readyWorkerNodes ?? 0;
+  const remoteReadyWorkers = leaderboard.filter(
+    (entry) => entry.nodeId !== nodeId && entry.isOnline && entry.workerReady
+  );
+  const readyWorkerCount = remoteReadyWorkers.length;
 
   const loopLevels: Array<{ value: DeepLoopLevel; label: string }> = [
     { value: 'off', label: t.deepLoopOff },
@@ -167,11 +171,15 @@ export const ChatInterface: React.FC = () => {
         >
           {modelOptions.map((name) => {
             const installed = models.some((m) => m.name === name);
-            const netInfo = networkModels.find((nm) => nm.name === name);
+            const remoteCount = remoteReadyWorkers.filter((entry) =>
+              (entry.models || []).some(
+                (m) => m === name || (!name.includes(':') && m.startsWith(`${name}:`))
+              )
+            ).length;
             const badges: string[] = [];
             if (installed) badges.push(t.localBadge);
-            if (netInfo && netInfo.workerCount > 0) {
-              badges.push(t.networkBadge(netInfo.workerCount));
+            if (remoteCount > 0) {
+              badges.push(t.networkBadge(remoteCount));
             }
             return (
               <option key={name} value={name}>
