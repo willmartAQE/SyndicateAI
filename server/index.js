@@ -2502,8 +2502,8 @@ app.get('/nodes/:id', (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[Synd AI Server] Coordinatore attivo su http://${HOST}:${PORT}`);
-  console.log(`[Synd AI Server] WebSocket attivo su ws://${HOST}:${PORT}/ws`);
-  console.log(`[Synd AI Server] Database SQLite: ${dbPath}`);
+  console.log(`[Syndicate AI Server] Coordinatore attivo su http://${HOST}:${PORT}`);
+  console.log(`[Syndicate AI Server] WebSocket attivo su ws://${HOST}:${PORT}/ws`);
+  console.log(`[Syndicate AI Server] Database SQLite: ${dbPath}`);
 });
 

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="./logo.png" alt="Synd AI Logo" width="260" />
+  <img src="./logo.png" alt="Syndicate AI Logo" width="260" />
 </p>
 
-<h1 align="center">Synd AI — Decentralized Vibe Coding</h1>
+<h1 align="center">Syndicate AI — Decentralized Vibe Coding</h1>
 
 <p align="center">
   <em>SYND: The Alliance They Can’t Control. One Machine is a Tool. The Syndicate is a Weapon.</em>
@@ -10,7 +10,7 @@
 
 ---
 
-**Synd AI** is a cross-platform desktop application (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React 18**, **Rust**, **Node.js**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
+**Syndicate AI** is a cross-platform desktop application (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React 18**, **Rust**, **Node.js**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
 
 ---
 
@@ -28,7 +28,7 @@
 ## Screenshots
 
 <p align="center">
-  <img src="./docs/screenshots/2.png" alt="Synd AI — Live Local Code Generation & Code Workspace" width="100%" />
+  <img src="./docs/screenshots/2.png" alt="Syndicate AI — Live Local Code Generation & Code Workspace" width="100%" />
 </p>
 
 | Workspace & Live Compute Power | Built-In Tutorial & Manifesto |
@@ -45,9 +45,9 @@
 
 ## Privacy & Zero Personal Data Guarantee
 
-Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute capacity is ever shared — **never personal data**.
+Syndicate AI is built around **Privacy-by-Design**. Only anonymous hardware compute capacity is ever shared — **never personal data**.
 
-### What Synd AI NEVER Collects, Reads, or Stores
+### What Syndicate AI NEVER Collects, Reads, or Stores
 - **Zero personal identity**: No accounts, no emails, no names, no phone numbers, no OS user/hostname reading (even the Rust backend never reads `System::host_name()`).
 - **Zero IP or network tracking**: The coordination server never logs or stores client IP addresses, cookies, or telemetry trackers.
 - **Local vs Network Privacy**: In **Local** mode (or **Auto** when the model is installed locally), prompts, chat history, and generated code stay **100% local** on your machine via Ollama. When using **SYND Network** or **Parallel Swarm** routing, prompts and streaming tokens are **End-to-End encrypted** (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`) between the requester and each anonymous worker—the coordinator only relays opaque ciphertext with zero prompt persistence.
@@ -61,7 +61,7 @@ Synd AI is built around **Privacy-by-Design**. Only anonymous hardware compute c
 
 ## How the Distributed Assembly Line Works (Dynamic Swarm)
 
-When you select **Swarm** routing, Synd AI turns your machine and the connected community into a coordinated software factory instead of sending your whole project to a single remote machine:
+When you select **Swarm** routing, Syndicate AI turns your machine and the connected community into a coordinated software factory instead of sending your whole project to a single remote machine:
 
 ```text
 User Prompt
@@ -89,7 +89,7 @@ User Prompt
 ### Stage 2 — Privacy-Isolated Micro-Tasks & Auto-Failover (`swarm`)
 - Each live worker node receives **only its assigned micro-task and the Shared Contract**, encrypted end-to-end (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`). **No remote worker ever sees your entire codebase or unrelated modules.**
 - **Automatic Failover Reassignment**: If a worker disconnects, times out, or errors mid-execution, the coordinator immediately emits `swarm-subtask-reassigned`, dispatches that micro-task to a standby worker (generating a fresh ephemeral E2E keypair for the replacement job), completes the build without losing the rest of the Swarm, and awards **`0 SYND`** to the dropped node.
-- **Local Assembly-Line Fallback**: If no remote workers are online (`0` remote nodes), Synd AI runs the decomposed micro-tasks sequentially on your own local Ollama (`0 SYND`) so you can test and use the full blueprint workflow solo.
+- **Local Assembly-Line Fallback**: If no remote workers are online (`0` remote nodes), Syndicate AI runs the decomposed micro-tasks sequentially on your own local Ollama (`0 SYND`) so you can test and use the full blueprint workflow solo.
 
 ### Stage 3 — Local Reassembly on Your Machine (`synthesize`)
 - Completed micro-tasks return tagged with their hashes, are sorted in blueprint order, and are **reassembled into a single unified solution directly on your machine's Ollama (`0 SYND`)** whenever local Ollama is available — ensuring only your machine ever holds the finished project.
@@ -111,7 +111,7 @@ User Prompt
 
 ## System Requirements Overview
 
-| Requirement | Recommended Version | Purpose in Synd AI |
+| Requirement | Recommended Version | Purpose in Syndicate AI |
 | :--- | :--- | :--- |
 | **Git** | Latest | Clone the repository and manage updates |
 | **Node.js & npm** | `>= 18` (**v20 LTS** or **v22 LTS** recommended) | Builds the React/Vite UI, runs Tauri CLI, and executes the Node.js coordination server (`server/`). LTS versions provide prebuilt `better-sqlite3` binaries (otherwise Python 3 + C/C++ build tools are required to compile it from source). |
@@ -136,7 +136,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Detailed Installation by Operating System
 
-Follow the section for your operating system to install all system requirements, runtime dependencies, and **Synd AI** from scratch.
+Follow the section for your operating system to install all system requirements, runtime dependencies, and **Syndicate AI** from scratch.
 
 ### macOS (Apple Silicon & Intel — macOS 10.15+)
 
@@ -189,14 +189,14 @@ cargo --version
 ollama --version
 ```
 
-#### 7. Clone & Install Synd AI
+#### 7. Clone & Install Syndicate AI
 ```bash
 git clone https://github.com/willmartAQE/syndAI.git
 cd syndAI
 npm run install:all
 ```
-This installs root frontend/Tauri dependencies, installs coordination server dependencies (`server/`), and creates **`Synd AI.app`** on your Desktop (`~/Desktop/Synd AI.app`).
-- Double-clicking `~/Desktop/Synd AI.app` automatically starts the local coordination server on port `3001` (if not already listening) and launches Synd AI (in dev mode if no release binary has been built yet).
+This installs root frontend/Tauri dependencies, installs coordination server dependencies (`server/`), and creates **`Syndicate AI.app`** on your Desktop (`~/Desktop/Syndicate AI.app`).
+- Double-clicking `~/Desktop/Syndicate AI.app` automatically starts the local coordination server on port `3001` (if not already listening) and launches Syndicate AI (in dev mode if no release binary has been built yet).
 - To build the standalone macOS release `.app` and link it to the Desktop launcher in one command:
   ```bash
   npm run install:desktop -- --build
@@ -268,16 +268,16 @@ cargo --version
 ollama --version
 ```
 
-#### 8. Clone & Install Synd AI
+#### 8. Clone & Install Syndicate AI
 ```powershell
 git clone https://github.com/willmartAQE/syndAI.git
 cd syndAI
 npm run install:all
 ```
 This installs root and `server/` dependencies and automatically creates:
-- Desktop shortcut: `Desktop\Synd AI.lnk`
-- Start Menu shortcut: `Start Menu\Programs\Synd AI.lnk`
-- Hidden launcher scripts in `%USERPROFILE%\.synd-ai\` (`synd-ai-launch.ps1` and `synd-ai-launch.vbs`) that start the local coordination server on port `3001` before opening Synd AI.
+- Desktop shortcut: `Desktop\Syndicate AI.lnk`
+- Start Menu shortcut: `Start Menu\Programs\Syndicate AI.lnk`
+- Hidden launcher scripts in `%USERPROFILE%\.synd-ai\` (`synd-ai-launch.ps1` and `synd-ai-launch.vbs`) that start the local coordination server on port `3001` before opening Syndicate AI.
 
 To compile the native release `.exe` and refresh the shortcuts:
 ```powershell
@@ -390,7 +390,7 @@ cargo --version
 ollama --version
 ```
 
-#### 6. Clone & Install Synd AI
+#### 6. Clone & Install Syndicate AI
 ```bash
 git clone https://github.com/willmartAQE/syndAI.git
 cd syndAI
@@ -399,7 +399,7 @@ npm run install:all
 This installs root and `server/` dependencies and creates:
 - Desktop launcher: `~/Desktop/synd-ai.desktop`
 - Application Menu entry: `~/.local/share/applications/synd-ai.desktop`
-- Helper script: `~/.synd-ai/synd-ai-launch.sh` (auto-starts the local coordinator on port `3001` before launching Synd AI)
+- Helper script: `~/.synd-ai/synd-ai-launch.sh` (auto-starts the local coordinator on port `3001` before launching Syndicate AI)
 
 > **GNOME / Ubuntu Note:** If double-clicking `synd-ai.desktop` on your Desktop opens it as text or asks for permission, right-click the icon and choose **Allow Launching**.
 
@@ -410,7 +410,7 @@ npm run install:desktop -- --build
 
 ---
 
-## Running Synd AI
+## Running Syndicate AI
 
 ### Option 1: Start Everything with One Command (Server + Tauri Desktop App)
 ```bash
@@ -418,7 +418,7 @@ npm run dev:all
 ```
 This launches simultaneously:
 - The **SYND Coordination Server** on `http://localhost:3001` (WebSocket at `ws://localhost:3001/ws`)
-- The **Synd AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
+- The **Syndicate AI Tauri Desktop App** (Vite dev server on `http://localhost:1420`)
 
 ### Option 2: Separate Terminals
 Terminal 1 — Coordination server:
@@ -512,7 +512,7 @@ The coordination server ([server/index.js](./server/index.js)) classifies each r
 syndAI/
 ├── LICENSE                                # PolyForm Noncommercial License 1.0.0
 ├── NOTICE                                 # Copyright, anti-commercial & trademark notice
-├── logo.png                               # High-resolution Synd AI logo
+├── logo.png                               # High-resolution Syndicate AI logo
 ├── package.json                           # Root scripts and frontend/Tauri dependencies
 ├── vite.config.ts                         # Vite configuration (port 1420)
 ├── tailwind.config.js                     # Tailwind CSS configuration (Dark Mode)
@@ -579,7 +579,7 @@ syndAI/
 ## License & Intellectual Property
 
 - **License**: **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`Copyright (c) 2026 Luca Perini` — see [NOTICE](./NOTICE)).
-- **Permitted**: Reading, inspecting, compiling, modifying, and running **Synd AI** for personal, educational, research, and strictly non-commercial purposes.
+- **Permitted**: Reading, inspecting, compiling, modifying, and running **Syndicate AI** for personal, educational, research, and strictly non-commercial purposes.
 - **Prohibited without a written commercial license**: Selling, reselling, commercial hosting/SaaS, commercial redistribution, bundling into paid products, or monetizing derivative works.
-- **Brand & Trademarks**: As stated in [NOTICE](./NOTICE), all rights to the **Synd AI** / **SYND** names, slogan, and visual assets (`logo.png`, `public/logo.png`, `src-tauri/icons/*`) are strictly reserved.
+- **Brand & Trademarks**: As stated in [NOTICE](./NOTICE), all rights to the **Syndicate AI** / **SYND** names, slogan, and visual assets (`logo.png`, `public/logo.png`, `src-tauri/icons/*`) are strictly reserved.
 

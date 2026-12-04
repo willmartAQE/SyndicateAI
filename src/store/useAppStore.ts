@@ -1484,7 +1484,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           passPrompt: refinePrompt,
           phase: 'refine',
           passNumber: cycle + 1,
-          systemOverride: `You are Synd AI performing a surgical code refinement. Output ONLY the corrected fenced markdown code block followed by 1-2 concise sentences in ${replyLanguage}.`,
+          systemOverride: `You are Syndicate AI performing a surgical code refinement. Output ONLY the corrected fenced markdown code block followed by 1-2 concise sentences in ${replyLanguage}.`,
           temperature: 0.15,
           maxTokens: 1280,
           emitStream: true,

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permessi base per la finestra principale di Synd AI",
+  "description": "Permessi base per la finestra principale di Syndicate AI",
   "windows": ["main"],
   "permissions": [
     "core:default"

@@ -1,4 +1,4 @@
-# Configurazione Fly.io per il Coordinatore Pubblico SYND AI (HTTPS + WSS + SQLite persistente)
+# Configurazione Fly.io per il Coordinatore Pubblico Syndicate AI (HTTPS + WSS + SQLite persistente)
 # Nota: usa una singola macchina (--ha=false) cosi' tutti i worker WebSocket e SQLite vivono sullo stesso nodo.
 
 app = "synd-ai-wm-01"

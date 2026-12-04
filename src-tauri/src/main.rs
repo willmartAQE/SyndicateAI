@@ -699,7 +699,7 @@ async fn generate_code(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             format!(
-                "You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                "You are Syndicate AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
                 explanation_lang
             )
         });
@@ -921,7 +921,7 @@ async fn execute_worker_task(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             format!(
-                "You are Synd AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                "You are Syndicate AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
                 explanation_lang
             )
         });
@@ -1725,7 +1725,7 @@ fn main() {
             stop_sharing_mode
         ])
         .run(tauri::generate_context!())
-        .expect("Errore fatale durante l'avvio di Synd AI");
+        .expect("Errore fatale durante l'avvio di Syndicate AI");
 }
 
 #[cfg(test)]

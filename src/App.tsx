@@ -144,7 +144,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* Splash Screen iniziale con logo Synd AI centrato per ~5 secondi */}
+      {/* Splash Screen iniziale con logo Syndicate AI centrato per ~5 secondi */}
       {showSplash && (
         <SplashScreen durationMs={5000} onComplete={() => setShowSplash(false)} />
       )}
@@ -154,12 +154,12 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-2.5 justify-self-start">
           <img
             src="/logo.png"
-            alt="Synd AI"
+            alt="Syndicate AI"
             className="h-8 w-8 rounded-lg object-contain drop-shadow-[0_0_8px_rgba(139,92,246,0.35)]"
           />
           <div className="flex items-baseline gap-2">
             <h1 className="text-sm font-bold tracking-tight text-white">
-              Synd AI
+              Syndicate AI
             </h1>
             <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline">
               {t.header.subtitle}

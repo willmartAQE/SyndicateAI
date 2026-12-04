@@ -9,7 +9,7 @@ interface SplashScreenProps {
 }
 
 /**
- * Splash screen iniziale centrato (~5 secondi) con il logo Synd AI,
+ * Splash screen iniziale centrato (~5 secondi) con il logo Syndicate AI,
  * il motto ufficiale e la garanzia Zero Personal Data in inglese.
  */
 export const SplashScreen: React.FC<SplashScreenProps> = ({
@@ -46,7 +46,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       <div className="splash-enter relative flex max-w-xl flex-col items-center text-center">
         <img
           src="/logo.png"
-          alt="Synd AI Logo"
+          alt="Syndicate AI Logo"
           className="h-64 w-64 object-contain drop-shadow-[0_0_45px_rgba(139,92,246,0.4)] sm:h-80 sm:w-80"
         />
 
@@ -75,7 +75,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               Zero Personal Data
             </p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
-              SYND AI never reads or stores personal data, IPs, hostnames, prompts, or
+              Syndicate AI never reads or stores personal data, IPs, hostnames, prompts, or
               code. Only anonymous compute capacity is shared.
             </p>
           </div>

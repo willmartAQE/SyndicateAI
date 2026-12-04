@@ -4,7 +4,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "commonjs",
-  "description": "Server di coordinamento Synd AI per registrazione nodi, tiering, heartbeat e crediti",
+  "description": "Server di coordinamento Syndicate AI per registrazione nodi, tiering, heartbeat e crediti",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",

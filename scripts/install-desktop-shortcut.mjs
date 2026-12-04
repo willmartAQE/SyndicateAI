@@ -15,7 +15,7 @@ const IS_OPTIONAL = process.argv.includes('--optional');
 
 // Se passato `--build`, compila prima il binario nativo release di Tauri
 if (process.argv.includes('--build')) {
-  console.log('[Synd AI] Compilazione bundle nativo in corso...');
+  console.log('[Syndicate AI] Compilazione bundle nativo in corso...');
   if (process.platform === 'darwin') {
     execSync('npx tauri build --bundles app', { cwd: PROJECT_DIR, stdio: 'inherit' });
   } else {
@@ -50,7 +50,7 @@ function resolveDesktopDir() {
 }
 
 function installMacShortcut(desktopDir) {
-  const appPath = path.join(desktopDir, 'Synd AI.app');
+  const appPath = path.join(desktopDir, 'Syndicate AI.app');
   const contentsDir = path.join(appPath, 'Contents');
   const macosDir = path.join(contentsDir, 'MacOS');
   const resourcesDir = path.join(contentsDir, 'Resources');
@@ -69,9 +69,9 @@ function installMacShortcut(desktopDir) {
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Synd AI</string>
+  <string>Syndicate AI</string>
   <key>CFBundleDisplayName</key>
-  <string>Synd AI</string>
+  <string>Syndicate AI</string>
   <key>CFBundleIdentifier</key>
   <string>com.syndai.launcher</string>
   <key>CFBundleVersion</key>
@@ -100,7 +100,7 @@ function installMacShortcut(desktopDir) {
     'release',
     'bundle',
     'macos',
-    'Synd AI.app',
+    'Syndicate AI.app',
     'Contents',
     'MacOS',
     'synd-ai'
@@ -139,7 +139,7 @@ fi
     // Ignora errori non bloccanti
   }
 
-  console.log(`[Synd AI] Icona Desktop macOS creata: ${appPath}`);
+  console.log(`[Syndicate AI] Icona Desktop macOS creata: ${appPath}`);
 }
 
 function installLinuxShortcut(desktopDir) {
@@ -172,7 +172,7 @@ fi
   const desktopEntry = `[Desktop Entry]
 Version=1.0
 Type=Application
-Name=Synd AI
+Name=Syndicate AI
 GenericName=Decentralized AI Coding Assistant
 Comment=SYND: The Alliance They Can't Control
 Exec="${launcherPath}"
@@ -200,8 +200,8 @@ Categories=Development;IDE;Utility;
   fs.writeFileSync(appMenuFile, desktopEntry, { mode: 0o755 });
   fs.chmodSync(appMenuFile, 0o755);
 
-  console.log(`[Synd AI] Icona Desktop Linux creata: ${desktopFile}`);
-  console.log(`[Synd AI] Voce menu applicazioni Linux creata: ${appMenuFile}`);
+  console.log(`[Syndicate AI] Icona Desktop Linux creata: ${desktopFile}`);
+  console.log(`[Syndicate AI] Voce menu applicazioni Linux creata: ${appMenuFile}`);
 }
 
 function installWindowsShortcut(desktopDir) {
@@ -244,7 +244,7 @@ shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden
   fs.writeFileSync(vbsLauncherPath, vbsScript, 'utf8');
 
   const icoPath = path.join(PROJECT_DIR, 'src-tauri', 'icons', 'icon.ico');
-  const targets = [path.join(desktopDir, 'Synd AI.lnk')];
+  const targets = [path.join(desktopDir, 'Syndicate AI.lnk')];
 
   if (process.env.APPDATA) {
     const startMenuDir = path.join(
@@ -255,24 +255,24 @@ shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden
       'Programs'
     );
     if (fs.existsSync(startMenuDir)) {
-      targets.push(path.join(startMenuDir, 'Synd AI.lnk'));
+      targets.push(path.join(startMenuDir, 'Syndicate AI.lnk'));
     }
   }
 
   for (const lnkPath of targets) {
-    const psShortcut = `$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsLauncherPath.replace(/'/g, "''")}"'; $s.WorkingDirectory = '${PROJECT_DIR.replace(/'/g, "''")}'; $s.IconLocation = '${icoPath.replace(/'/g, "''")}'; $s.Description = 'Synd AI — Decentralized Vibe Coding'; $s.Save()`;
+    const psShortcut = `$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsLauncherPath.replace(/'/g, "''")}"'; $s.WorkingDirectory = '${PROJECT_DIR.replace(/'/g, "''")}'; $s.IconLocation = '${icoPath.replace(/'/g, "''")}'; $s.Description = 'Syndicate AI — Decentralized Vibe Coding'; $s.Save()`;
     execFileSync('powershell', ['-NoProfile', '-Command', psShortcut], { stdio: 'inherit' });
-    console.log(`[Synd AI] Collegamento Windows creato: ${lnkPath}`);
+    console.log(`[Syndicate AI] Collegamento Windows creato: ${lnkPath}`);
   }
 }
 
 const desktopDir = resolveDesktopDir();
 if (!fs.existsSync(desktopDir)) {
   if (IS_OPTIONAL) {
-    console.warn(`[Synd AI] Cartella Desktop non trovata (${desktopDir}): shortcut saltato.`);
+    console.warn(`[Syndicate AI] Cartella Desktop non trovata (${desktopDir}): shortcut saltato.`);
     process.exit(0);
   }
-  console.error(`[Synd AI] Cartella Desktop non trovata: ${desktopDir}`);
+  console.error(`[Syndicate AI] Cartella Desktop non trovata: ${desktopDir}`);
   process.exit(1);
 }
 
@@ -283,6 +283,6 @@ if (process.platform === 'darwin') {
 } else if (process.platform === 'win32') {
   installWindowsShortcut(desktopDir);
 } else {
-  console.error(`[Synd AI] Piattaforma non supportata per lo shortcut: ${process.platform}`);
+  console.error(`[Syndicate AI] Piattaforma non supportata per lo shortcut: ${process.platform}`);
   process.exit(IS_OPTIONAL ? 0 : 1);
 }

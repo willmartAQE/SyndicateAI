@@ -1,4 +1,4 @@
-// Tipi principali dell'applicazione Synd AI
+// Tipi principali dell'applicazione Syndicate AI
 
 export type Language = 'it' | 'en';
 

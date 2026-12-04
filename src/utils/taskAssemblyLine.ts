@@ -132,7 +132,7 @@ export function buildForemanPrompt(
   const langLabel = language === 'en' ? 'English' : 'Italian';
 
   const systemOverride = [
-    'You are the Synd AI Assembly-Line Foreman.',
+    'You are the Syndicate AI Assembly-Line Foreman.',
     'Decompose the user request into independent, non-overlapping micro-tasks that different worker nodes can build in parallel without seeing each other.',
     'Define a concise "sharedContract" (exact function names, types, interfaces, API endpoints, or data shapes) so all pieces fit together cleanly.',
     'Output STRICT valid JSON only, with NO markdown fences and NO extra prose.',
@@ -350,7 +350,7 @@ export function buildMicrotaskPrompt(
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
 
   const systemOverride = [
-    `You are a Synd AI Assembly-Line Worker executing isolated micro-task #${task.microtaskHash}.`,
+    `You are a Syndicate AI Assembly-Line Worker executing isolated micro-task #${task.microtaskHash}.`,
     'Implement ONLY your assigned component while strictly respecting the Shared Contract.',
     `Output clean, production-ready code inside fenced markdown blocks first, followed by at most 1 concise sentence in ${replyLanguage}.`,
   ].join(' ');
@@ -383,7 +383,7 @@ export function buildReassemblyPrompt(
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
 
   const systemOverride = [
-    `You are the Synd AI Final Assembler for task #${blueprint.taskHash}.`,
+    `You are the Syndicate AI Final Assembler for task #${blueprint.taskHash}.`,
     'Stitch all completed micro-task outputs into one unified, cohesive, bug-free solution with consistent imports, types, and naming.',
     `Output the complete unified code inside fenced markdown blocks first, followed by 1-2 concise sentences in ${replyLanguage}.`,
   ].join(' ');

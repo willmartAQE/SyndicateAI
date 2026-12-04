@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Synd AI",
+  "productName": "Syndicate AI",
   "version": "0.1.0",
   "identifier": "com.syndai.app",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Synd AI — Vibe Coding Decentralizzato",
+        "title": "Syndicate AI — Vibe Coding Decentralizzato",
         "width": 1400,
         "height": 860,
         "minWidth": 1024,

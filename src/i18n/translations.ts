@@ -297,7 +297,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Swarm Parallelo Live (Fan-Out):',
       proportionalSplitTitle: 'Ripartizione potenza & crediti:',
       welcomeMessage:
-        'Ciao! Sono **Synd AI**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
+        'Ciao! Sono **Syndicate AI**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -407,7 +407,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       workerE2eBadge: 'Canale E2E cifrato attivo',
       privacyTitle: 'Zero Dati Personali',
       privacyBody:
-        'SYND AI non legge né registra dati personali, IP, hostname o cronologia. In modalità Locale i prompt restano sul tuo PC; in Rete/Swarm sono cifrati End-to-End (ECDH P-256 + AES-256-GCM) tra te e il worker: il coordinatore vede solo ciphertext.',
+        'Syndicate AI non legge né registra dati personali, IP, hostname o cronologia. In modalità Locale i prompt restano sul tuo PC; in Rete/Swarm sono cifrati End-to-End (ECDH P-256 + AES-256-GCM) tra te e il worker: il coordinatore vede solo ciphertext.',
       leaderboardTitle: 'Leaderboard Nodi Live',
       topCount: (count) => `${count} live`,
       noNodes: 'Nessun nodo attivo live al momento.',
@@ -433,7 +433,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `Invia heartbeat ogni 5s e accumula ${rate.toFixed(2)} Crediti SYND/min (Tier ${tier})`,
       privacyNoticeTitle: 'Garanzia Privacy-by-Design',
       privacyNoticeBody:
-        'Usa un alias anonimo: SYND AI non raccoglie email, IP, nome dispositivo, prompt o codice.',
+        'Usa un alias anonimo: Syndicate AI non raccoglie email, IP, nome dispositivo, prompt o codice.',
       languageLabel: 'Lingua Interfaccia',
       languageIt: 'Italiano',
       languageEn: 'English',
@@ -475,7 +475,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     tutorial: {
       badge: 'GUIDA & MANIFESTO',
-      title: 'Benvenuto nel Sindacato SYND AI',
+      title: 'Benvenuto in Syndicate AI',
       subtitle: 'Tutto quello che ti serve per iniziare: la nostra missione, i Crediti SYND e come far lavorare l’AI.',
       close: 'Chiudi',
       tabManifesto: '1. Manifesto',
@@ -500,7 +500,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         },
       ],
       howIntro:
-        'Synd AI è pensato per essere semplicissimo anche se è la tua prima volta con l’AI locale. La schermata è divisa in tre aree chiare:',
+        'Syndicate AI è pensato per essere semplicissimo anche se è la tua prima volta con l’AI locale. La schermata è divisa in tre aree chiare:',
       howPanels: [
         {
           step: 'Sinistra · Chat & Regia',
@@ -628,7 +628,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Live Parallel Swarm (Fan-Out):',
       proportionalSplitTitle: 'Compute & credit split:',
       welcomeMessage:
-        'Hi! I am **Synd AI**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
+        'Hi! I am **Syndicate AI**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -738,7 +738,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       workerE2eBadge: 'E2E encrypted channel ready',
       privacyTitle: 'Zero Personal Data',
       privacyBody:
-        'SYND AI never collects or stores personal data, IPs, hostnames, or chat history. Local mode stays 100% on-device; Network/Swarm prompts are End-to-End encrypted (ECDH P-256 + AES-256-GCM) so the coordinator only relays ciphertext.',
+        'Syndicate AI never collects or stores personal data, IPs, hostnames, or chat history. Local mode stays 100% on-device; Network/Swarm prompts are End-to-End encrypted (ECDH P-256 + AES-256-GCM) so the coordinator only relays ciphertext.',
       leaderboardTitle: 'Live Nodes Leaderboard',
       topCount: (count) => `${count} live`,
       noNodes: 'No live nodes active right now.',
@@ -764,7 +764,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `Sends a heartbeat every 5s to earn ${rate.toFixed(2)} SYND Credits/min (Tier ${tier})`,
       privacyNoticeTitle: 'Privacy-by-Design Guarantee',
       privacyNoticeBody:
-        'Use an anonymous alias: SYND AI never collects emails, IPs, device names, prompts, or code.',
+        'Use an anonymous alias: Syndicate AI never collects emails, IPs, device names, prompts, or code.',
       languageLabel: 'Interface Language',
       languageIt: 'Italiano',
       languageEn: 'English',
@@ -806,7 +806,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     },
     tutorial: {
       badge: 'GUIDE & MANIFESTO',
-      title: 'Welcome to the SYND AI Syndicate',
+      title: 'Welcome to Syndicate AI',
       subtitle: 'Everything you need to get started: our mission, SYND Credits, and how to generate code.',
       close: 'Close',
       tabManifesto: '1. Manifesto',
@@ -831,7 +831,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         },
       ],
       howIntro:
-        'Synd AI is built to be intuitive even if it is your first time running local AI. The workspace has three clear panels:',
+        'Syndicate AI is built to be intuitive even if it is your first time running local AI. The workspace has three clear panels:',
       howPanels: [
         {
           step: 'Left · Chat & Controls',
