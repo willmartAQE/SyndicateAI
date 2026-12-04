@@ -162,7 +162,7 @@ interface AppStoreState {
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
   recoverSharingAuth: () => Promise<void>;
-  refreshOllama: () => Promise<void>;
+  refreshOllama: (silent?: boolean) => Promise<void>;
   refreshEngineRecommendation: () => Promise<void>;
   applyEngineInstallProgress: (progress: EngineInstallProgress) => void;
   installAndActivateRecommendedEngine: () => Promise<void>;
@@ -568,20 +568,42 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  refreshOllama: async () => {
-    const { ollamaUrl, selectedModel } = get();
-    set({ isCheckingOllama: true });
+  refreshOllama: async (silent = false) => {
+    const {
+      ollamaUrl,
+      selectedModel,
+      networkModels,
+      models: prevModels,
+      ollamaStatus: prevStatus,
+    } = get();
+    if (!silent) {
+      set({ isCheckingOllama: true });
+    }
 
     try {
       const status = await checkOllamaStatus(ollamaUrl);
       if (status.running) {
         const availableModels = await listModels(ollamaUrl).catch(() => []);
+        if (silent) {
+          const prevSig = prevModels.map((m) => m.name).sort().join('\n');
+          const nextSig = availableModels.map((m) => m.name).sort().join('\n');
+          if (status.running !== prevStatus.running || prevSig !== nextSig) {
+            set({
+              ollamaStatus: status,
+              models: availableModels,
+            });
+          }
+          return;
+        }
+
         // Se il modello salvato non e' presente ma ci sono altri modelli, mantiene comunque la selezione oppure suggerisce
         const hasCodellama = availableModels.some((m) => m.name.startsWith('codellama'));
         let nextModel = selectedModel;
+        const availableOnNetwork = networkModels.some((nm) => nm.name === selectedModel);
 
         if (
           availableModels.length > 0 &&
+          !availableOnNetwork &&
           !availableModels.some((m) => m.name === selectedModel || m.name.startsWith(`${selectedModel}:`))
         ) {
           if (hasCodellama) {
@@ -599,6 +621,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           isCheckingOllama: false,
         });
       } else {
+        if (silent) {
+          if (prevStatus.running || prevModels.length > 0) {
+            set({
+              ollamaStatus: status,
+              models: [],
+            });
+          }
+          return;
+        }
         set({
           ollamaStatus: status,
           models: [],
@@ -606,6 +637,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
     } catch {
+      if (silent) {
+        if (prevStatus.running || prevModels.length > 0) {
+          set({
+            ollamaStatus: {
+              running: false,
+              version: null,
+              endpoint: ollamaUrl,
+              error: 'Impossibile verificare lo stato di Ollama.',
+            },
+            models: [],
+          });
+        }
+        return;
+      }
       set({
         ollamaStatus: {
           running: false,

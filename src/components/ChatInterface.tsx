@@ -19,6 +19,10 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { DeepLoopLevel, RoutingMode } from '../types';
+import {
+  buildModelAvailabilityOptions,
+  formatModelOptionLabel,
+} from '../utils/modelAvailability';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -56,6 +60,7 @@ export const ChatInterface: React.FC = () => {
     models,
     networkModels,
     nodeId,
+    isSharing,
     leaderboard,
     ollamaStatus,
     sendPrompt,
@@ -63,12 +68,14 @@ export const ChatInterface: React.FC = () => {
     setDeepLoopLevel,
     setRoutingMode,
     setSelectedModel,
+    refreshLeaderboard,
     clearChat,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].chat;
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const lastModelRefreshRef = useRef<number>(0);
 
   // Scorre automaticamente fino all'ultimo messaggio durante lo streaming
   useEffect(() => {
@@ -90,15 +97,36 @@ export const ChatInterface: React.FC = () => {
     }
   };
 
-  // Elenco modelli combinato: locali + modelli esposti dai worker sulla rete SYND
-  const modelOptions = Array.from(
-    new Set([
-      selectedModel,
-      'codellama:7b',
-      ...models.map((m) => m.name),
-      ...networkModels.map((nm) => nm.name),
-    ])
-  ).filter(Boolean);
+  // Elenco modelli combinato con conteggio nodi live (Ollama locale + networkModels + leaderboard)
+  const modelOptions = buildModelAvailabilityOptions({
+    selectedModel,
+    models,
+    networkModels,
+    leaderboard,
+    nodeId,
+    isSharing,
+    ollamaRunning: ollamaStatus.running,
+  });
+
+  const modelLabels = {
+    nodesCount: t.modelNodesCount,
+    localBadge: t.localBadge,
+    remoteShort: t.modelRemoteShort,
+    remoteLabel: t.modelRemoteLabel,
+  };
+
+  const activeModelOption = modelOptions.find((opt) => opt.name === selectedModel);
+  const activeModelLabel = activeModelOption
+    ? formatModelOptionLabel(activeModelOption, modelLabels)
+    : selectedModel;
+
+  const handleModelDropdownRefresh = () => {
+    const now = Date.now();
+    if (now - lastModelRefreshRef.current >= 3000) {
+      lastModelRefreshRef.current = now;
+      void refreshLeaderboard();
+    }
+  };
 
   const routingOptions: Array<{ value: RoutingMode; label: string }> = [
     { value: 'local', label: t.routingLocal },
@@ -159,34 +187,24 @@ export const ChatInterface: React.FC = () => {
 
       {/* Selettore modello rapido */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/60 bg-slate-950/40 px-4 py-2">
-        <span className="flex items-center gap-1.5 text-xs text-slate-400">
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-slate-400">
           <Cpu className="h-3.5 w-3.5 text-cyan-400" />
           {t.modelLabel}
         </span>
         <select
           value={selectedModel}
+          title={activeModelLabel}
+          onFocus={handleModelDropdownRefresh}
+          onMouseDown={handleModelDropdownRefresh}
           onChange={(e) => setSelectedModel(e.target.value)}
           disabled={isGenerating}
-          className="max-w-[185px] rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 outline-none focus:border-cyan-500"
+          className="min-w-0 flex-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 outline-none focus:border-cyan-500"
         >
-          {modelOptions.map((name) => {
-            const installed = models.some((m) => m.name === name);
-            const remoteCount = remoteReadyWorkers.filter((entry) =>
-              (entry.models || []).some(
-                (m) => m === name || (!name.includes(':') && m.startsWith(`${name}:`))
-              )
-            ).length;
-            const badges: string[] = [];
-            if (installed) badges.push(t.localBadge);
-            if (remoteCount > 0) {
-              badges.push(t.networkBadge(remoteCount));
-            }
-            return (
-              <option key={name} value={name}>
-                {name} {badges.length > 0 ? `• ${badges.join(' | ')}` : ''}
-              </option>
-            );
-          })}
+          {modelOptions.map((option) => (
+            <option key={option.name} value={option.name}>
+              {formatModelOptionLabel(option, modelLabels)}
+            </option>
+          ))}
         </select>
       </div>
 

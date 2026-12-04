@@ -18,6 +18,10 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { Language, NodeTier } from '../types';
 import { getTierCreditsPerMinute } from '../utils/codeExtractor';
+import {
+  buildModelAvailabilityOptions,
+  formatModelOptionLabel,
+} from '../utils/modelAvailability';
 import { EngineRecommendationCard } from './EngineRecommendationCard';
 
 const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
@@ -43,14 +47,19 @@ export const SettingsModal: React.FC = () => {
     ollamaUrl,
     selectedModel,
     models,
+    networkModels,
+    leaderboard,
+    ollamaStatus,
     isSharing,
     isTogglingShare,
     toggleSharingMode,
+    refreshLeaderboard,
     updateSettings,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].settings;
   const tn = TRANSLATIONS[language].network;
+  const tc = TRANSLATIONS[language].chat;
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [draftName, setDraftName] = useState(nodeName);
@@ -68,8 +77,9 @@ export const SettingsModal: React.FC = () => {
       setDraftOllamaUrl(ollamaUrl);
       setDraftModel(selectedModel);
       setDraftLang(language);
+      void refreshLeaderboard();
     }
-  }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, selectedModel, language]);
+  }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, selectedModel, language, refreshLeaderboard]);
 
   useEffect(() => {
     if (isSettingsOpen) {
@@ -79,9 +89,22 @@ export const SettingsModal: React.FC = () => {
 
   if (!isSettingsOpen) return null;
 
-  const modelChoices = Array.from(
-    new Set(['codellama:7b', draftModel, ...models.map((m) => m.name)])
-  ).filter(Boolean);
+  const modelChoices = buildModelAvailabilityOptions({
+    selectedModel: draftModel,
+    models,
+    networkModels,
+    leaderboard,
+    nodeId,
+    isSharing,
+    ollamaRunning: ollamaStatus.running,
+  });
+
+  const modelLabels = {
+    nodesCount: tc.modelNodesCount,
+    localBadge: tc.localBadge,
+    remoteShort: tc.modelRemoteShort,
+    remoteLabel: tc.modelRemoteLabel,
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,9 +274,9 @@ export const SettingsModal: React.FC = () => {
                       onChange={(e) => setDraftModel(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
                     >
-                      {modelChoices.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
+                      {modelChoices.map((option) => (
+                        <option key={option.name} value={option.name}>
+                          {formatModelOptionLabel(option, modelLabels)}
                         </option>
                       ))}
                     </select>

@@ -182,16 +182,20 @@ export const App: React.FC = () => {
       },
     });
 
-    // Aggiornamento periodico di fallback ogni 10 secondi
+    // Aggiornamento periodico di fallback ogni 10 secondi e sync silenziosa modelli Ollama ogni 30s
     const pollTimer = window.setInterval(() => {
       void refreshLeaderboard();
     }, 10000);
+    const ollamaSyncTimer = window.setInterval(() => {
+      void refreshOllama(true);
+    }, 30000);
 
     return () => {
       window.clearInterval(pollTimer);
+      window.clearInterval(ollamaSyncTimer);
       disconnect();
     };
-  }, [serverUrl, applyLiveNetworkUpdate, setActiveWorkerJobs, refreshLeaderboard]);
+  }, [serverUrl, applyLiveNetworkUpdate, setActiveWorkerJobs, refreshLeaderboard, refreshOllama]);
 
   // Annuncia in tempo reale al coordinatore i modelli locali disponibili quando il nodo e' in Sharing Mode
   useEffect(() => {

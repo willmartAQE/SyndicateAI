@@ -31,6 +31,9 @@ export interface TranslationDict {
     modelLabel: string;
     localBadge: string;
     networkBadge: (count: number) => string;
+    modelNodesCount: (count: number) => string;
+    modelRemoteShort: string;
+    modelRemoteLabel: string;
     routingLabel: string;
     routingLocal: string;
     routingAuto: string;
@@ -293,6 +296,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       modelLabel: 'Modello:',
       localBadge: 'Locale',
       networkBadge: (count) => `Rete (${count})`,
+      modelNodesCount: (count) => (count === 1 ? '1 nodo' : `${count} nodi`),
+      modelRemoteShort: 'rete',
+      modelRemoteLabel: 'Rete',
       routingLabel: 'Routing:',
       routingLocal: 'Locale',
       routingAuto: 'Auto',
@@ -631,6 +637,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       modelLabel: 'Model:',
       localBadge: 'Local',
       networkBadge: (count) => `Net (${count})`,
+      modelNodesCount: (count) => (count === 1 ? '1 node' : `${count} nodes`),
+      modelRemoteShort: 'net',
+      modelRemoteLabel: 'Net',
       routingLabel: 'Routing:',
       routingLocal: 'Local',
       routingAuto: 'Auto',
