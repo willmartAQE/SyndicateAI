@@ -8,6 +8,7 @@ import {
   Globe,
   Loader2,
   Lock,
+  Mic,
   Repeat,
   Send,
   Sparkles,
@@ -17,8 +18,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
+import { transcribeAudioBuffer } from '../services/voiceTranscriber';
 import { useAppStore } from '../store/useAppStore';
 import { DeepLoopLevel, RoutingMode } from '../types';
+import { createVoiceRecorder, VoiceRecorderSession } from '../utils/voiceRecorder';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -69,6 +72,109 @@ export const ChatInterface: React.FC = () => {
   const t = TRANSLATIONS[language].chat;
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const voiceRecorderRef = useRef<VoiceRecorderSession | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+
+  const [voiceState, setVoiceState] = useState<
+    'idle' | 'recording' | 'loading-model' | 'transcribing'
+  >('idle');
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceProgress, setVoiceProgress] = useState(0);
+  const [detectedVoiceLang, setDetectedVoiceLang] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  // Rilascia microfono e timer allo smontaggio del componente
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current !== null) {
+        window.clearInterval(voiceTimerRef.current);
+      }
+      voiceRecorderRef.current?.cancel();
+      voiceRecorderRef.current = null;
+    };
+  }, []);
+
+  const formatVoiceTime = (sec: number) =>
+    `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+
+  const handleVoiceToggle = async () => {
+    if (voiceState === 'loading-model' || voiceState === 'transcribing') return;
+
+    if (voiceState === 'recording') {
+      if (voiceTimerRef.current !== null) {
+        window.clearInterval(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      const session = voiceRecorderRef.current;
+      voiceRecorderRef.current = null;
+      if (!session) {
+        setVoiceState('idle');
+        return;
+      }
+
+      try {
+        const audio = await session.stop();
+        setVoiceLevel(0);
+        if (!audio || audio.length === 0) {
+          setVoiceError(t.voiceEmptyAudio);
+          setVoiceState('idle');
+          return;
+        }
+
+        setVoiceError(null);
+        setVoiceProgress(0);
+        setVoiceState('loading-model');
+
+        const result = await transcribeAudioBuffer(audio, (pct) => {
+          setVoiceProgress(pct);
+          if (pct >= 100) {
+            setVoiceState('transcribing');
+          } else {
+            setVoiceState('loading-model');
+          }
+        });
+
+        if (!result.text.trim()) {
+          setVoiceError(t.voiceEmptyAudio);
+        } else {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${result.text}` : result.text));
+          if (result.language) {
+            setDetectedVoiceLang(result.language);
+          }
+          window.requestAnimationFrame(() => textareaRef.current?.focus());
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim() ? err.message : t.voiceMicDenied;
+        setVoiceError(msg);
+      } finally {
+        setVoiceState('idle');
+        setVoiceLevel(0);
+      }
+      return;
+    }
+
+    setVoiceError(null);
+    setDetectedVoiceLang(null);
+    setVoiceSeconds(0);
+    setVoiceLevel(0);
+
+    try {
+      const session = await createVoiceRecorder((lvl) => setVoiceLevel(lvl));
+      voiceRecorderRef.current = session;
+      setVoiceState('recording');
+      voiceTimerRef.current = window.setInterval(() => {
+        setVoiceSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim() ? err.message : t.voiceMicDenied;
+      setVoiceError(msg);
+      setVoiceState('idle');
+    }
+  };
 
   // Scorre automaticamente fino all'ultimo messaggio durante lo streaming
   useEffect(() => {
@@ -569,7 +675,66 @@ export const ChatInterface: React.FC = () => {
         className="border-t border-slate-800/80 bg-slate-950/60 p-3"
       >
         <div className="relative flex flex-col rounded-xl border border-slate-700/80 bg-slate-900 focus-within:border-cyan-500/70">
+          {(voiceState !== 'idle' || voiceError || detectedVoiceLang) && (
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/60 px-3 py-1.5 text-[11px]">
+              {voiceState === 'recording' ? (
+                <div className="flex flex-1 items-center gap-2 text-rose-300">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                  <span className="font-medium">{t.voiceRecording}</span>
+                  <span className="font-mono text-[10px] text-rose-200">
+                    {formatVoiceTime(voiceSeconds)}
+                  </span>
+                  <div className="ml-1 h-1.5 w-20 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-rose-400 transition-all duration-75"
+                      style={{ width: `${Math.max(10, Math.round(voiceLevel * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              ) : voiceState === 'loading-model' ? (
+                <div className="flex flex-1 items-center gap-2 text-cyan-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>{t.voiceDownloading(voiceProgress)}</span>
+                  <div className="ml-auto h-1.5 w-20 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-cyan-400 transition-all"
+                      style={{ width: `${voiceProgress}%` }}
+                    />
+                  </div>
+                </div>
+              ) : voiceState === 'transcribing' ? (
+                <div className="flex flex-1 items-center gap-2 text-cyan-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>{t.voiceTranscribing}</span>
+                </div>
+              ) : voiceError ? (
+                <div className="flex flex-1 items-center justify-between gap-2 text-amber-300">
+                  <span className="truncate">{voiceError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceError(null)}
+                    className="text-slate-400 hover:text-slate-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : detectedVoiceLang ? (
+                <div className="flex flex-1 items-center justify-between gap-2 text-emerald-300">
+                  <span>{t.voiceDetectedLang(detectedVoiceLang)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDetectedVoiceLang(null)}
+                    className="text-slate-400 hover:text-slate-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )}
+
           <textarea
+            ref={textareaRef}
             rows={3}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -586,25 +751,54 @@ export const ChatInterface: React.FC = () => {
           />
           <div className="flex items-center justify-between px-3 pb-2 pt-1">
             <span className="text-[10px] text-slate-500">{t.shiftEnterHint}</span>
-            {isGenerating ? (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void stopGeneration()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/30"
+                disabled={
+                  isGenerating ||
+                  voiceState === 'loading-model' ||
+                  voiceState === 'transcribing'
+                }
+                onClick={() => void handleVoiceToggle()}
+                title={voiceState === 'recording' ? t.voiceStopTooltip : t.voiceStartTooltip}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  voiceState === 'recording'
+                    ? 'animate-pulse bg-rose-500/25 text-rose-200 ring-1 ring-rose-500/50 hover:bg-rose-500/35'
+                    : 'border border-slate-700/80 bg-slate-800/80 text-slate-200 hover:border-cyan-500/60 hover:text-cyan-300'
+                }`}
               >
-                <Square className="h-3 w-3 fill-current" />
-                {t.stop}
+                {voiceState === 'recording' ? (
+                  <>
+                    <Square className="h-3 w-3 fill-current" />
+                    <span className="font-mono text-[11px]">{formatVoiceTime(voiceSeconds)}</span>
+                  </>
+                ) : voiceState === 'loading-model' || voiceState === 'transcribing' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
               </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!input.trim()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                {t.generate}
-              </button>
-            )}
+
+              {isGenerating ? (
+                <button
+                  type="button"
+                  onClick={() => void stopGeneration()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/30"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  {t.stop}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {t.generate}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>

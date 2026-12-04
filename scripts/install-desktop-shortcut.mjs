@@ -97,6 +97,8 @@ function installMacShortcut(desktopDir) {
   <string>10.15</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Syndicate AI usa il microfono in locale per trascrivere i tuoi prompt vocali con Whisper offline. Nessun audio viene inviato a server esterni.</string>
 </dict>
 </plist>
 `;

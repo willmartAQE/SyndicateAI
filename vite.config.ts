@@ -23,5 +23,8 @@ export default defineConfig({
     },
   },
   envPrefix: ['VITE_', 'TAURI_'],
+  worker: {
+    format: 'es',
+  },
 });
 
