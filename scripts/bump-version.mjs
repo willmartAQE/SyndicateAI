@@ -32,10 +32,20 @@ function computeNextVersion(current, spec) {
   );
 }
 
-function updateJsonVersion(relPath, nextVersion) {
+function formatLocalIsoDate(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function updateJsonVersion(relPath, nextVersion, extraFields) {
   const absPath = path.join(ROOT_DIR, relPath);
   const data = JSON.parse(fs.readFileSync(absPath, 'utf8'));
   data.version = nextVersion;
+  if (extraFields) {
+    Object.assign(data, extraFields);
+  }
   fs.writeFileSync(absPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
@@ -80,7 +90,8 @@ function updateSocialPreviewVersion(relPath, nextVersion) {
 const currentVersion = readRootVersion();
 const nextVersion = computeNextVersion(currentVersion, process.argv[2]);
 
-updateJsonVersion('package.json', nextVersion);
+const releaseDate = formatLocalIsoDate();
+updateJsonVersion('package.json', nextVersion, { releaseDate });
 updateJsonVersion('server/package.json', nextVersion);
 if (fs.existsSync(path.join(ROOT_DIR, 'npm-cli', 'package.json'))) {
   updateJsonVersion('npm-cli/package.json', nextVersion);

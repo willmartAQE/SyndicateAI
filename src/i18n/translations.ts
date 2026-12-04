@@ -5,6 +5,7 @@ export interface TranslationDict {
     taglineLine1: string;
     taglineLine2: string;
     initializing: string;
+    updatedLabel: string;
   };
   header: {
     subtitle: string;
@@ -273,6 +274,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       taglineLine1: 'SYND: The Alliance They Can’t Control.',
       taglineLine2: 'One Machine is a Tool. The Syndicate is a Weapon.',
       initializing: 'Inizializzazione nodo locale anonimo...',
+      updatedLabel: 'Aggiornato il',
     },
     header: {
       subtitle: 'Vibe Coding Decentralizzato',
@@ -617,6 +619,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       taglineLine1: 'SYND: The Alliance They Can’t Control.',
       taglineLine2: 'One Machine is a Tool. The Syndicate is a Weapon.',
       initializing: 'Initializing anonymous local node...',
+      updatedLabel: 'Updated',
     },
     header: {
       subtitle: 'Decentralized Vibe Coding',

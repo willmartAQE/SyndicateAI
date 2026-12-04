@@ -8,6 +8,27 @@ interface SplashScreenProps {
   durationMs?: number;
 }
 
+function formatReleaseDate(isoDate: string, language: 'it' | 'en'): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return isoDate;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (language === 'it') {
+    return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+  }
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(year, month - 1, day)));
+  } catch {
+    return isoDate;
+  }
+}
+
 /**
  * Splash screen iniziale centrato (~5 secondi) con il logo Syndicate AI,
  * il motto ufficiale e la garanzia Zero Personal Data in inglese.
@@ -47,8 +68,21 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         <img
           src="/logo.png"
           alt="Syndicate AI Logo"
-          className="h-64 w-64 object-contain drop-shadow-[0_0_45px_rgba(139,92,246,0.4)] sm:h-80 sm:w-80"
+          className="h-56 w-56 object-contain drop-shadow-[0_0_45px_rgba(139,92,246,0.4)] sm:h-72 sm:w-72"
         />
+
+        {/* Badge versione e data ultimo aggiornamento ben visibile sotto al logo */}
+        <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-cyan-400/40 bg-slate-900/85 px-5 py-2 shadow-[0_0_24px_rgba(6,182,212,0.22)] backdrop-blur-sm">
+          <span className="font-mono text-lg font-extrabold tracking-wide text-cyan-300 sm:text-xl">
+            v{__APP_VERSION__}
+          </span>
+          <span className="text-slate-600" aria-hidden="true">
+            •
+          </span>
+          <span className="text-sm font-semibold text-slate-200 sm:text-base">
+            {t.updatedLabel} {formatReleaseDate(__APP_RELEASE_DATE__, language)}
+          </span>
+        </div>
 
         <p className="mt-4 bg-gradient-to-r from-white via-cyan-200 to-violet-200 bg-clip-text text-lg font-bold tracking-wide text-transparent sm:text-xl">
           {t.taglineLine1}

@@ -4,13 +4,16 @@ import react from '@vitejs/plugin-react';
 
 const rootPkg = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')
-) as { version?: string };
+) as { version?: string; releaseDate?: string };
 
 // Configurazione Vite ottimizzata per Tauri v2
 export default defineConfig({
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(rootPkg.version || '0.1.0'),
+    __APP_RELEASE_DATE__: JSON.stringify(
+      rootPkg.releaseDate || new Date().toISOString().slice(0, 10)
+    ),
   },
   // Evita che Vite pulisca lo schermo del terminale nascondendo i log Rust
   clearScreen: false,
