@@ -1745,6 +1745,11 @@ PROJECT_DIR={project_q}
 BRANCH={branch_q}
 cd "$PROJECT_DIR" || exit 1
 
+if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  echo "[Syndicate AI] Salvataggio modifiche locali (git stash)..."
+  git stash push -m "syndicate-auto-update-backup" || true
+fi
+
 OLD_HEAD=$(git rev-parse HEAD 2>/dev/null || echo "")
 if git pull --ff-only origin "$BRANCH"; then
   if [ -n "$OLD_HEAD" ]; then
@@ -1818,26 +1823,39 @@ fi
 
         let script = format!(
             r#"$ErrorActionPreference = 'Continue'
-Start-Transcript -Path {log_q} -Append | Out-Null
+try {{ Start-Transcript -Path {log_q} -Append | Out-Null }} catch {{}}
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "  Syndicate AI - Aggiornamento automatico" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 $nodeDir = {node_q}
-if ($nodeDir -and (Test-Path $nodeDir)) {{
-  $env:Path = "$nodeDir;$env:USERPROFILE\.cargo\bin;$env:Path"
-}} elseif (Test-Path "$env:USERPROFILE\.cargo\bin") {{
-  $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+$extraPaths = @()
+if ($nodeDir -and (Test-Path $nodeDir)) {{ $extraPaths += $nodeDir }}
+if (Test-Path 'C:\Program Files\nodejs') {{ $extraPaths += 'C:\Program Files\nodejs' }}
+if (Test-Path "$env:LOCALAPPDATA\Programs\nodejs") {{ $extraPaths += "$env:LOCALAPPDATA\Programs\nodejs" }}
+if (Test-Path "$env:USERPROFILE\.cargo\bin") {{ $extraPaths += "$env:USERPROFILE\.cargo\bin" }}
+if (Test-Path 'C:\Program Files\Git\cmd') {{ $extraPaths += 'C:\Program Files\Git\cmd' }}
+if ($extraPaths.Count -gt 0) {{
+  $env:Path = ($extraPaths -join ';') + ';' + $env:Path
 }}
 
 Write-Host "Attendo chiusura di Syndicate AI (PID {pid})..." -ForegroundColor Yellow
 Wait-Process -Id {pid} -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 800
+Start-Sleep -Milliseconds 1200
 
 $projectDir = {project_q}
 $branch = {branch_q}
+$env:SYNDICATE_PROJECT_DIR = $projectDir
+if ($nodeDir) {{ $env:SYNDICATE_NODE_DIR = $nodeDir }}
 Set-Location $projectDir
+
+$updateOk = $false
+$dirty = (git status --porcelain --untracked-files=no 2>$null | Out-String).Trim()
+if ($dirty) {{
+  Write-Host "Salvataggio modifiche locali temporanee (git stash)..." -ForegroundColor Yellow
+  git stash push -m "syndicate-auto-update-backup"
+}}
 
 $oldHead = (git rev-parse HEAD 2>$null | Out-String).Trim()
 Write-Host "Scaricamento aggiornamenti da origin/$branch..." -ForegroundColor Cyan
@@ -1856,16 +1874,26 @@ if ($LASTEXITCODE -eq 0) {{
   }}
   Write-Host "Ricompilazione applicazione desktop (puo' richiedere 1-2 minuti)..." -ForegroundColor Cyan
   npm run install:desktop -- --build
+  if ($LASTEXITCODE -eq 0) {{
+    $updateOk = $true
+  }} else {{
+    Write-Host "Errore durante install:desktop -- --build (exit code $LASTEXITCODE)." -ForegroundColor Red
+  }}
 }} else {{
-  Write-Host "git pull --ff-only non riuscito; riavvio la versione attuale." -ForegroundColor Red
+  Write-Host "git pull --ff-only non riuscito (exit code $LASTEXITCODE); riavvio la versione attuale." -ForegroundColor Red
+}}
+
+if (-not $updateOk) {{
+  Write-Host "Log completo: {log_q}" -ForegroundColor Yellow
+  Start-Sleep -Seconds 8
 }}
 
 $releaseExe = Join-Path $projectDir 'src-tauri\target\release\synd-ai.exe'
 $vbsLauncher = Join-Path $env:USERPROFILE '.synd-ai\synd-ai-launch.vbs'
 Write-Host "Riavvio Syndicate AI..." -ForegroundColor Green
-Stop-Transcript | Out-Null
+try {{ Stop-Transcript | Out-Null }} catch {{}}
 if (Test-Path $releaseExe) {{
-  Start-Process -FilePath $releaseExe
+  Start-Process -FilePath $releaseExe -WorkingDirectory $projectDir
 }} elseif (Test-Path $vbsLauncher) {{
   Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbsLauncher`""
 }}
@@ -1890,9 +1918,7 @@ if (Test-Path $releaseExe) {{
                 "-File",
             ])
             .arg(&script_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .creation_flags(0x00000010) // CREATE_NEW_CONSOLE: mostra il terminale con output live
             .spawn()
             .map_err(|e| format!("Impossibile avviare PowerShell per l'aggiornamento: {}", e))?;
     }
