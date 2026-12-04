@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.6",
+        "softwareVersion": "0.1.7",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -908,7 +908,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.6 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.7 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1086,7 +1086,7 @@
           <span class="sec-kicker" data-i18n="crdKicker">Syndicate Economy</span>
           <h2 data-i18n="crdTitle">Earn While Idle. Spend Only When You Offload.</h2>
           <p data-i18n="crdSub">
-            Local execution always costs 0 SYND. Share idle capacity to accumulate SYND Credits based on your hardware Tier, then spend them on faster remote nodes or parallel Swarms.
+            Local execution always costs 0 SYND. Every newly registered machine starts with +2 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.
           </p>
         </div>
 
@@ -1098,6 +1098,7 @@
                   <th>Tier</th>
                   <th data-i18n="crdColReq">Hardware Threshold</th>
                   <th data-i18n="crdColRate">Time-for-Compute</th>
+                  <th data-i18n="crdColTf">Task Factor (TF)</th>
                 </tr>
               </thead>
               <tbody>
@@ -1105,34 +1106,38 @@
                   <td><strong style="color: var(--amber)">Tier S</strong></td>
                   <td>RAM &ge; 64 GB or VRAM &ge; 24 GB</td>
                   <td class="mono yes">+0.20 SYND / min</td>
+                  <td class="mono yes">0.20 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong style="color: var(--violet)">Tier A</strong></td>
                   <td>RAM &ge; 32 GB or VRAM &ge; 12 GB</td>
                   <td class="mono yes">+0.15 SYND / min</td>
+                  <td class="mono yes">0.15 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong style="color: var(--cyan)">Tier B</strong></td>
                   <td>RAM &ge; 16 GB</td>
                   <td class="mono yes">+0.10 SYND / min</td>
+                  <td class="mono yes">0.10 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong>Tier C</strong></td>
                   <td data-i18n="crdBase">Base configuration</td>
                   <td class="mono yes">+0.05 SYND / min</td>
+                  <td class="mono yes">0.05 SYND / s</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
           <div class="card">
-            <span class="badge b-cyan" data-i18n="crdSettleBadge">Proportional Settlement</span>
-            <h3 data-i18n="crdSettleTitle">Exact Compute Formula</h3>
-            <p class="mono" style="color: #fff; margin: 10px 0; font-size: 13px">
-              Credits = Worker TFLOPS &times; Seconds &times; 0.001 SYND
+            <span class="badge b-cyan" data-i18n="crdSettleBadge">Direct P2P Settlement</span>
+            <h3 data-i18n="crdSettleTitle">Tier-Weighted Spend Formula</h3>
+            <p class="mono" style="color: #fff; margin: 10px 0; font-size: 13px" data-i18n="crdSettleFormula">
+              Cost = Executing Worker Tier Factor (TF) &times; Seconds
             </p>
             <p data-i18n="crdSettleDesc">
-              Example: a 10-second remote task on a 1 TFLOPS Tier B node costs 0.010 SYND — meaning just 1 minute of Tier B Sharing Mode (+0.10 SYND) pays for ~10 remote tasks. Dropped workers earn 0 SYND.
+              Example: every new machine starts with +2 SYND. If a Tier S worker (TF 0.20) runs your task for 10 seconds, you pay 2.00 SYND directly to the Tier S node owner (or 0.50 SYND on Tier C, TF 0.05). Dropped workers earn 0 SYND.
             </p>
           </div>
         </div>
@@ -1272,14 +1277,16 @@
           crdKicker: 'Syndicate Economy',
           crdTitle: 'Earn While Idle. Spend Only When You Offload.',
           crdSub:
-            'Local execution always costs 0 SYND. Share idle capacity to accumulate SYND Credits based on your hardware Tier, then spend them on faster remote nodes or parallel Swarms.',
+            'Local execution always costs 0 SYND. Every newly registered machine starts with +2 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.',
           crdColReq: 'Hardware Threshold',
           crdColRate: 'Time-for-Compute',
+          crdColTf: 'Task Factor (TF)',
           crdBase: 'Base configuration',
-          crdSettleBadge: 'Proportional Settlement',
-          crdSettleTitle: 'Exact Compute Formula',
+          crdSettleBadge: 'Direct P2P Settlement',
+          crdSettleTitle: 'Tier-Weighted Spend Formula',
+          crdSettleFormula: 'Cost = Executing Worker Tier Factor (TF) × Seconds',
           crdSettleDesc:
-            'Example: a 10-second remote task on a 1 TFLOPS Tier B node costs 0.010 SYND — meaning just 1 minute of Tier B Sharing Mode (+0.10 SYND) pays for ~10 remote tasks. Dropped workers earn 0 SYND.',
+            'Example: every new machine starts with +2 SYND. If a Tier S worker (TF 0.20) runs your task for 10 seconds, you pay 2.00 SYND directly to the Tier S node owner (or 0.50 SYND on Tier C, TF 0.05). Dropped workers earn 0 SYND.',
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub: 'Requires Node.js 20/22 LTS, Rust (rustup), platform WebView tools, and Ollama.',
@@ -1351,14 +1358,16 @@
           crdKicker: 'Economia del Sindacato',
           crdTitle: 'Guadagna da Fermo. Spendi Solo se Deleghi.',
           crdSub:
-            'In Locale spendi sempre 0 SYND. Condividi la potenza libera per accumulare Crediti SYND in base al tuo Tier e usali per accelerare i task complessi in Rete o Swarm.',
+            'In Locale spendi sempre 0 SYND. Ogni nuova macchina registrata riceve subito +2 SYND di benvenuto per testare la rete, e la Sharing Mode accumula altri crediti in base al tuo Tier.',
           crdColReq: 'Soglia Hardware',
           crdColRate: 'Time-for-Compute',
+          crdColTf: 'Task Factor (TF)',
           crdBase: 'Configurazione base',
-          crdSettleBadge: 'Calcolo Proporzionale',
-          crdSettleTitle: 'Formula Esatta di Calcolo',
+          crdSettleBadge: 'Trasferimento Diretto P2P',
+          crdSettleTitle: 'Formula Ponderata per Tier',
+          crdSettleFormula: 'Costo = Tier Factor (TF) del Worker × Secondi',
           crdSettleDesc:
-            'Esempio: un task remoto di 10 secondi su un nodo Tier B (~1 TFLOPS) costa 0.010 SYND — cioè 1 solo minuto di Sharing Mode su Tier B (+0.10 SYND) copre ~10 task remoti. I nodi caduti guadagnano 0 SYND.',
+            'Esempio: ogni nuova macchina parte con +2 SYND. Se un nodo Tier S (TF 0.20) esegue il tuo task per 10 secondi, paghi 2.00 SYND accreditati direttamente al proprietario del nodo Tier S (o 0.50 SYND su Tier C, TF 0.05). I nodi caduti guadagnano 0 SYND.',
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub: 'Richiede Node.js 20/22 LTS, Rust (rustup), dipendenze WebView di sistema e Ollama.',
@@ -1464,13 +1473,13 @@
           src: './screenshots/5.png',
           en: {
             short: 'Earn Credits',
-            title: 'Tiered Time-for-Compute & Worker Settlements',
-            desc: 'Earn +0.05 to +0.20 SYND/min while idle based on your hardware Tier, plus TFLOPS × seconds × 0.001 SYND for tasks.',
+            title: '+2 SYND Welcome Bonus & Direct P2P Settlements',
+            desc: 'New machines start with +2 SYND. Earn +0.05 to +0.20 SYND/min idle plus Tier Factor (TF) × seconds directly for executed tasks.',
           },
           it: {
             short: 'Guadagna Crediti',
-            title: 'Tariffe per Tier & Accredito per Task Remoti',
-            desc: 'Guadagna da +0.05 a +0.20 SYND/min in base al tuo Tier hardware, più TFLOPS × secondi × 0.001 SYND per task eseguiti.',
+            title: '+2 SYND di Benvenuto & Settlement Diretto P2P',
+            desc: 'Ogni nuova macchina parte con +2 SYND. Guadagna +0.05–+0.20 SYND/min da fermo più Tier Factor (TF) × secondi per ogni task eseguito.',
           },
         },
         {

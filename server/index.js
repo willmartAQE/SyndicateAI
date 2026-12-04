@@ -13,6 +13,7 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '2mb';
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
+const WELCOME_BONUS_CREDITS = 2; // Crediti SYND di benvenuto per ogni nuova macchina registrata
 const TIER_CREDITS_PER_MINUTE = {
   S: 0.2,
   A: 0.15,
@@ -22,13 +23,21 @@ const TIER_CREDITS_PER_MINUTE = {
 function getCreditsPerMinuteForTier(tier) {
   return TIER_CREDITS_PER_MINUTE[String(tier || 'C').toUpperCase()] ?? TIER_CREDITS_PER_MINUTE.C;
 }
+const TIER_TASK_FACTOR = {
+  S: 0.2,
+  A: 0.15,
+  B: 0.1,
+  C: 0.05,
+}; // Tier Factor (TF, SYND/sec) del nodo che ESEGUE il lavoro
+function getTaskFactorForTier(tier) {
+  return TIER_TASK_FACTOR[String(tier || 'C').toUpperCase()] ?? TIER_TASK_FACTOR.C;
+}
 const WS_PING_INTERVAL_MS = 25_000; // Keepalive WS per reverse proxy (Cloudflare/Nginx/Railway)
 const AUTH_TIMESTAMP_WINDOW_MS = 300_000; // Finestra replay +/- 5 min per firme /register
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_PER_MIN = 30;
 
-// Regole Task Routing distribuito & accredito proporzionale alla potenza di calcolo usata
-const COMPUTE_RATE_PER_TFLOP_SEC = 0.001; // 0.001 SYND per (TFLOPS * secondo)
+// Regole Task Routing distribuito & settlement diretto P2P (TF del worker * secondi)
 const MIN_TASK_COST = 0.0001; // Costo minimo per task remoto completato
 const MIN_CREDITS_TO_ROUTE = 0.0001; // Saldo minimo richiesto per inviare un task sulla rete
 const MIN_NODE_TFLOPS = 0.1; // Soglia minima per dare peso anche a nodi solo CPU
@@ -408,6 +417,13 @@ const stmtNodeSettlements = db.prepare(`
   ORDER BY created_at DESC
   LIMIT @limit
 `);
+function enrichSettlementRow(row) {
+  if (!row) return row;
+  return {
+    ...row,
+    workerTierFactor: getTaskFactorForTier(row.workerTier),
+  };
+}
 const stmtSettlementStats = db.prepare(`
   SELECT
     COUNT(*) AS totalSettledTasks,
@@ -738,8 +754,8 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
 }
 
 /**
- * Transazione atomica SQLite per trasferire crediti SYND dal richiedente al worker
- * in proporzione esatta a (potenza_nodo_TFLOPS * durata_sec).
+ * Transazione atomica SQLite per trasferire crediti SYND direttamente dal richiedente al worker
+ * secondo la formula: Costo = Tier Factor (TF) del nodo che ESEGUE il lavoro * secondi.
  */
 const settleTaskCreditsTx = db.transaction((params) => {
   const {
@@ -761,9 +777,11 @@ const settleTaskCreditsTx = db.transaction((params) => {
   }
 
   const safeDuration = Math.max(Number(durationSec) || 0, 0.1);
+  const billedDurationSec = Number(safeDuration.toFixed(2));
   const workerTflops = Math.max(Number(worker.estimated_tflops) || 0, MIN_NODE_TFLOPS);
-  const computeUnits = Number((workerTflops * safeDuration).toFixed(4));
-  const rawCost = Math.max(MIN_TASK_COST, computeUnits * COMPUTE_RATE_PER_TFLOP_SEC);
+  const workerTierFactor = getTaskFactorForTier(worker.tier);
+  const computeUnits = Number((workerTierFactor * billedDurationSec).toFixed(4));
+  const rawCost = Math.max(MIN_TASK_COST, workerTierFactor * billedDurationSec);
   const requesterCredits = Math.max(0, Number(requester.credits) || 0);
   const creditsTransferred = Number(Math.min(rawCost, requesterCredits).toFixed(6));
 
@@ -785,7 +803,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     model,
     phase: phase || 'draft',
     worker_tflops: Number(workerTflops.toFixed(2)),
-    duration_sec: Number(safeDuration.toFixed(2)),
+    duration_sec: billedDurationSec,
     tokens_generated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
     compute_units: computeUnits,
     credits_transferred: creditsTransferred,
@@ -799,10 +817,11 @@ const settleTaskCreditsTx = db.transaction((params) => {
     workerNodeId,
     workerName: worker.name,
     workerTier: worker.tier,
+    workerTierFactor,
     model,
     phase: phase || 'draft',
     workerTflops: Number(workerTflops.toFixed(2)),
-    durationSec: Number(safeDuration.toFixed(2)),
+    durationSec: billedDurationSec,
     tokensGenerated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
     computeUnits,
     creditsTransferred,
@@ -1005,7 +1024,7 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
     stats: getNetworkStats(now),
     leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
     networkModels: getNetworkModels(),
-    recentSettlements: stmtRecentSettlements.all(15),
+    recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
     timestamp: now,
   });
 
@@ -1262,7 +1281,7 @@ wss.on('connection', (ws) => {
       stats: getNetworkStats(now),
       leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
       networkModels: getNetworkModels(),
-      recentSettlements: stmtRecentSettlements.all(15),
+      recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
       timestamp: now,
     })
   );
@@ -2257,7 +2276,7 @@ app.post('/register', (req, res) => {
       measured_cpu_gflops: parsedCpuGflops,
       estimated_tflops: estimatedTflops,
       tier,
-      credits: 0,
+      credits: WELCOME_BONUS_CREDITS,
       is_sharing: 0,
       last_heartbeat: now,
       last_credit_at: null,
@@ -2272,7 +2291,7 @@ app.post('/register', (req, res) => {
       nodeId: newNodeId,
       name: safeName,
       tier,
-      credits: 0,
+      credits: WELCOME_BONUS_CREDITS,
       measuredCpuGflops: parsedCpuGflops,
       estimatedTflops,
       isSharing: false,
@@ -2404,7 +2423,7 @@ app.get('/leaderboard', (_req, res) => {
       leaderboard,
       stats,
       networkModels: getNetworkModels(),
-      recentSettlements: stmtRecentSettlements.all(15),
+      recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
       timestamp: now,
     });
   } catch (err) {
@@ -2457,7 +2476,7 @@ app.get('/settlements', (req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
 
     if (nodeId) {
-      const settlements = stmtNodeSettlements.all({ nodeId, limit });
+      const settlements = stmtNodeSettlements.all({ nodeId, limit }).map(enrichSettlementRow);
       const rawSummary = stmtNodeSettlementSummary.get({ nodeId });
       return res.json({
         settlements,
@@ -2475,7 +2494,7 @@ app.get('/settlements', (req, res) => {
     }
 
     return res.json({
-      settlements: stmtRecentSettlements.all(limit),
+      settlements: stmtRecentSettlements.all(limit).map(enrichSettlementRow),
       summary: null,
     });
   } catch (err) {

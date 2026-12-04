@@ -117,6 +117,7 @@ export interface TaskSettlement {
   workerNodeId: string;
   workerName: string;
   workerTier: NodeTier;
+  workerTierFactor?: number;
   model: string;
   phase: 'draft' | 'audit' | 'refine' | string;
   workerTflops: number;

@@ -142,6 +142,9 @@ async function main() {
       measuredCpuGflops: 800,
     });
 
+    assert.equal(requester.credits, 2);
+    assert.equal(worker1.credits, 2);
+    assert.equal(worker2.credits, 2);
     assert.equal(worker1.tier, 'A');
     assert.equal(worker2.tier, 'S');
     assert.ok(worker2.estimatedTflops > worker1.estimatedTflops);
@@ -185,6 +188,10 @@ async function main() {
     assert.equal(qwenInfo.maxTier, 'S');
 
     // 2. Verify INSUFFICIENT_CREDITS when requester has 0 credits
+    const dbZero = new Database(DB_PATH);
+    dbZero.prepare('UPDATE nodes SET credits = 0 WHERE id = ?').run(requester.nodeId);
+    dbZero.close();
+
     wsRequester.ws.send(JSON.stringify({
       type: 'task-request',
       requestId: 'req-insufficient',
@@ -200,9 +207,9 @@ async function main() {
     );
     assert.equal(insufficientMsg.code, 'INSUFFICIENT_CREDITS');
 
-    // Seed requester balance in the isolated temp DB to test proportional transfers
+    // Restore requester's 2.0 SYND welcome bonus in the isolated temp DB to test TF * seconds transfers
     const db = new Database(DB_PATH);
-    db.prepare('UPDATE nodes SET credits = 1.0 WHERE id = ?').run(requester.nodeId);
+    db.prepare('UPDATE nodes SET credits = 2.0 WHERE id = ?').run(requester.nodeId);
     db.close();
 
     // 3. Verify NO_WORKERS_AVAILABLE for unadvertised model
@@ -276,8 +283,12 @@ async function main() {
     );
     const s1 = complete1.settlement;
     assert.equal(s1.workerNodeId, worker2.nodeId);
+    assert.equal(s1.workerTierFactor, 0.2);
     assert.ok(s1.computeUnits > 0);
-    assert.ok(s1.creditsTransferred > 0);
+    assert.equal(
+      s1.creditsTransferred,
+      Number((s1.workerTierFactor * s1.durationSec).toFixed(6))
+    );
 
     // 5. Task #2 with excludeNodeIds: [worker2.nodeId] -> routes to Worker 1
     wsRequester.ws.send(JSON.stringify({
@@ -302,21 +313,25 @@ async function main() {
     );
     const s2 = complete2.settlement;
     assert.equal(s2.workerNodeId, worker1.nodeId);
+    assert.equal(s2.workerTierFactor, 0.15);
     assert.ok(s2.computeUnits > 0);
-    assert.ok(s2.creditsTransferred > 0);
+    assert.equal(
+      s2.creditsTransferred,
+      Number((s2.workerTierFactor * s2.durationSec).toFixed(6))
+    );
 
-    // 6. Verify proportional payout and exact credit conservation
+    // 6. Verify TF * seconds payout and exact credit conservation (starting from 2.0 SYND welcome bonus)
     const requesterNode = await (await fetch(`${BASE_URL}/nodes/${requester.nodeId}`)).json();
     const w1Node = await (await fetch(`${BASE_URL}/nodes/${worker1.nodeId}`)).json();
     const w2Node = await (await fetch(`${BASE_URL}/nodes/${worker2.nodeId}`)).json();
 
-    const requesterSpent = Number((1.0 - requesterNode.credits).toFixed(6));
+    const requesterSpent = Number((2.0 - requesterNode.credits).toFixed(6));
     const totalCredited = Number((s1.creditsTransferred + s2.creditsTransferred).toFixed(6));
     assert.equal(requesterSpent, totalCredited, 'Requester debit must equal total credited');
-    assert.ok(w2Node.credits >= s1.creditsTransferred);
-    assert.ok(w1Node.credits >= s2.creditsTransferred);
+    assert.ok(w2Node.credits >= Number((2.0 + s1.creditsTransferred).toFixed(6)));
+    assert.ok(w1Node.credits >= Number((2.0 + s2.creditsTransferred).toFixed(6)));
 
-    // Verify proportionality: worker2 (much higher TFLOPS and longer duration) earned strictly more
+    // Verify TF * seconds proportionality: Tier S (0.20 * ~0.65s) earned strictly more than Tier A (0.15 * ~0.45s)
     assert.ok(s1.creditsTransferred > s2.creditsTransferred);
     const expectedRatio = s1.computeUnits / s2.computeUnits;
     const actualRatio = s1.creditsTransferred / s2.creditsTransferred;

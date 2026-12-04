@@ -376,13 +376,13 @@ async function main() {
     assert.equal(mt3ResultA.microtaskHash, `${taskHashA}-3`);
     assert.ok(mt3ResultA.fullResponse.includes('W4-BACKUP'));
 
-    // Verify dropped W3 earned 0 credits
+    // Verify dropped W3 earned 0 extra credits (keeps only 2 SYND starter bonus)
     const dbCheckA = new Database(DB_PATH, { readonly: true });
     const w3RowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(regW3.nodeId);
     const w4RowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(regW4.nodeId);
     dbCheckA.close();
-    assert.equal(Number(w3RowA.credits), 0, 'Dropped worker W3 must earn 0 credits');
-    assert.ok(Number(w4RowA.credits) > 0, 'Backup worker W4 must earn credits');
+    assert.equal(Number(w3RowA.credits), 2, 'Dropped worker W3 must earn 0 extra credits');
+    assert.ok(Number(w4RowA.credits) > 2, 'Backup worker W4 must earn credits');
 
     // =========================================================================
     // TEST B: E2E Encrypted Assembly Line + Failover Reassignment

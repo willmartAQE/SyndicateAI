@@ -143,6 +143,7 @@ async function main() {
     );
     assert.equal(regReq.status, 201);
     assert.equal(regReq.data.verifiedIdentity, true);
+    assert.equal(regReq.data.credits, 2);
     assert.ok(regReq.data.authToken);
 
     const regW1 = await registerSignedNode(
@@ -160,6 +161,9 @@ async function main() {
     assert.equal(regW1.status, 201);
     assert.equal(regW2.status, 201);
     assert.equal(regW3.status, 201);
+    assert.equal(regW1.data.credits, 2);
+    assert.equal(regW2.data.credits, 2);
+    assert.equal(regW3.data.credits, 2);
 
     // 2. Verify spoofing protections on /register, /heartbeat, and WS
     const spoofRegister = await registerSignedNode(
@@ -324,14 +328,21 @@ async function main() {
     const reqSpent1 = Number((5.0 - complete1.requesterBalanceAfter).toFixed(6));
     assert.equal(reqSpent1, sumCredits1, 'Requester debit must equal sum of all 3 worker payouts');
 
-    // Verify proportional payout between W1 (Tier S RTX 4090) and W2 (Tier A), both above MIN_TASK_COST,
-    // plus MIN_TASK_COST floor on ultra-fast CPU-only W3
+    // Verify TF * seconds direct P2P payout across all 3 workers
+    const TIER_TF_MAP = { S: 0.2, A: 0.15, B: 0.1, C: 0.05 };
     const rW1 = complete1.results.find((r) => r.workerNodeId === regW1.data.nodeId);
     const rW2 = complete1.results.find((r) => r.workerNodeId === regW2.data.nodeId);
     const rW3 = complete1.results.find((r) => r.workerNodeId === regW3.data.nodeId);
+    for (const r of [rW1, rW2, rW3]) {
+      assert.equal(r.settlement.workerTierFactor, TIER_TF_MAP[r.settlement.workerTier]);
+      assert.equal(
+        r.settlement.creditsTransferred,
+        Number((r.settlement.workerTierFactor * r.settlement.durationSec).toFixed(6))
+      );
+    }
     assert.ok(rW1.settlement.creditsTransferred > rW2.settlement.creditsTransferred);
     assert.ok(rW2.settlement.creditsTransferred > rW3.settlement.creditsTransferred);
-    assert.equal(rW3.settlement.creditsTransferred, 0.0001);
+    assert.ok(rW3.settlement.creditsTransferred > 0);
     const expectedRatio = rW1.settlement.computeUnits / rW2.settlement.computeUnits;
     const actualRatio = rW1.settlement.creditsTransferred / rW2.settlement.creditsTransferred;
     assert.ok(

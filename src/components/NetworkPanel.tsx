@@ -20,6 +20,13 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { getTierCreditsPerMinute } from '../utils/codeExtractor';
 
+const TIER_TASK_FACTOR_FALLBACK: Record<string, number> = {
+  S: 0.2,
+  A: 0.15,
+  B: 0.1,
+  C: 0.05,
+};
+
 export const NetworkPanel: React.FC = () => {
   const {
     language,
@@ -280,6 +287,8 @@ export const NetworkPanel: React.FC = () => {
               {recentSettlements.slice(0, 6).map((item) => {
                 const earnedByMe = Boolean(nodeId && item.workerNodeId === nodeId);
                 const spentByMe = Boolean(nodeId && item.requesterNodeId === nodeId);
+                const tierFactor =
+                  item.workerTierFactor ?? TIER_TASK_FACTOR_FALLBACK[item.workerTier] ?? 0.05;
                 return (
                   <div
                     key={item.jobId}
@@ -291,8 +300,7 @@ export const NetworkPanel: React.FC = () => {
                         <span className="text-slate-400">{item.model}</span>
                       </p>
                       <p className="font-mono text-[9px] text-slate-500">
-                        {item.workerTflops.toFixed(1)} TF × {item.durationSec.toFixed(1)}s ={' '}
-                        {item.computeUnits.toFixed(2)} TF·s
+                        TF {tierFactor.toFixed(2)} × {item.durationSec.toFixed(1)}s
                       </p>
                     </div>
                     <div className="shrink-0 text-right font-mono">

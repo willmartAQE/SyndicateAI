@@ -308,7 +308,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Swarm Parallelo Live (Fan-Out):',
       proportionalSplitTitle: 'Ripartizione potenza & crediti:',
       welcomeMessage:
-        'Ciao! Sono **Syndai**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
+        'Ciao! Sono **Syndai**, il tuo assistente per il Vibe Coding decentralizzato.\n\nOgni nuova macchina riceve **2 SYND di benvenuto** per testare subito la rete. Scegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live pagando direttamente al nodo che esegue il lavoro (`Tier Factor (TF) × secondi`).',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -533,24 +533,24 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       howEngineBody:
         'Ollama è il motore gratuito che fa girare l’AI direttamente sul tuo computer (puoi installare il modello migliore per il tuo PC in Impostazioni → Generale). Il Deep Loop (Off / 2× Eco / 3× Max) fa fare all’AI una bozza rapida seguita da un controllo errori automatico prima di consegnarti il codice.',
       earnIntro:
-        'Non servono carte di credito né soldi reali: i Crediti SYND si guadagnano semplicemente aiutando la community in due modi:',
+        'Non servono carte di credito né soldi reali: ogni nuova macchina registrata per la prima volta riceve subito 2 SYND in regalo per partire e testare il sistema, e puoi guadagnare altri Crediti SYND aiutando la community in due modi:',
       earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Anche mentre non generi nulla',
       earnMethod1Body:
-        'Quando il tuo computer è acceso ma fermo, premi "Attiva Sharing Mode" nel pannello a destra. Ogni 5 secondi il nodo invia un segnale anonimo e guadagni crediti al minuto in base alla potenza del tuo hardware:',
+        'Quando il tuo computer è acceso ma fermo, premi "Attiva Sharing Mode" nel pannello a destra. Ogni 5 secondi il nodo invia un segnale anonimo e guadagni crediti al minuto in base alla potenza del tuo hardware (oltre al Tier Factor TF per i task eseguiti):',
       earnTierHeaders: {
         tier: 'Tier',
         hardware: 'Hardware Rilevato',
-        rate: 'Guadagno al minuto',
+        rate: 'Sharing / Task (TF)',
       },
       earnTiers: [
-        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB o VRAM ≥ 24 GB', rate: '+0.20 SYND / min (12.0/h)' },
-        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB o VRAM ≥ 12 GB', rate: '+0.15 SYND / min (9.0/h)' },
-        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND / min (6.0/h)' },
-        { tier: 'Tier C', hardware: 'Configurazione base', rate: '+0.05 SYND / min (3.0/h)' },
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB o VRAM ≥ 24 GB', rate: '+0.20 SYND/min • TF 0.20/s' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB o VRAM ≥ 12 GB', rate: '+0.15 SYND/min • TF 0.15/s' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND/min • TF 0.10/s' },
+        { tier: 'Tier C', hardware: 'Configurazione base', rate: '+0.05 SYND/min • TF 0.05/s' },
       ],
-      earnMethod2Title: '2) Esecuzione Task per Altri Nodi (Compute Settlement)',
+      earnMethod2Title: '2) Esecuzione Task per Altri Nodi (Settlement Diretto P2P)',
       earnMethod2Body:
-        'Mentre sei in Sharing Mode con Ollama acceso, se un altro sviluppatore invia un task compatibile con i tuoi modelli, il tuo PC lo elabora in background senza toccare la tua chat e incassa crediti extra pari a: TFLOPS × secondi × 0.001 SYND.',
+        'Mentre sei in Sharing Mode con Ollama acceso, se un altro sviluppatore invia un task compatibile con i tuoi modelli, il tuo PC lo elabora in background senza toccare la tua chat e incassa direttamente: Tier Factor (TF) × secondi (0.20 Tier S · 0.15 Tier A · 0.10 Tier B · 0.05 Tier C).',
       earnPrivacyTitle: 'La Sharing Mode è sicura per i miei file?',
       earnPrivacyBody:
         'Sì: i worker eseguono solo prompt di codice isolati dentro Ollama e non hanno mai accesso ai tuoi file, cartelle, cronologia o identità.',
@@ -589,9 +589,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         '3. Ricomposizione Locale (0 SYND): i pezzi tornano ordinati e vengono assemblati in un’unica soluzione sul tuo PC.',
       ],
       spendCostTitle: 'Quanto si spende in pratica per un task remoto?',
-      spendCostFormula: 'Costo = TFLOPS del worker × secondi reali × 0.001 SYND (minimo 0.0001 SYND)',
+      spendCostFormula:
+        'Costo = Tier Factor (TF) del worker che esegue × secondi (S: 0.20 · A: 0.15 · B: 0.10 · C: 0.05 SYND/s)',
       spendCostExample:
-        'Esempio concreto: un task da 10 secondi su un PC Tier B (~1 TFLOPS) costa circa 0.010 SYND. Con appena 1 minuto di Sharing Mode su Tier B (+0.10 SYND) ti ripaghi circa 10 task remoti!',
+        'Esempio concreto: ogni nuova macchina riceve 2 SYND in regalo per iniziare. Se un tuo task viene eseguito da un nodo Tier S (TF 0.20) per 10 secondi, paghi 2.00 SYND (0.20 × 10s), accreditati direttamente al proprietario del nodo Tier S. Su un nodo Tier C (TF 0.05), 10 secondi costano 0.50 SYND.',
       stepCounter: (current, total) => `Passo ${current} di ${total}`,
       prev: 'Indietro',
       next: 'Avanti',
@@ -645,7 +646,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Live Parallel Swarm (Fan-Out):',
       proportionalSplitTitle: 'Compute & credit split:',
       welcomeMessage:
-        'Hi! I am **Syndai**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
+        'Hi! I am **Syndai**, your assistant for decentralized Vibe Coding.\n\nEvery new machine starts with **2 free SYND Credits** to test the network right away. Choose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, paying the executing worker directly (`Tier Factor (TF) × seconds`).',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -870,24 +871,24 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       howEngineBody:
         'Ollama is the free local engine that runs AI models directly on your computer (you can auto-install the best match for your hardware in Settings → General). Deep Loop (Off / 2× Eco / 3× Max) runs a fast draft followed by an automatic silent defect audit before delivering the final code.',
       earnIntro:
-        'No credit cards or real money are involved. You earn SYND Credits simply by helping the community in two ways:',
+        'No credit cards or real money are involved: every first-time machine registration automatically receives 2 starter SYND Credits to test the network, and you earn more SYND simply by helping the community in two ways:',
       earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Passive earnings while idle',
       earnMethod1Body:
-        'While your computer is idle, click "Activate Sharing Mode" on the right panel. Every 5 seconds your node sends an anonymous ping and earns SYND Credits per minute based on your hardware Tier:',
+        'While your computer is idle, click "Activate Sharing Mode" on the right panel. Every 5 seconds your node sends an anonymous ping and earns SYND Credits per minute based on your hardware Tier (plus Task Tier Factor TF when serving jobs):',
       earnTierHeaders: {
         tier: 'Tier',
         hardware: 'Detected Hardware',
-        rate: 'Earning Rate',
+        rate: 'Sharing / Task (TF)',
       },
       earnTiers: [
-        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB or VRAM ≥ 24 GB', rate: '+0.20 SYND / min (12.0/h)' },
-        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB or VRAM ≥ 12 GB', rate: '+0.15 SYND / min (9.0/h)' },
-        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND / min (6.0/h)' },
-        { tier: 'Tier C', hardware: 'Base configuration', rate: '+0.05 SYND / min (3.0/h)' },
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB or VRAM ≥ 24 GB', rate: '+0.20 SYND/min • TF 0.20/s' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB or VRAM ≥ 12 GB', rate: '+0.15 SYND/min • TF 0.15/s' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND/min • TF 0.10/s' },
+        { tier: 'Tier C', hardware: 'Base configuration', rate: '+0.05 SYND/min • TF 0.05/s' },
       ],
-      earnMethod2Title: '2) Executing Tasks for Other Nodes (Compute Settlement)',
+      earnMethod2Title: '2) Executing Tasks for Other Nodes (Direct P2P Settlement)',
       earnMethod2Body:
-        'When Sharing Mode and Ollama are active, if another developer sends a task matching one of your models, your node processes it cleanly in the background and earns extra credits equal to: TFLOPS × seconds × 0.001 SYND.',
+        'When Sharing Mode and Ollama are active, if another developer sends a task matching one of your models, your node processes it cleanly in the background and receives directly: Tier Factor (TF) × seconds (0.20 Tier S · 0.15 Tier A · 0.10 Tier B · 0.05 Tier C).',
       earnPrivacyTitle: 'Is Sharing Mode safe for my personal files?',
       earnPrivacyBody:
         'Yes: workers only run isolated coding prompts inside Ollama and never access your files, folders, browser history, or identity.',
@@ -926,9 +927,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         '3. Local Reassembly (0 SYND): completed pieces return in order and are stitched together on your own machine.',
       ],
       spendCostTitle: 'How much does a remote task cost in practice?',
-      spendCostFormula: 'Cost = worker TFLOPS × actual seconds × 0.001 SYND (min 0.0001 SYND)',
+      spendCostFormula:
+        'Cost = Executing worker Tier Factor (TF) × seconds (S: 0.20 · A: 0.15 · B: 0.10 · C: 0.05 SYND/s)',
       spendCostExample:
-        'Real example: a 10-second task on a Tier B machine (~1 TFLOPS) costs about 0.010 SYND. Just 1 minute of Tier B Sharing Mode (+0.10 SYND) pays for ~10 remote tasks!',
+        'Real example: every new machine starts with 2 free SYND Credits. If your task runs on a Tier S node (TF 0.20) for 10 seconds, you pay 2.00 SYND (0.20 × 10s), transferred directly to that Tier S node owner. On a Tier C node (TF 0.05), 10 seconds cost 0.50 SYND.',
       stepCounter: (current, total) => `Step ${current} of ${total}`,
       prev: 'Previous',
       next: 'Next',
