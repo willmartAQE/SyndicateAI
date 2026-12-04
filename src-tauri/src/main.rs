@@ -4,7 +4,12 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hint::black_box;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+#[cfg(not(target_os = "windows"))]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1392,6 +1397,452 @@ fn sync_auth_token(state: State<'_, AppState>, auth_token: Option<String>) -> Re
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckResult {
+    update_available: bool,
+    can_auto_update: bool,
+    local_commit: Option<String>,
+    remote_commit: Option<String>,
+    branch: String,
+    project_dir: Option<String>,
+    error: Option<String>,
+}
+
+fn silent_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn is_syndicate_repo(dir: &Path) -> bool {
+    dir.join(".git").exists() && dir.join("package.json").is_file()
+}
+
+fn resolve_project_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("SYNDICATE_PROJECT_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed);
+            if is_syndicate_repo(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        for ancestor in exe_path.ancestors() {
+            if is_syndicate_repo(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            if is_syndicate_repo(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_home_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return Some(PathBuf::from(profile));
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return Some(PathBuf::from(home));
+            }
+        }
+    }
+    None
+}
+
+fn git_stdout(project_dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = silent_command("git")
+        .args(args)
+        .current_dir(project_dir)
+        .output()
+        .map_err(|e| format!("Impossibile eseguire git: {}", e))?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("Comando git fallito ({})", output.status)
+        } else {
+            err
+        })
+    }
+}
+
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+/// Confronta il commit locale `HEAD` con `origin/<branch>` senza modificare il repository.
+#[tauri::command]
+async fn check_app_update() -> Result<UpdateCheckResult, String> {
+    tokio::task::spawn_blocking(|| {
+        let project_dir = match resolve_project_dir() {
+            Some(dir) => dir,
+            None => {
+                return Ok(UpdateCheckResult {
+                    update_available: false,
+                    can_auto_update: false,
+                    local_commit: None,
+                    remote_commit: None,
+                    branch: "main".to_string(),
+                    project_dir: None,
+                    error: None,
+                });
+            }
+        };
+
+        let project_dir_str = Some(project_dir.to_string_lossy().to_string());
+        let local_sha = match git_stdout(&project_dir, &["rev-parse", "HEAD"]) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) | Err(_) => {
+                return Ok(UpdateCheckResult {
+                    update_available: false,
+                    can_auto_update: false,
+                    local_commit: None,
+                    remote_commit: None,
+                    branch: "main".to_string(),
+                    project_dir: project_dir_str,
+                    error: Some("Commit locale non rilevato.".to_string()),
+                });
+            }
+        };
+
+        let raw_branch = git_stdout(&project_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap_or_else(|_| "main".to_string());
+        let branch = if raw_branch.is_empty() || raw_branch == "HEAD" {
+            "main".to_string()
+        } else {
+            raw_branch
+        };
+
+        let refspec = format!("refs/heads/{}", branch);
+        let remote_out = git_stdout(&project_dir, &["ls-remote", "origin", &refspec]).or_else(
+            |_| git_stdout(&project_dir, &["ls-remote", "origin", "refs/heads/main"]),
+        );
+
+        let remote_sha = match remote_out {
+            Ok(text) => text
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+                .unwrap_or_default(),
+            Err(err) => {
+                return Ok(UpdateCheckResult {
+                    update_available: false,
+                    can_auto_update: true,
+                    local_commit: Some(short_sha(&local_sha)),
+                    remote_commit: None,
+                    branch,
+                    project_dir: project_dir_str,
+                    error: Some(err),
+                });
+            }
+        };
+
+        if remote_sha.is_empty() {
+            return Ok(UpdateCheckResult {
+                update_available: false,
+                can_auto_update: true,
+                local_commit: Some(short_sha(&local_sha)),
+                remote_commit: None,
+                branch,
+                project_dir: project_dir_str,
+                error: Some("Ref remoto non trovato.".to_string()),
+            });
+        }
+
+        let update_available = if remote_sha == local_sha {
+            false
+        } else {
+            // Evita falsi alert se il repo locale ha commit avanti rispetto a origin
+            match silent_command("git")
+                .args(["merge-base", "--is-ancestor", &remote_sha, "HEAD"])
+                .current_dir(&project_dir)
+                .status()
+            {
+                Ok(status) => !status.success(),
+                Err(_) => true,
+            }
+        };
+
+        Ok(UpdateCheckResult {
+            update_available,
+            can_auto_update: true,
+            local_commit: Some(short_sha(&local_sha)),
+            remote_commit: Some(short_sha(&remote_sha)),
+            branch,
+            project_dir: project_dir_str,
+            error: None,
+        })
+    })
+    .await
+    .map_err(|e| format!("Errore controllo aggiornamento: {}", e))?
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sh_quote(val: &str) -> String {
+    format!("'{}'", val.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "windows")]
+fn ps_quote(val: &str) -> String {
+    format!("'{}'", val.replace('\'', "''"))
+}
+
+/// Lancia lo script scollegato di auto-aggiornamento (`git pull` + `--build` + riavvio) e chiude l'app.
+#[tauri::command]
+async fn trigger_app_update(app: AppHandle) -> Result<String, String> {
+    let project_dir = resolve_project_dir().ok_or_else(|| {
+        "Cartella repository Git di Syndicate AI non trovata: impossibile aggiornare automaticamente."
+            .to_string()
+    })?;
+
+    let home_dir = resolve_home_dir().ok_or_else(|| {
+        "Cartella home utente non rilevata per scrivere lo script di aggiornamento.".to_string()
+    })?;
+
+    let helper_dir = home_dir.join(".synd-ai");
+    std::fs::create_dir_all(&helper_dir)
+        .map_err(|e| format!("Impossibile creare ~/.synd-ai: {}", e))?;
+
+    let raw_branch = git_stdout(&project_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_else(|_| "main".to_string());
+    let branch = if raw_branch.is_empty() || raw_branch == "HEAD" {
+        "main".to_string()
+    } else {
+        raw_branch
+    };
+
+    let pid = std::process::id();
+    let node_dir = std::env::var("SYNDICATE_NODE_DIR").unwrap_or_default();
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let script_path = helper_dir.join("run-update.sh");
+        let log_path = helper_dir.join("update.log");
+        let project_q = sh_quote(&project_dir.to_string_lossy());
+        let branch_q = sh_quote(&branch);
+        let node_q = sh_quote(&node_dir);
+        let log_q = sh_quote(&log_path.to_string_lossy());
+
+        let script = format!(
+            r#"#!/usr/bin/env bash
+trap '' HUP
+exec >>{log_q} 2>&1 </dev/null
+
+echo "=================================================="
+echo "[Syndicate AI] Avvio auto-aggiornamento: $(date)"
+
+NODE_DIR={node_q}
+if [ -n "$NODE_DIR" ]; then
+  export PATH="$NODE_DIR:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+else
+  export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+fi
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  osascript -e 'display notification "Scaricamento e ricompilazione in corso (~1 min)..." with title "Syndicate AI — Aggiornamento"' >/dev/null 2>&1 || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send "Syndicate AI" "Aggiornamento e ricompilazione in corso..." >/dev/null 2>&1 || true
+fi
+
+for _ in $(seq 1 60); do
+  if ! kill -0 {pid} 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+done
+sleep 0.4
+
+PROJECT_DIR={project_q}
+BRANCH={branch_q}
+cd "$PROJECT_DIR" || exit 1
+
+OLD_HEAD=$(git rev-parse HEAD 2>/dev/null || echo "")
+if git pull --ff-only origin "$BRANCH"; then
+  if [ -n "$OLD_HEAD" ]; then
+    CHANGED=$(git diff --name-only "$OLD_HEAD" HEAD 2>/dev/null || echo "")
+    if printf '%s\n' "$CHANGED" | grep -Eq '^(package\.json|package-lock\.json)$'; then
+      echo "[Syndicate AI] Aggiornamento dipendenze frontend..."
+      npm install || true
+    fi
+    if printf '%s\n' "$CHANGED" | grep -Eq '^(server/package\.json|server/package-lock\.json)$'; then
+      echo "[Syndicate AI] Aggiornamento dipendenze server..."
+      npm --prefix server install || true
+    fi
+  fi
+  echo "[Syndicate AI] Ricompilazione app desktop (--build)..."
+  npm run install:desktop -- --build || echo "[Syndicate AI] Attenzione: install:desktop -- --build ha restituito un errore."
+else
+  echo "[Syndicate AI] git pull --ff-only fallito; riavvio versione precedente."
+fi
+
+echo "[Syndicate AI] Riavvio applicazione..."
+if [ "$(uname -s)" = "Darwin" ]; then
+  if [ -d "$HOME/Desktop/Syndicate AI.app" ]; then
+    open "$HOME/Desktop/Syndicate AI.app"
+  elif [ -d "$PROJECT_DIR/src-tauri/target/release/bundle/macos/Syndicate AI.app" ]; then
+    open "$PROJECT_DIR/src-tauri/target/release/bundle/macos/Syndicate AI.app"
+  elif [ -x "$PROJECT_DIR/src-tauri/target/release/synd-ai" ]; then
+    nohup "$PROJECT_DIR/src-tauri/target/release/synd-ai" >/dev/null 2>&1 &
+  fi
+else
+  if [ -x "$HOME/.synd-ai/synd-ai-launch.sh" ]; then
+    nohup "$HOME/.synd-ai/synd-ai-launch.sh" >/dev/null 2>&1 &
+  elif [ -x "$PROJECT_DIR/src-tauri/target/release/synd-ai" ]; then
+    export WEBKIT_DISABLE_DMABUF_RENDERER="${{WEBKIT_DISABLE_DMABUF_RENDERER:-1}}"
+    nohup "$PROJECT_DIR/src-tauri/target/release/synd-ai" >/dev/null 2>&1 &
+  fi
+fi
+"#,
+            log_q = log_q,
+            node_q = node_q,
+            pid = pid,
+            project_q = project_q,
+            branch_q = branch_q,
+        );
+
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
+        let mut perms = std::fs::metadata(&script_path)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).map_err(|e| e.to_string())?;
+
+        Command::new("/usr/bin/env")
+            .arg("bash")
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare lo script di aggiornamento: {}", e))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let script_path = helper_dir.join("run-update.ps1");
+        let log_path = helper_dir.join("update.log");
+        let project_q = ps_quote(&project_dir.to_string_lossy());
+        let branch_q = ps_quote(&branch);
+        let node_q = ps_quote(&node_dir);
+        let log_q = ps_quote(&log_path.to_string_lossy());
+
+        let script = format!(
+            r#"$ErrorActionPreference = 'Continue'
+Start-Transcript -Path {log_q} -Append | Out-Null
+Write-Host ""
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host "  Syndicate AI - Aggiornamento automatico" -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+
+$nodeDir = {node_q}
+if ($nodeDir -and (Test-Path $nodeDir)) {{
+  $env:Path = "$nodeDir;$env:USERPROFILE\.cargo\bin;$env:Path"
+}} elseif (Test-Path "$env:USERPROFILE\.cargo\bin") {{
+  $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+}}
+
+Write-Host "Attendo chiusura di Syndicate AI (PID {pid})..." -ForegroundColor Yellow
+Wait-Process -Id {pid} -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+
+$projectDir = {project_q}
+$branch = {branch_q}
+Set-Location $projectDir
+
+$oldHead = (git rev-parse HEAD 2>$null | Out-String).Trim()
+Write-Host "Scaricamento aggiornamenti da origin/$branch..." -ForegroundColor Cyan
+git pull --ff-only origin $branch
+if ($LASTEXITCODE -eq 0) {{
+  if ($oldHead) {{
+    $changed = (git diff --name-only $oldHead HEAD 2>$null | Out-String)
+    if ($changed -match '(?m)^(package\.json|package-lock\.json)$') {{
+      Write-Host "Aggiornamento dipendenze frontend..." -ForegroundColor Cyan
+      npm install
+    }}
+    if ($changed -match '(?m)^(server/package\.json|server/package-lock\.json)$') {{
+      Write-Host "Aggiornamento dipendenze server..." -ForegroundColor Cyan
+      npm --prefix server install
+    }}
+  }}
+  Write-Host "Ricompilazione applicazione desktop (puo' richiedere 1-2 minuti)..." -ForegroundColor Cyan
+  npm run install:desktop -- --build
+}} else {{
+  Write-Host "git pull --ff-only non riuscito; riavvio la versione attuale." -ForegroundColor Red
+}}
+
+$releaseExe = Join-Path $projectDir 'src-tauri\target\release\synd-ai.exe'
+$vbsLauncher = Join-Path $env:USERPROFILE '.synd-ai\synd-ai-launch.vbs'
+Write-Host "Riavvio Syndicate AI..." -ForegroundColor Green
+Stop-Transcript | Out-Null
+if (Test-Path $releaseExe) {{
+  Start-Process -FilePath $releaseExe
+}} elseif (Test-Path $vbsLauncher) {{
+  Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbsLauncher`""
+}}
+"#,
+            log_q = log_q,
+            node_q = node_q,
+            pid = pid,
+            project_q = project_q,
+            branch_q = branch_q,
+        );
+
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
+
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Normal",
+                "-File",
+            ])
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare PowerShell per l'aggiornamento: {}", e))?;
+    }
+
+    let app_for_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        app_for_exit.exit(0);
+    });
+
+    Ok("Aggiornamento avviato.".to_string())
+}
+
 /// Apre il dialogo nativo "Salva con nome" per salvare il codice generato nella cartella scelta dall'utente.
 #[tauri::command]
 async fn save_code_file(
@@ -1759,7 +2210,9 @@ fn main() {
             cancel_model_install,
             start_sharing_mode,
             stop_sharing_mode,
-            sync_auth_token
+            sync_auth_token,
+            check_app_update,
+            trigger_app_update
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

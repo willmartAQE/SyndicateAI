@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   Cpu,
+  Download,
   ExternalLink,
   Globe,
   RefreshCw,
@@ -17,7 +18,12 @@ import { SplashScreen } from './components/SplashScreen';
 import { TutorialModal } from './components/TutorialModal';
 import { TRANSLATIONS } from './i18n/translations';
 import { syndNetworkClient } from './services/syndNetworkClient';
-import { subscribeTauriEvents } from './services/tauriBridge';
+import {
+  checkAppUpdate,
+  subscribeTauriEvents,
+  triggerAppUpdate,
+  UpdateCheckResult,
+} from './services/tauriBridge';
 import { useAppStore } from './store/useAppStore';
 
 export const App: React.FC = () => {
@@ -43,6 +49,7 @@ export const App: React.FC = () => {
     setActiveWorkerJobs,
     setNetworkError,
     recoverSharingAuth,
+    toggleSharingMode,
     setSettingsOpen,
     engineRecommendation,
     applyEngineInstallProgress,
@@ -50,6 +57,8 @@ export const App: React.FC = () => {
 
   const [showSplash, setShowSplash] = useState(true);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const [showEngineAdvisorModal, setShowEngineAdvisorModal] = useState(() => {
     try {
       return localStorage.getItem('synd_ai_engine_onboarded_v1') !== '1';
@@ -66,6 +75,50 @@ export const App: React.FC = () => {
       // Ignora errori storage
     }
     setShowEngineAdvisorModal(false);
+  };
+
+  // Controlla periodicamente nuovi aggiornamenti su GitHub (3s dopo avvio, poi ogni 15 minuti)
+  useEffect(() => {
+    let cancelled = false;
+    const runCheck = async () => {
+      const result = await checkAppUpdate();
+      if (!cancelled && result) {
+        setUpdateInfo(result);
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void runCheck();
+    }, 3000);
+    const intervalTimer = window.setInterval(() => {
+      void runCheck();
+    }, 15 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+    };
+  }, []);
+
+  const handleApplyUpdate = async () => {
+    if (isUpdatingApp) return;
+    setIsUpdatingApp(true);
+    try {
+      if (isSharing) {
+        await toggleSharingMode(false).catch(() => {});
+      }
+      await triggerAppUpdate();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Impossibile avviare aggiornamento automatico.';
+      setNetworkError(msg);
+      setIsUpdatingApp(false);
+    }
   };
 
   const didInitRef = useRef(false);
@@ -177,16 +230,40 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottone centrale Tutorial & Manifesto */}
-        <button
-          type="button"
-          onClick={() => setIsTutorialOpen(true)}
-          title={t.header.tutorialTooltip}
-          className="justify-self-center inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)] transition hover:border-cyan-400/70 hover:bg-cyan-500/20 hover:text-white"
-        >
-          <BookOpen className="h-3.5 w-3.5 text-cyan-300" />
-          <span>{t.header.tutorialButton}</span>
-        </button>
+        {/* Bottone centrale Tutorial & Manifesto + alert aggiornamento */}
+        <div className="justify-self-center flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsTutorialOpen(true)}
+            title={t.header.tutorialTooltip}
+            className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)] transition hover:border-cyan-400/70 hover:bg-cyan-500/20 hover:text-white"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-cyan-300" />
+            <span>{t.header.tutorialButton}</span>
+          </button>
+
+          {updateInfo?.updateAvailable && updateInfo.canAutoUpdate && (
+            <button
+              type="button"
+              disabled={isUpdatingApp}
+              onClick={() => void handleApplyUpdate()}
+              title={t.header.updateTooltip(
+                updateInfo.localCommit || 'local',
+                updateInfo.remoteCommit || 'origin'
+              )}
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.28)] transition hover:border-amber-300 hover:bg-amber-500/30 hover:text-white disabled:cursor-wait disabled:opacity-75"
+            >
+              {isUpdatingApp ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-200" />
+              ) : (
+                <Download className="h-3.5 w-3.5 animate-bounce text-amber-300" />
+              )}
+              <span>
+                {isUpdatingApp ? t.header.updatingNow : t.header.updateAvailable}
+              </span>
+            </button>
+          )}
+        </div>
 
         {/* Indicatori di stato rapidi + switch lingua IT/EN */}
         <div className="flex items-center gap-2 justify-self-end">

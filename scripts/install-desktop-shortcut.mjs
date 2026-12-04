@@ -110,6 +110,8 @@ function installMacShortcut(desktopDir) {
 
   const launcherScript = `#!/bin/zsh
 export PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export SYNDICATE_PROJECT_DIR="${PROJECT_DIR}"
+export SYNDICATE_NODE_DIR="${NODE_BIN_DIR}"
 
 PROJECT_DIR="${PROJECT_DIR}"
 RELEASE_BIN="${releaseBin}"
@@ -146,6 +148,8 @@ function installLinuxShortcut(desktopDir) {
   const scriptBody = `#!/usr/bin/env bash
 export PATH="${NODE_BIN_DIR}:$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 export WEBKIT_DISABLE_DMABUF_RENDERER="\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+export SYNDICATE_PROJECT_DIR="${PROJECT_DIR}"
+export SYNDICATE_NODE_DIR="${NODE_BIN_DIR}"
 PROJECT_DIR="${PROJECT_DIR}"
 RELEASE_BIN="${releaseBin}"
 
@@ -207,6 +211,8 @@ function installWindowsShortcut(desktopDir) {
   const releaseExe = path.join(PROJECT_DIR, 'src-tauri', 'target', 'release', 'synd-ai.exe');
 
   const psScript = `$ErrorActionPreference = 'SilentlyContinue'
+$env:SYNDICATE_PROJECT_DIR = '${PROJECT_DIR.replace(/'/g, "''")}'
+$env:SYNDICATE_NODE_DIR = '${NODE_BIN_DIR.replace(/'/g, "''")}'
 if (Test-Path '${releaseExe.replace(/'/g, "''")}') {
   Start-Process -FilePath '${releaseExe.replace(/'/g, "''")}'
 } else {

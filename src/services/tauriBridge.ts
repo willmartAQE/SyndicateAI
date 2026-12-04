@@ -985,6 +985,41 @@ export async function fetchLeaderboardFromServer(serverUrl: string): Promise<{
 }
 
 /**
+ * Risultato del controllo aggiornamenti Git locale vs origin.
+ */
+export interface UpdateCheckResult {
+  updateAvailable: boolean;
+  canAutoUpdate: boolean;
+  localCommit: string | null;
+  remoteCommit: string | null;
+  branch: string;
+  projectDir: string | null;
+  error: string | null;
+}
+
+/**
+ * Controlla se su `origin/<branch>` sono presenti nuovi commit rispetto a `HEAD` locale.
+ */
+export async function checkAppUpdate(): Promise<UpdateCheckResult | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<UpdateCheckResult>('check_app_update');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Avvia lo script di auto-aggiornamento scollegato (`git pull` + `--build` + riavvio) e chiude l'app.
+ */
+export async function triggerAppUpdate(): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Auto-aggiornamento disponibile solo nella desktop app.');
+  }
+  return invoke<string>('trigger_app_update');
+}
+
+/**
  * Sincronizza l'authToken corrente con il backend Rust così il loop heartbeat usa sempre il token aggiornato.
  */
 export async function syncAuthTokenToBackend(authToken: string | null): Promise<void> {

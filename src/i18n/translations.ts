@@ -18,6 +18,9 @@ export interface TranslationDict {
     bannerNotDetectedSuffix: string;
     downloadOllama: string;
     retry: string;
+    updateAvailable: string;
+    updatingNow: string;
+    updateTooltip: (local: string, remote: string) => string;
   };
   chat: {
     title: string;
@@ -274,6 +277,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       bannerNotDetectedSuffix: 'per generare codice in locale.',
       downloadOllama: 'Scarica Ollama',
       retry: 'Riprova',
+      updateAvailable: 'Aggiornamento disponibile',
+      updatingNow: 'Aggiornamento...',
+      updateTooltip: (local, remote) =>
+        `Nuova versione su GitHub (${local} → ${remote}). Clicca per chiudere, aggiornare e riavviare Syndicate AI automaticamente.`,
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -605,6 +612,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       bannerNotDetectedSuffix: 'to generate code locally.',
       downloadOllama: 'Download Ollama',
       retry: 'Retry',
+      updateAvailable: 'Update available',
+      updatingNow: 'Updating...',
+      updateTooltip: (local, remote) =>
+        `New version on GitHub (${local} → ${remote}). Click to close, update, and relaunch Syndicate AI automatically.`,
     },
     chat: {
       title: 'Vibe Coding Chat',
