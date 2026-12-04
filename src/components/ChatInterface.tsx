@@ -20,6 +20,29 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import { DeepLoopLevel, RoutingMode } from '../types';
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-50">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-slate-900/90 px-1 py-0.5 font-mono text-[11px] text-cyan-300"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    return token;
+  });
+}
+
 export const ChatInterface: React.FC = () => {
   const {
     language,
@@ -276,7 +299,7 @@ export const ChatInterface: React.FC = () => {
                       : 'bg-slate-800/70 text-slate-200 ring-1 ring-slate-700/60'
                 }`}
               >
-                <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                <p className="whitespace-pre-wrap break-words">{renderInlineMarkdown(msg.content)}</p>
 
                 {msg.codeBlocks && msg.codeBlocks.length > 0 && (
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-emerald-400">

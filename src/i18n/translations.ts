@@ -297,7 +297,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Swarm Parallelo Live (Fan-Out):',
       proportionalSplitTitle: 'Ripartizione potenza & crediti:',
       welcomeMessage:
-        'Ciao! Sono **Syndicate AI**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
+        'Ciao! Sono **Syndai**, il tuo assistente per il Vibe Coding decentralizzato.\n\nScegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live in Sharing Mode pagando Crediti SYND in proporzione alla potenza usata da ciascun nodo (`TFLOPS × secondi`).',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -366,7 +366,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       readyPill: 'Esecuzione 100% locale e privata • Zero dati personali inviati',
     },
     network: {
-      title: 'Rete SYND & Crediti',
+      title: 'Rete SYNDICATE AI & Crediti',
       coordinatorOnline: 'Coordinatore connesso',
       coordinatorOffline: 'Coordinatore offline',
       refreshTooltip: 'Aggiorna classifica e potenza live',
@@ -385,7 +385,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       noDedicatedGpu: 'Nessuna GPU dedicata',
       onlineNodes: 'Nodi Online',
       sharingNodes: 'In Sharing',
-      livePowerTitle: 'Potenza Live SYND',
+      livePowerTitle: 'Potenza Live SYNDICATE AI',
       livePowerSubtitle: 'Benchmark CPU reale + calibrazione per classe GPU',
       livePowerEstLabel: 'Potenza Calibrata',
       cpuBenchmarkLabel: 'Benchmark CPU',
@@ -513,7 +513,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
           desc: 'Tutto il codice generato viene estratto automaticamente qui in tempo reale con colori sintattici, modifica rapida, copia in 1 clic e salvataggio su file.',
         },
         {
-          step: 'Destra · Rete SYND & Crediti',
+          step: 'Destra · Rete SYNDICATE AI & Crediti',
           title: 'Condividi potenza e controlla il saldo',
           desc: 'Attiva o metti in pausa la Sharing Mode con un clic, controlla i tuoi Crediti SYND, guarda la potenza live totale della community e la classifica anonima.',
         },
@@ -628,7 +628,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Live Parallel Swarm (Fan-Out):',
       proportionalSplitTitle: 'Compute & credit split:',
       welcomeMessage:
-        'Hi! I am **Syndicate AI**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
+        'Hi! I am **Syndai**, your assistant for decentralized Vibe Coding.\n\nChoose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, settling SYND Credits in proportion to each node’s compute power (`TFLOPS × seconds`).',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -697,7 +697,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       readyPill: '100% local & private execution • Zero personal data sent',
     },
     network: {
-      title: 'SYND Network & Credits',
+      title: 'SYNDICATE AI Network & Credits',
       coordinatorOnline: 'Coordinator connected',
       coordinatorOffline: 'Coordinator offline',
       refreshTooltip: 'Refresh leaderboard and live compute power',
@@ -716,7 +716,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       noDedicatedGpu: 'No dedicated GPU',
       onlineNodes: 'Online Nodes',
       sharingNodes: 'Sharing Now',
-      livePowerTitle: 'SYND Live Compute Power',
+      livePowerTitle: 'SYNDICATE AI Live Compute Power',
       livePowerSubtitle: 'Real CPU benchmark + GPU-class calibration',
       livePowerEstLabel: 'Calibrated Power',
       cpuBenchmarkLabel: 'CPU Benchmark',
@@ -844,7 +844,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
           desc: 'Every generated code block appears here in real time with syntax highlighting, live editing, one-click copy, and native file saving.',
         },
         {
-          step: 'Right · SYND Network & Credits',
+          step: 'Right · SYNDICATE AI Network & Credits',
           title: 'Share compute & track your balance',
           desc: 'Toggle Sharing Mode in one click, monitor your SYND Credits balance, view live community compute power, and check the anonymous leaderboard.',
         },

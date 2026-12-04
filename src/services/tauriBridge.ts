@@ -201,7 +201,7 @@ export async function executeWorkerTask(
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
   const systemPrompt =
     systemOverride?.trim() ||
-    `You are Syndicate AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
+    `You are Syndai, Syndicate AI's ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
 
   const controller = new AbortController();
   browserWorkerAbortControllers.set(jobId, controller);
@@ -396,7 +396,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
   const systemPrompt =
     systemOverride?.trim() ||
-    `You are Syndicate AI, an ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
+    `You are Syndai, Syndicate AI's ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in ${replyLanguage}.`;
 
   browserAbortController?.abort();
   browserAbortController = new AbortController();
