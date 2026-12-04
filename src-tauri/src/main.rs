@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
-const DEFAULT_SERVER_URL: &str = "http://localhost:3001";
+const DEFAULT_SERVER_URL: &str = "https://synd-ai-wm-01.fly.dev";
 const HEARTBEAT_INTERVAL_SECS: u64 = 5;
 static CACHED_CPU_GFLOPS: OnceLock<f64> = OnceLock::new();
 
@@ -1692,6 +1692,14 @@ async fn install_recommended_model(
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // Evita la finestra bianca di WebKitGTK 4.1 su Fedora/Wayland (DMA-BUF compositing)
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
     let app_state = AppState {
         http_client: reqwest::Client::builder()
             .build()

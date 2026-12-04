@@ -17,6 +17,8 @@ if (process.argv.includes('--build')) {
   console.log('[Syndicate AI] Compilazione bundle nativo in corso...');
   if (process.platform === 'darwin') {
     execSync('npx tauri build --bundles app', { cwd: PROJECT_DIR, stdio: 'inherit' });
+  } else if (process.platform === 'linux') {
+    execSync('npx tauri build --no-bundle', { cwd: PROJECT_DIR, stdio: 'inherit' });
   } else {
     execSync('npm run tauri:build', { cwd: PROJECT_DIR, stdio: 'inherit' });
   }
@@ -142,14 +144,20 @@ function installLinuxShortcut(desktopDir) {
 
   // Salva il launcher in ~/.synd-ai per non sporcare il repository git locale
   const scriptBody = `#!/usr/bin/env bash
-export PATH="${NODE_BIN_DIR}:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+export PATH="${NODE_BIN_DIR}:$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+export WEBKIT_DISABLE_DMABUF_RENDERER="\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 PROJECT_DIR="${PROJECT_DIR}"
 RELEASE_BIN="${releaseBin}"
 
+if [ ! -t 1 ]; then
+  exec >>/tmp/syndicate-ai-launch.log 2>&1
+fi
+
+cd "$PROJECT_DIR" || exit 1
 if [ -x "$RELEASE_BIN" ]; then
   exec "$RELEASE_BIN"
 else
-  cd "$PROJECT_DIR" && exec npm run tauri:dev
+  exec npm run tauri:dev
 fi
 `;
   fs.writeFileSync(launcherPath, scriptBody, { mode: 0o755 });
@@ -163,6 +171,7 @@ Name=Syndicate AI
 GenericName=Decentralized AI Coding Assistant
 Comment=SYND: The Alliance They Can't Control
 Exec="${launcherPath}"
+Path=${PROJECT_DIR}
 Icon=${iconPath}
 Terminal=false
 StartupNotify=true
