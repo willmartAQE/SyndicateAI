@@ -191,8 +191,8 @@ ollama --version
 
 #### 7. Clone & Install Syndicate AI
 ```bash
-git clone https://github.com/willmartAQE/syndAI.git
-cd syndAI
+git clone https://github.com/willmartAQE/SyndicateAI.git
+cd SyndicateAI
 npm run install:all
 ```
 This installs root frontend/Tauri dependencies, installs coordination server dependencies (`server/`), and creates **`Syndicate AI.app`** on your Desktop (`~/Desktop/Syndicate AI.app`).
@@ -270,8 +270,8 @@ ollama --version
 
 #### 8. Clone & Install Syndicate AI
 ```powershell
-git clone https://github.com/willmartAQE/syndAI.git
-cd syndAI
+git clone https://github.com/willmartAQE/SyndicateAI.git
+cd SyndicateAI
 npm run install:all
 ```
 This installs root and `server/` dependencies and automatically creates:
@@ -392,8 +392,8 @@ ollama --version
 
 #### 6. Clone & Install Syndicate AI
 ```bash
-git clone https://github.com/willmartAQE/syndAI.git
-cd syndAI
+git clone https://github.com/willmartAQE/SyndicateAI.git
+cd SyndicateAI
 npm run install:all
 ```
 This installs root and `server/` dependencies and creates:
@@ -509,7 +509,7 @@ The coordination server ([server/index.js](./server/index.js)) classifies each r
 ## Project Architecture
 
 ```text
-syndAI/
+SyndicateAI/
 ├── LICENSE                                # PolyForm Noncommercial License 1.0.0
 ├── NOTICE                                 # Copyright, anti-commercial & trademark notice
 ├── logo.png                               # High-resolution Syndicate AI logo
