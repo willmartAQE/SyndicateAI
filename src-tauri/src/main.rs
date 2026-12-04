@@ -1209,7 +1209,7 @@ async fn start_sharing_mode(
     let is_sharing_flag = Arc::clone(&state.is_sharing);
     let task_counter = Arc::clone(&state.sharing_task_id);
     let node_id_clone = registered.node_id.clone();
-    let token_clone = resolved_token.clone();
+    let auth_token_ref = Arc::clone(&state.auth_token);
     let server_clone = resolved_server.clone();
     let app_handle = app.clone();
 
@@ -1217,6 +1217,7 @@ async fn start_sharing_mode(
         let mut interval = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
         // Consuma il primo tick immediato dato che abbiamo gia' inviato il ping iniziale
         interval.tick().await;
+        let mut consecutive_401: u8 = 0;
 
         loop {
             interval.tick().await;
@@ -1228,6 +1229,7 @@ async fn start_sharing_mode(
             }
 
             let hb_url = format!("{}/heartbeat", server_clone);
+            let current_tok = auth_token_ref.lock().ok().and_then(|g| g.clone());
             let mut hb_req = client
                 .post(&hb_url)
                 .timeout(Duration::from_secs(4))
@@ -1235,11 +1237,12 @@ async fn start_sharing_mode(
                     "nodeId": node_id_clone,
                     "sharing": true
                 }));
-            if let Some(ref tok) = token_clone {
+            if let Some(ref tok) = current_tok {
                 hb_req = hb_req.header("X-Synd-Token", tok);
             }
             match hb_req.send().await {
                 Ok(resp) if resp.status().is_success() => {
+                    consecutive_401 = 0;
                     if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
                         let _ = app_handle.emit(
                             "synd-heartbeat",
@@ -1266,7 +1269,24 @@ async fn start_sharing_mode(
                         );
                     }
                 }
+                Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                    consecutive_401 = consecutive_401.saturating_add(1);
+                    let _ = app_handle.emit("synd-auth-expired", "401");
+                    if consecutive_401 >= 2 {
+                        let _ = app_handle.emit(
+                            "synd-error",
+                            format!("Heartbeat rifiutato dal server (HTTP {}).", resp.status()),
+                        );
+                    }
+                    if consecutive_401 >= 3 {
+                        if task_counter.load(Ordering::SeqCst) == current_task_id {
+                            is_sharing_flag.store(false, Ordering::SeqCst);
+                        }
+                        break;
+                    }
+                }
                 Ok(resp) => {
+                    consecutive_401 = 0;
                     let _ = app_handle.emit(
                         "synd-error",
                         format!("Heartbeat rifiutato dal server (HTTP {}).", resp.status()),
@@ -1362,6 +1382,14 @@ async fn stop_sharing_mode(
         message: "Sharing Mode disattivata.".to_string(),
         auth_token: current_auth_token,
     })
+}
+
+/// Aggiorna l'authToken live in AppState senza interrompere il loop di heartbeat.
+#[tauri::command]
+fn sync_auth_token(state: State<'_, AppState>, auth_token: Option<String>) -> Result<(), String> {
+    let mut tok = state.auth_token.lock().map_err(|e| e.to_string())?;
+    *tok = auth_token.filter(|s| !s.trim().is_empty());
+    Ok(())
 }
 
 /// Apre il dialogo nativo "Salva con nome" per salvare il codice generato nella cartella scelta dall'utente.
@@ -1730,7 +1758,8 @@ fn main() {
             install_recommended_model,
             cancel_model_install,
             start_sharing_mode,
-            stop_sharing_mode
+            stop_sharing_mode,
+            sync_auth_token
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

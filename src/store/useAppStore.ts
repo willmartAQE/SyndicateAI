@@ -38,6 +38,7 @@ import {
   registerNodeOnServer,
   startSharingMode,
   stopSharingMode,
+  syncAuthTokenToBackend,
 } from '../services/tauriBridge';
 import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
 import {
@@ -69,6 +70,9 @@ const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SYND_SERVER_URL
     ?.trim()
     .replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
+
+let lastAuthRecoveryAt = 0;
+let isRecoveringAuth = false;
 
 function readStorage(key: string, fallback: string): string {
   try {
@@ -157,6 +161,7 @@ interface AppStoreState {
   stopGeneration: () => Promise<void>;
   initializeApp: () => Promise<void>;
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
+  recoverSharingAuth: () => Promise<void>;
   refreshOllama: () => Promise<void>;
   refreshEngineRecommendation: () => Promise<void>;
   applyEngineInstallProgress: (progress: EngineInstallProgress) => void;
@@ -529,6 +534,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       writeStorage(STORAGE_KEYS.nodeId, reg.nodeId);
       if (reg.authToken) {
         writeStorage(STORAGE_KEYS.authToken, reg.authToken);
+        void syncAuthTokenToBackend(reg.authToken);
       }
       set({
         nodeId: reg.nodeId,
@@ -1696,6 +1702,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
+  recoverSharingAuth: async () => {
+    const state = get();
+    if (!state.isSharing || state.isTogglingShare || isRecoveringAuth) return;
+    if (Date.now() - lastAuthRecoveryAt < 15_000) return;
+
+    isRecoveringAuth = true;
+    lastAuthRecoveryAt = Date.now();
+    try {
+      const specs = state.hardwareSpecs ?? (await getHardwareSpecs());
+      const resolvedName = state.nodeName || generateAnonymousAlias();
+      await get().syncInitialRegistration(specs, resolvedName);
+      if (get().serverConnected) {
+        set({ networkError: null });
+      }
+    } finally {
+      isRecoveringAuth = false;
+    }
+  },
+
   applyLiveNetworkUpdate: (
     stats: NetworkStats,
     leaderboard: LeaderboardEntry[],
@@ -1725,11 +1750,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
     const prevServer = get().serverUrl;
+    const prevIsSharing = get().isSharing;
+    const prevNodeId = get().nodeId;
+    const prevAuthToken = get().authToken;
     const cleanServer =
       serverUrl.trim().replace(/\/+$/, '') || DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL;
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
     const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
     const serverChanged = cleanServer !== prevServer;
+
+    if (serverChanged && prevIsSharing) {
+      await stopSharingMode(prevServer, prevNodeId, prevAuthToken);
+    }
 
     writeStorage(STORAGE_KEYS.nodeName, cleanName);
     writeStorage(STORAGE_KEYS.serverUrl, cleanServer);

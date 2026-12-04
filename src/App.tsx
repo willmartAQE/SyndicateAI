@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -42,6 +42,7 @@ export const App: React.FC = () => {
     applyLiveNetworkUpdate,
     setActiveWorkerJobs,
     setNetworkError,
+    recoverSharingAuth,
     setSettingsOpen,
     engineRecommendation,
     applyEngineInstallProgress,
@@ -67,9 +68,14 @@ export const App: React.FC = () => {
     setShowEngineAdvisorModal(false);
   };
 
+  const didInitRef = useRef(false);
+
   // Inizializzazione app e registrazione listener eventi Tauri al mount
   useEffect(() => {
-    void initializeApp();
+    if (!didInitRef.current) {
+      didInitRef.current = true;
+      void initializeApp();
+    }
 
     const unlistenPromise = subscribeTauriEvents({
       onOllamaChunk: (payload) => {
@@ -85,6 +91,9 @@ export const App: React.FC = () => {
       },
       onSyndError: (msg) => {
         setNetworkError(msg);
+      },
+      onAuthExpired: () => {
+        void recoverSharingAuth();
       },
       onWorkerChunk: (payload) => {
         syndNetworkClient.forwardWorkerChunk(payload);
@@ -102,6 +111,7 @@ export const App: React.FC = () => {
     appendStreamToken,
     applyHeartbeatPayload,
     setNetworkError,
+    recoverSharingAuth,
     applyEngineInstallProgress,
   ]);
 

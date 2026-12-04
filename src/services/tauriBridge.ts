@@ -985,6 +985,18 @@ export async function fetchLeaderboardFromServer(serverUrl: string): Promise<{
 }
 
 /**
+ * Sincronizza l'authToken corrente con il backend Rust così il loop heartbeat usa sempre il token aggiornato.
+ */
+export async function syncAuthTokenToBackend(authToken: string | null): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('sync_auth_token', { authToken });
+  } catch {
+    // Non bloccante
+  }
+}
+
+/**
  * Sottoscrive tutti gli eventi Tauri emessi dal backend Rust.
  */
 export async function subscribeTauriEvents(handlers: {
@@ -992,6 +1004,7 @@ export async function subscribeTauriEvents(handlers: {
   onOllamaError: (error: string) => void;
   onHeartbeat: (payload: HeartbeatPayload) => void;
   onSyndError: (error: string) => void;
+  onAuthExpired?: () => void;
   onWorkerChunk?: (payload: WorkerJobChunkPayload) => void;
   onEngineInstallProgress?: (payload: EngineInstallProgress) => void;
 }): Promise<UnlistenFn> {
@@ -1005,6 +1018,11 @@ export async function subscribeTauriEvents(handlers: {
     listen<HeartbeatPayload>('synd-heartbeat', (e) => handlers.onHeartbeat(e.payload)),
     listen<string>('synd-error', (e) => handlers.onSyndError(e.payload)),
   ];
+
+  if (handlers.onAuthExpired) {
+    const authExpiredHandler = handlers.onAuthExpired;
+    promises.push(listen<string>('synd-auth-expired', () => authExpiredHandler()));
+  }
 
   if (handlers.onWorkerChunk) {
     const workerChunkHandler = handlers.onWorkerChunk;
