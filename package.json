@@ -1,7 +1,7 @@
 {
   "name": "synd-ai",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Syndicate AI - Applicazione desktop cross-platform per il Vibe Coding decentralizzato",
@@ -16,7 +16,8 @@
     "dev:all": "concurrently -n SERVER,APP -c blue,green \"npm run dev:server\" \"npm run tauri dev\"",
     "dev:web": "concurrently -n SERVER,WEB -c blue,cyan \"npm run dev:server\" \"npm run dev\"",
     "install:all": "npm install && npm --prefix server install && node scripts/install-desktop-shortcut.mjs --optional",
-    "install:desktop": "node scripts/install-desktop-shortcut.mjs"
+    "install:desktop": "node scripts/install-desktop-shortcut.mjs",
+    "bump": "node scripts/bump-version.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.0",
@@ -39,4 +40,3 @@
     "vite": "^5.4.10"
   }
 }
-

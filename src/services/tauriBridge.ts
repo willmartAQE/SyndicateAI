@@ -990,6 +990,8 @@ export async function fetchLeaderboardFromServer(serverUrl: string): Promise<{
 export interface UpdateCheckResult {
   updateAvailable: boolean;
   canAutoUpdate: boolean;
+  localVersion: string;
+  remoteVersion: string | null;
   localCommit: string | null;
   remoteCommit: string | null;
   branch: string;

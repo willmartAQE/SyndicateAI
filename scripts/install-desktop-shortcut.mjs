@@ -11,6 +11,14 @@ const HOME_DIR = os.homedir();
 const HELPER_DIR = path.join(HOME_DIR, '.synd-ai');
 const NODE_BIN_DIR = path.dirname(process.execPath);
 const IS_OPTIONAL = process.argv.includes('--optional');
+const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'package.json'), 'utf8'));
+    return String(pkg.version || '0.1.0').trim() || '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+})();
 
 // Se passato `--build`, compila prima il binario nativo release di Tauri
 if (process.argv.includes('--build')) {
@@ -76,9 +84,9 @@ function installMacShortcut(desktopDir) {
   <key>CFBundleIdentifier</key>
   <string>com.syndai.launcher</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

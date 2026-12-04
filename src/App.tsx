@@ -224,6 +224,9 @@ export const App: React.FC = () => {
             <h1 className="text-sm font-bold tracking-tight text-white">
               Syndicate AI
             </h1>
+            <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-500/25">
+              v{__APP_VERSION__}
+            </span>
             <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline">
               {t.header.subtitle}
             </span>
@@ -248,8 +251,8 @@ export const App: React.FC = () => {
               disabled={isUpdatingApp}
               onClick={() => void handleApplyUpdate()}
               title={t.header.updateTooltip(
-                updateInfo.localCommit || 'local',
-                updateInfo.remoteCommit || 'origin'
+                `v${updateInfo.localVersion || __APP_VERSION__} (${updateInfo.localCommit || 'local'})`,
+                `${updateInfo.remoteVersion ? `v${updateInfo.remoteVersion} ` : ''}(${updateInfo.remoteCommit || 'origin'})`
               )}
               className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.28)] transition hover:border-amber-300 hover:bg-amber-500/30 hover:text-white disabled:cursor-wait disabled:opacity-75"
             >
@@ -259,7 +262,12 @@ export const App: React.FC = () => {
                 <Download className="h-3.5 w-3.5 animate-bounce text-amber-300" />
               )}
               <span>
-                {isUpdatingApp ? t.header.updatingNow : t.header.updateAvailable}
+                {isUpdatingApp
+                  ? t.header.updatingNow
+                  : updateInfo.remoteVersion &&
+                      updateInfo.remoteVersion !== updateInfo.localVersion
+                    ? t.header.updateAvailableVersion(updateInfo.remoteVersion)
+                    : t.header.updateAvailable}
               </span>
             </button>
           )}

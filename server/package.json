@@ -1,6 +1,6 @@
 {
   "name": "synd-ai-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "commonjs",
@@ -17,4 +17,3 @@
     "ws": "^8.18.0"
   }
 }
-

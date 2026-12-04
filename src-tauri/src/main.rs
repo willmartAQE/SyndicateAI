@@ -1402,6 +1402,8 @@ fn sync_auth_token(state: State<'_, AppState>, auth_token: Option<String>) -> Re
 struct UpdateCheckResult {
     update_available: bool,
     can_auto_update: bool,
+    local_version: String,
+    remote_version: Option<String>,
     local_commit: Option<String>,
     remote_commit: Option<String>,
     branch: String,
@@ -1498,20 +1500,28 @@ fn short_sha(sha: &str) -> String {
 
 /// Confronta il commit locale `HEAD` con `origin/<branch>` senza modificare il repository.
 #[tauri::command]
-async fn check_app_update() -> Result<UpdateCheckResult, String> {
-    tokio::task::spawn_blocking(|| {
+async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    let local_version = env!("CARGO_PKG_VERSION").to_string();
+    let local_ver_clone = local_version.clone();
+
+    let (mut result, full_remote_sha) = tokio::task::spawn_blocking(move || {
         let project_dir = match resolve_project_dir() {
             Some(dir) => dir,
             None => {
-                return Ok(UpdateCheckResult {
-                    update_available: false,
-                    can_auto_update: false,
-                    local_commit: None,
-                    remote_commit: None,
-                    branch: "main".to_string(),
-                    project_dir: None,
-                    error: None,
-                });
+                return (
+                    UpdateCheckResult {
+                        update_available: false,
+                        can_auto_update: false,
+                        local_version: local_ver_clone,
+                        remote_version: None,
+                        local_commit: None,
+                        remote_commit: None,
+                        branch: "main".to_string(),
+                        project_dir: None,
+                        error: None,
+                    },
+                    None,
+                );
             }
         };
 
@@ -1519,15 +1529,20 @@ async fn check_app_update() -> Result<UpdateCheckResult, String> {
         let local_sha = match git_stdout(&project_dir, &["rev-parse", "HEAD"]) {
             Ok(s) if !s.is_empty() => s,
             Ok(_) | Err(_) => {
-                return Ok(UpdateCheckResult {
-                    update_available: false,
-                    can_auto_update: false,
-                    local_commit: None,
-                    remote_commit: None,
-                    branch: "main".to_string(),
-                    project_dir: project_dir_str,
-                    error: Some("Commit locale non rilevato.".to_string()),
-                });
+                return (
+                    UpdateCheckResult {
+                        update_available: false,
+                        can_auto_update: false,
+                        local_version: local_ver_clone,
+                        remote_version: None,
+                        local_commit: None,
+                        remote_commit: None,
+                        branch: "main".to_string(),
+                        project_dir: project_dir_str,
+                        error: Some("Commit locale non rilevato.".to_string()),
+                    },
+                    None,
+                );
             }
         };
 
@@ -1551,28 +1566,38 @@ async fn check_app_update() -> Result<UpdateCheckResult, String> {
                 .map(str::to_string)
                 .unwrap_or_default(),
             Err(err) => {
-                return Ok(UpdateCheckResult {
-                    update_available: false,
-                    can_auto_update: true,
-                    local_commit: Some(short_sha(&local_sha)),
-                    remote_commit: None,
-                    branch,
-                    project_dir: project_dir_str,
-                    error: Some(err),
-                });
+                return (
+                    UpdateCheckResult {
+                        update_available: false,
+                        can_auto_update: true,
+                        local_version: local_ver_clone,
+                        remote_version: None,
+                        local_commit: Some(short_sha(&local_sha)),
+                        remote_commit: None,
+                        branch,
+                        project_dir: project_dir_str,
+                        error: Some(err),
+                    },
+                    None,
+                );
             }
         };
 
         if remote_sha.is_empty() {
-            return Ok(UpdateCheckResult {
-                update_available: false,
-                can_auto_update: true,
-                local_commit: Some(short_sha(&local_sha)),
-                remote_commit: None,
-                branch,
-                project_dir: project_dir_str,
-                error: Some("Ref remoto non trovato.".to_string()),
-            });
+            return (
+                UpdateCheckResult {
+                    update_available: false,
+                    can_auto_update: true,
+                    local_version: local_ver_clone,
+                    remote_version: None,
+                    local_commit: Some(short_sha(&local_sha)),
+                    remote_commit: None,
+                    branch,
+                    project_dir: project_dir_str,
+                    error: Some("Ref remoto non trovato.".to_string()),
+                },
+                None,
+            );
         }
 
         let update_available = if remote_sha == local_sha {
@@ -1589,18 +1614,56 @@ async fn check_app_update() -> Result<UpdateCheckResult, String> {
             }
         };
 
-        Ok(UpdateCheckResult {
-            update_available,
-            can_auto_update: true,
-            local_commit: Some(short_sha(&local_sha)),
-            remote_commit: Some(short_sha(&remote_sha)),
-            branch,
-            project_dir: project_dir_str,
-            error: None,
-        })
+        (
+            UpdateCheckResult {
+                update_available,
+                can_auto_update: true,
+                local_version: local_ver_clone,
+                remote_version: None,
+                local_commit: Some(short_sha(&local_sha)),
+                remote_commit: Some(short_sha(&remote_sha)),
+                branch,
+                project_dir: project_dir_str,
+                error: None,
+            },
+            if update_available {
+                Some(remote_sha)
+            } else {
+                None
+            },
+        )
     })
     .await
-    .map_err(|e| format!("Errore controllo aggiornamento: {}", e))?
+    .map_err(|e| format!("Errore controllo aggiornamento: {}", e))?;
+
+    if result.update_available {
+        if let Some(sha) = full_remote_sha {
+            let pkg_url = format!(
+                "https://raw.githubusercontent.com/willmartAQE/SyndicateAI/{}/package.json",
+                sha
+            );
+            if let Ok(resp) = state
+                .http_client
+                .get(&pkg_url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(ver) = json.get("version").and_then(|v| v.as_str()) {
+                            let trimmed = ver.trim();
+                            if !trimmed.is_empty() {
+                                result.remote_version = Some(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(result)
 }
 
 #[cfg(not(target_os = "windows"))]

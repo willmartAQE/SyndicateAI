@@ -19,6 +19,7 @@ export interface TranslationDict {
     downloadOllama: string;
     retry: string;
     updateAvailable: string;
+    updateAvailableVersion: (ver: string) => string;
     updatingNow: string;
     updateTooltip: (local: string, remote: string) => string;
   };
@@ -278,6 +279,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       downloadOllama: 'Scarica Ollama',
       retry: 'Riprova',
       updateAvailable: 'Aggiornamento disponibile',
+      updateAvailableVersion: (ver) => `Aggiornamento v${ver}`,
       updatingNow: 'Aggiornamento...',
       updateTooltip: (local, remote) =>
         `Nuova versione su GitHub (${local} → ${remote}). Clicca per chiudere, aggiornare e riavviare Syndicate AI automaticamente.`,
@@ -613,6 +615,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       downloadOllama: 'Download Ollama',
       retry: 'Retry',
       updateAvailable: 'Update available',
+      updateAvailableVersion: (ver) => `Update v${ver}`,
       updatingNow: 'Updating...',
       updateTooltip: (local, remote) =>
         `New version on GitHub (${local} → ${remote}). Click to close, update, and relaunch Syndicate AI automatically.`,
