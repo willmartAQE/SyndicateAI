@@ -6,9 +6,6 @@ server/node_modules/
 dist/
 dist-ssr/
 
-# Artefatti WASM copiati localmente da node_modules
-public/ort/
-
 # Artefatti build Rust / Tauri
 src-tauri/target/
 src-tauri/gen/

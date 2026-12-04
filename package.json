@@ -1,13 +1,13 @@
 {
   "name": "synd-ai",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Syndicate AI - Applicazione desktop cross-platform per il Vibe Coding decentralizzato",
   "scripts": {
-    "dev": "node scripts/sync-ort-wasm.mjs && vite",
-    "build": "node scripts/sync-ort-wasm.mjs && tsc && vite build",
+    "dev": "vite",
+    "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.0",
-    "@xenova/transformers": "^2.17.2",
     "highlight.js": "^11.10.0",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",

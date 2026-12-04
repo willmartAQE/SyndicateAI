@@ -84,15 +84,6 @@ export interface TranslationDict {
     e2eShortBadge: string;
     unexpectedError: string;
     syndFallbackNote: string;
-    voiceStartTooltip: string;
-    voiceStopTooltip: string;
-    voiceRecording: string;
-    voiceLiveTranscribing: string;
-    voiceDownloading: (pct: number) => string;
-    voiceTranscribing: string;
-    voiceDetectedLang: (lang: string) => string;
-    voiceMicDenied: string;
-    voiceEmptyAudio: string;
   };
   codeViewer: {
     emptyTitle: string;
@@ -366,15 +357,6 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
       syndFallbackNote:
         'Suggerimento: scegli un modello con badge Rete (ospitato da altri nodi online), passa a modalità Auto/Locale, oppure verifica che il nodo worker abbia RAM/Ollama pronti per quel modello.',
-      voiceStartTooltip: 'Dettatura vocale offline simultanea (Whisper • lingua automatica)',
-      voiceStopTooltip: 'Ferma dettatura vocale',
-      voiceRecording: 'In ascolto...',
-      voiceLiveTranscribing: 'Trascrizione live...',
-      voiceDownloading: (pct) => `Download Whisper locale (${pct}%)...`,
-      voiceTranscribing: 'Completamento trascrizione...',
-      voiceDetectedLang: (lang) => `Lingua rilevata: ${lang.toUpperCase()}`,
-      voiceMicDenied: 'Accesso al microfono negato o non disponibile.',
-      voiceEmptyAudio: 'Nessuna voce rilevata. Riprova parlando più vicino al microfono.',
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',
@@ -712,15 +694,6 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       unexpectedError: 'Unexpected error while generating with Ollama.',
       syndFallbackNote:
         'Tip: pick a model with a Net badge (hosted by other online nodes), switch to Auto/Local mode, or verify that the worker node has enough RAM and Ollama ready for that model.',
-      voiceStartTooltip: 'Simultaneous offline voice dictation (Whisper • auto language)',
-      voiceStopTooltip: 'Stop voice dictation',
-      voiceRecording: 'Listening...',
-      voiceLiveTranscribing: 'Live transcribing...',
-      voiceDownloading: (pct) => `Downloading local Whisper (${pct}%)...`,
-      voiceTranscribing: 'Finalizing transcription...',
-      voiceDetectedLang: (lang) => `Detected language: ${lang.toUpperCase()}`,
-      voiceMicDenied: 'Microphone access denied or unavailable.',
-      voiceEmptyAudio: 'No speech detected. Try speaking closer to the microphone.',
     },
     codeViewer: {
       emptyTitle: 'Code Workspace',
