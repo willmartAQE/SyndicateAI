@@ -18,7 +18,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
-import { transcribeAudioBuffer } from '../services/voiceTranscriber';
+import {
+  enqueueAudioSegment,
+  isVoiceModelReady,
+  warmupVoiceModel,
+} from '../services/voiceTranscriber';
 import { useAppStore } from '../store/useAppStore';
 import { DeepLoopLevel, RoutingMode } from '../types';
 import { createVoiceRecorder, VoiceRecorderSession } from '../utils/voiceRecorder';
@@ -75,10 +79,13 @@ export const ChatInterface: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const voiceRecorderRef = useRef<VoiceRecorderSession | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  const sessionLangRef = useRef<string | null>(null);
+  const pendingPromisesRef = useRef<Set<Promise<void>>>(new Set());
+  const receivedAnyTextRef = useRef(false);
 
-  const [voiceState, setVoiceState] = useState<
-    'idle' | 'recording' | 'loading-model' | 'transcribing'
-  >('idle');
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'finalizing'>('idle');
+  const [voicePhase, setVoicePhase] = useState<'idle' | 'loading-model' | 'transcribing'>('idle');
+  const [livePendingCount, setLivePendingCount] = useState(0);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceLevel, setVoiceLevel] = useState(0);
   const [voiceProgress, setVoiceProgress] = useState(0);
@@ -99,8 +106,48 @@ export const ChatInterface: React.FC = () => {
   const formatVoiceTime = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
+  const processVoiceSegment = (audio: Float32Array): Promise<void> => {
+    if (!audio || audio.length === 0) return Promise.resolve();
+
+    setLivePendingCount((c) => c + 1);
+    const jobPromise = enqueueAudioSegment(audio, {
+      languageHint: sessionLangRef.current,
+      onProgress: (pct) => {
+        setVoiceProgress(pct);
+      },
+      onPhase: (phase) => {
+        setVoicePhase(phase);
+      },
+    })
+      .then((result) => {
+        if (result.language && !sessionLangRef.current) {
+          sessionLangRef.current = result.language;
+          setDetectedVoiceLang(result.language);
+        }
+        if (result.text.trim()) {
+          receivedAnyTextRef.current = true;
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${result.text}` : result.text));
+        }
+      })
+      .catch((err) => {
+        const msg =
+          err instanceof Error && err.message.trim() ? err.message : t.voiceMicDenied;
+        setVoiceError(msg);
+      })
+      .finally(() => {
+        pendingPromisesRef.current.delete(jobPromise);
+        setLivePendingCount((c) => Math.max(0, c - 1));
+        if (pendingPromisesRef.current.size === 0) {
+          setVoicePhase('idle');
+        }
+      });
+
+    pendingPromisesRef.current.add(jobPromise);
+    return jobPromise;
+  };
+
   const handleVoiceToggle = async () => {
-    if (voiceState === 'loading-model' || voiceState === 'transcribing') return;
+    if (voiceState === 'finalizing') return;
 
     if (voiceState === 'recording') {
       if (voiceTimerRef.current !== null) {
@@ -114,35 +161,19 @@ export const ChatInterface: React.FC = () => {
         return;
       }
 
+      setVoiceState('finalizing');
       try {
-        const audio = await session.stop();
+        const tailAudio = await session.stop();
         setVoiceLevel(0);
-        if (!audio || audio.length === 0) {
-          setVoiceError(t.voiceEmptyAudio);
-          setVoiceState('idle');
-          return;
+        if (tailAudio && tailAudio.length > 0) {
+          await processVoiceSegment(tailAudio);
         }
-
-        setVoiceError(null);
-        setVoiceProgress(0);
-        setVoiceState('loading-model');
-
-        const result = await transcribeAudioBuffer(audio, (pct) => {
-          setVoiceProgress(pct);
-          if (pct >= 100) {
-            setVoiceState('transcribing');
-          } else {
-            setVoiceState('loading-model');
-          }
-        });
-
-        if (!result.text.trim()) {
+        if (pendingPromisesRef.current.size > 0) {
+          await Promise.allSettled(Array.from(pendingPromisesRef.current));
+        }
+        if (!receivedAnyTextRef.current) {
           setVoiceError(t.voiceEmptyAudio);
         } else {
-          setInput((prev) => (prev.trim() ? `${prev.trim()} ${result.text}` : result.text));
-          if (result.language) {
-            setDetectedVoiceLang(result.language);
-          }
           window.requestAnimationFrame(() => textareaRef.current?.focus());
         }
       } catch (err) {
@@ -151,18 +182,41 @@ export const ChatInterface: React.FC = () => {
         setVoiceError(msg);
       } finally {
         setVoiceState('idle');
+        setVoicePhase('idle');
         setVoiceLevel(0);
       }
       return;
     }
 
+    sessionLangRef.current = null;
+    receivedAnyTextRef.current = false;
     setVoiceError(null);
     setDetectedVoiceLang(null);
     setVoiceSeconds(0);
     setVoiceLevel(0);
+    if (!isVoiceModelReady()) {
+      setVoiceProgress(0);
+      setVoicePhase('loading-model');
+    } else {
+      setVoiceProgress(100);
+      setVoicePhase('idle');
+    }
+
+    // Pre-carica Whisper in background mentre l'utente inizia già a parlare
+    void warmupVoiceModel((pct) => {
+      setVoiceProgress(pct);
+      if (pct >= 100) {
+        setVoicePhase((p) => (p === 'loading-model' ? 'idle' : p));
+      }
+    });
 
     try {
-      const session = await createVoiceRecorder((lvl) => setVoiceLevel(lvl));
+      const session = await createVoiceRecorder({
+        onLevel: (lvl) => setVoiceLevel(lvl),
+        onSegment: (seg) => {
+          void processVoiceSegment(seg);
+        },
+      });
       voiceRecorderRef.current = session;
       setVoiceState('recording');
       voiceTimerRef.current = window.setInterval(() => {
@@ -173,6 +227,7 @@ export const ChatInterface: React.FC = () => {
         err instanceof Error && err.message.trim() ? err.message : t.voiceMicDenied;
       setVoiceError(msg);
       setVoiceState('idle');
+      setVoicePhase('idle');
     }
   };
 
@@ -678,20 +733,39 @@ export const ChatInterface: React.FC = () => {
           {(voiceState !== 'idle' || voiceError || detectedVoiceLang) && (
             <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/60 px-3 py-1.5 text-[11px]">
               {voiceState === 'recording' ? (
-                <div className="flex flex-1 items-center gap-2 text-rose-300">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-                  <span className="font-medium">{t.voiceRecording}</span>
-                  <span className="font-mono text-[10px] text-rose-200">
-                    {formatVoiceTime(voiceSeconds)}
-                  </span>
-                  <div className="ml-1 h-1.5 w-20 overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-rose-400 transition-all duration-75"
-                      style={{ width: `${Math.max(10, Math.round(voiceLevel * 100))}%` }}
-                    />
+                <div className="flex flex-1 items-center justify-between gap-2 text-rose-300">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                    <span className="font-medium">{t.voiceRecording}</span>
+                    <span className="font-mono text-[10px] text-rose-200">
+                      {formatVoiceTime(voiceSeconds)}
+                    </span>
+                    <div className="ml-1 h-1.5 w-16 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-rose-400 transition-all duration-75"
+                        style={{ width: `${Math.max(10, Math.round(voiceLevel * 100))}%` }}
+                      />
+                    </div>
                   </div>
+                  {!isVoiceModelReady() && voiceProgress < 100 ? (
+                    <span className="text-[10px] text-cyan-300">
+                      {t.voiceDownloading(voiceProgress)}
+                    </span>
+                  ) : livePendingCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-cyan-300">
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      {t.voiceLiveTranscribing}
+                    </span>
+                  ) : detectedVoiceLang ? (
+                    <span className="text-[10px] font-semibold text-emerald-300">
+                      {detectedVoiceLang.toUpperCase()}
+                    </span>
+                  ) : null}
                 </div>
-              ) : voiceState === 'loading-model' ? (
+              ) : voiceState === 'finalizing' &&
+                !isVoiceModelReady() &&
+                voicePhase === 'loading-model' &&
+                voiceProgress < 100 ? (
                 <div className="flex flex-1 items-center gap-2 text-cyan-300">
                   <Loader2 className="h-3 w-3 animate-spin" />
                   <span>{t.voiceDownloading(voiceProgress)}</span>
@@ -702,7 +776,7 @@ export const ChatInterface: React.FC = () => {
                     />
                   </div>
                 </div>
-              ) : voiceState === 'transcribing' ? (
+              ) : voiceState === 'finalizing' ? (
                 <div className="flex flex-1 items-center gap-2 text-cyan-300">
                   <Loader2 className="h-3 w-3 animate-spin" />
                   <span>{t.voiceTranscribing}</span>
@@ -754,11 +828,7 @@ export const ChatInterface: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={
-                  isGenerating ||
-                  voiceState === 'loading-model' ||
-                  voiceState === 'transcribing'
-                }
+                disabled={isGenerating || voiceState === 'finalizing'}
                 onClick={() => void handleVoiceToggle()}
                 title={voiceState === 'recording' ? t.voiceStopTooltip : t.voiceStartTooltip}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -772,7 +842,7 @@ export const ChatInterface: React.FC = () => {
                     <Square className="h-3 w-3 fill-current" />
                     <span className="font-mono text-[11px]">{formatVoiceTime(voiceSeconds)}</span>
                   </>
-                ) : voiceState === 'loading-model' || voiceState === 'transcribing' ? (
+                ) : voiceState === 'finalizing' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
                 ) : (
                   <Mic className="h-3.5 w-3.5" />

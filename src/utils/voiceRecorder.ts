@@ -3,7 +3,13 @@ export interface VoiceRecorderSession {
   cancel: () => void;
 }
 
+export interface VoiceRecorderOptions {
+  onLevel?: (level: number) => void;
+  onSegment?: (audio16k: Float32Array) => void;
+}
+
 const TARGET_SAMPLE_RATE = 16000;
+const SPEECH_RMS_THRESHOLD = 0.015;
 
 /**
  * Ricampiona un buffer audio mono Float32 al sample rate target (16 kHz per Whisper)
@@ -43,15 +49,17 @@ function mergeChunks(chunks: Float32Array[]): Float32Array {
 }
 
 /**
- * Avvia la cattura audio mono dal microfono tramite Web Audio API (PCM diretto),
- * evitando incompatibilità di codec MediaRecorder tra macOS WKWebView, Fedora WebKitGTK e Windows WebView2.
+ * Avvia la cattura audio mono dal microfono tramite Web Audio API (PCM diretto)
+ * con rilevamento pause VAD per inviare segmenti in tempo reale durante la dettatura.
  */
 export async function createVoiceRecorder(
-  onLevel?: (level: number) => void
+  options: VoiceRecorderOptions = {}
 ): Promise<VoiceRecorderSession> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('Acquisizione audio non supportata su questo sistema.');
   }
+
+  const { onLevel, onSegment } = options;
 
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
@@ -70,26 +78,69 @@ export async function createVoiceRecorder(
     await audioCtx.resume();
   }
 
+  const sampleRate = audioCtx.sampleRate || 48000;
   const source = audioCtx.createMediaStreamSource(stream);
   const processor = audioCtx.createScriptProcessor(4096, 1, 1);
   const zeroGain = audioCtx.createGain();
   zeroGain.gain.value = 0;
 
-  const chunks: Float32Array[] = [];
+  let segmentChunks: Float32Array[] = [];
+  let segmentSamples = 0;
+  let hasSpeech = false;
+  let silenceMs = 0;
   let finished = false;
+
+  const resetSegment = () => {
+    segmentChunks = [];
+    segmentSamples = 0;
+    hasSpeech = false;
+    silenceMs = 0;
+  };
 
   processor.onaudioprocess = (event) => {
     if (finished) return;
     const input = event.inputBuffer.getChannelData(0);
-    chunks.push(new Float32Array(input));
+    const frameCopy = new Float32Array(input);
 
-    if (onLevel) {
-      let sumSq = 0;
-      for (let i = 0; i < input.length; i++) {
-        sumSq += input[i] * input[i];
+    let sumSq = 0;
+    for (let i = 0; i < frameCopy.length; i++) {
+      sumSq += frameCopy[i] * frameCopy[i];
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, frameCopy.length));
+    onLevel?.(Math.min(1, rms * 6));
+
+    const frameMs = (frameCopy.length / sampleRate) * 1000;
+    if (rms >= SPEECH_RMS_THRESHOLD) {
+      hasSpeech = true;
+      silenceMs = 0;
+    } else {
+      silenceMs += frameMs;
+    }
+
+    // Evita di accumulare lunghi periodi di silenzio prima che l'utente inizi a parlare
+    if (!hasSpeech && segmentChunks.length >= 2) {
+      segmentChunks.shift();
+      segmentSamples = segmentChunks.reduce((acc, c) => acc + c.length, 0);
+    }
+
+    segmentChunks.push(frameCopy);
+    segmentSamples += frameCopy.length;
+
+    if (onSegment && hasSpeech) {
+      const segmentDurationSec = segmentSamples / sampleRate;
+      const shouldFlush =
+        (silenceMs >= 650 && segmentDurationSec >= 0.7) ||
+        (segmentDurationSec >= 3.5 && rms < 0.025) ||
+        segmentDurationSec >= 5.5;
+
+      if (shouldFlush) {
+        const merged = mergeChunks(segmentChunks);
+        resetSegment();
+        const pcm16k = downsampleTo16kHz(merged, sampleRate);
+        if (pcm16k.length > 0) {
+          onSegment(pcm16k);
+        }
       }
-      const rms = Math.sqrt(sumSq / Math.max(1, input.length));
-      onLevel(Math.min(1, rms * 6));
     }
   };
 
@@ -118,17 +169,19 @@ export async function createVoiceRecorder(
 
   return {
     stop: async () => {
-      const sampleRate = audioCtx.sampleRate || 48000;
       await cleanup();
-      const merged = mergeChunks(chunks);
-      if (merged.length < sampleRate * 0.25) {
+      const segmentDurationSec = segmentSamples / sampleRate;
+      if (!hasSpeech || segmentDurationSec < 0.25) {
+        resetSegment();
         return new Float32Array(0);
       }
+      const merged = mergeChunks(segmentChunks);
+      resetSegment();
       return downsampleTo16kHz(merged, sampleRate);
     },
     cancel: () => {
+      resetSegment();
       void cleanup();
     },
   };
 }
-

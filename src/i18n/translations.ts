@@ -87,6 +87,7 @@ export interface TranslationDict {
     voiceStartTooltip: string;
     voiceStopTooltip: string;
     voiceRecording: string;
+    voiceLiveTranscribing: string;
     voiceDownloading: (pct: number) => string;
     voiceTranscribing: string;
     voiceDetectedLang: (lang: string) => string;
@@ -365,11 +366,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       unexpectedError: 'Errore imprevisto durante la generazione con Ollama.',
       syndFallbackNote:
         'Suggerimento: scegli un modello con badge Rete (ospitato da altri nodi online), passa a modalità Auto/Locale, oppure verifica che il nodo worker abbia RAM/Ollama pronti per quel modello.',
-      voiceStartTooltip: 'Dettatura vocale offline (Whisper Base • lingua automatica)',
-      voiceStopTooltip: 'Ferma registrazione e trascrivi in locale',
+      voiceStartTooltip: 'Dettatura vocale offline simultanea (Whisper • lingua automatica)',
+      voiceStopTooltip: 'Ferma dettatura vocale',
       voiceRecording: 'In ascolto...',
-      voiceDownloading: (pct) => `Download Whisper Base locale (${pct}%)...`,
-      voiceTranscribing: 'Trascrizione offline con riconoscimento lingua...',
+      voiceLiveTranscribing: 'Trascrizione live...',
+      voiceDownloading: (pct) => `Download Whisper locale (${pct}%)...`,
+      voiceTranscribing: 'Completamento trascrizione...',
       voiceDetectedLang: (lang) => `Lingua rilevata: ${lang.toUpperCase()}`,
       voiceMicDenied: 'Accesso al microfono negato o non disponibile.',
       voiceEmptyAudio: 'Nessuna voce rilevata. Riprova parlando più vicino al microfono.',
@@ -710,11 +712,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       unexpectedError: 'Unexpected error while generating with Ollama.',
       syndFallbackNote:
         'Tip: pick a model with a Net badge (hosted by other online nodes), switch to Auto/Local mode, or verify that the worker node has enough RAM and Ollama ready for that model.',
-      voiceStartTooltip: 'Offline voice dictation (Whisper Base • auto language)',
-      voiceStopTooltip: 'Stop recording and transcribe locally',
+      voiceStartTooltip: 'Simultaneous offline voice dictation (Whisper • auto language)',
+      voiceStopTooltip: 'Stop voice dictation',
       voiceRecording: 'Listening...',
-      voiceDownloading: (pct) => `Downloading local Whisper Base (${pct}%)...`,
-      voiceTranscribing: 'Transcribing offline with language detection...',
+      voiceLiveTranscribing: 'Live transcribing...',
+      voiceDownloading: (pct) => `Downloading local Whisper (${pct}%)...`,
+      voiceTranscribing: 'Finalizing transcription...',
       voiceDetectedLang: (lang) => `Detected language: ${lang.toUpperCase()}`,
       voiceMicDenied: 'Microphone access denied or unavailable.',
       voiceEmptyAudio: 'No speech detected. Try speaking closer to the microphone.',

@@ -1,6 +1,6 @@
 import { env, pipeline } from '@xenova/transformers';
 
-const WHISPER_MODEL_ID = 'Xenova/whisper-base';
+const WHISPER_MODEL_ID = 'Xenova/whisper-tiny';
 
 function supportsWasmSimd(): boolean {
   try {
@@ -36,6 +36,7 @@ type AsrPipeline = ((
 };
 
 let transcriberPromise: Promise<AsrPipeline> | null = null;
+let modelReady = false;
 
 function cleanTranscriptionText(raw: string): string {
   return raw
@@ -81,6 +82,7 @@ async function getTranscriber(): Promise<AsrPipeline> {
     transcriberPromise = createPipeline('automatic-speech-recognition', WHISPER_MODEL_ID, {
       quantized: true,
       progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
+        if (modelReady) return;
         if (info?.status === 'progress' && typeof info.progress === 'number') {
           self.postMessage({
             type: 'progress',
@@ -88,29 +90,58 @@ async function getTranscriber(): Promise<AsrPipeline> {
             file: info.file || '',
           });
         } else if (info?.status === 'ready') {
+          modelReady = true;
           self.postMessage({ type: 'ready' });
         }
       },
-    }).catch((err) => {
-      transcriberPromise = null;
-      throw err;
-    });
+    })
+      .then((loaded) => {
+        modelReady = true;
+        self.postMessage({ type: 'ready' });
+        return loaded;
+      })
+      .catch((err) => {
+        transcriberPromise = null;
+        modelReady = false;
+        throw err;
+      });
   }
   return transcriberPromise;
 }
 
-self.addEventListener(
-  'message',
-  async (event: MessageEvent<{ type: string; audio?: Float32Array }>) => {
-    const { type, audio } = event.data || {};
-    if (type !== 'transcribe' || !(audio instanceof Float32Array)) return;
+type InboundWorkerMessage =
+  | { type: 'warmup' }
+  | { type: 'transcribe'; id: number; audio: Float32Array; languageHint?: string | null };
 
+self.addEventListener('message', async (event: MessageEvent<InboundWorkerMessage>) => {
+  const payload = event.data;
+  if (!payload) return;
+
+  if (payload.type === 'warmup') {
+    try {
+      await getTranscriber();
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Impossibile inizializzare Whisper.';
+      self.postMessage({ type: 'warmup-error', error: message });
+    }
+    return;
+  }
+
+  if (payload.type === 'transcribe' && payload.audio instanceof Float32Array) {
+    const { id, audio, languageHint } = payload;
     try {
       const transcriber = await getTranscriber();
-      let detectedLanguage: string | null = null;
+      self.postMessage({ type: 'transcribing', id });
 
+      let detectedLanguage: string | null = languageHint || null;
       const output = await transcriber(audio, {
         task: 'transcribe',
+        ...(languageHint ? { language: languageHint } : {}),
         chunk_length_s: 30,
         stride_length_s: 5,
         chunk_callback: (chunk: WhisperChunk) => {
@@ -123,8 +154,9 @@ self.addEventListener(
       const text = cleanTranscriptionText(String(output?.text || ''));
       self.postMessage({
         type: 'result',
+        id,
         text,
-        language: detectedLanguage,
+        language: detectedLanguage || languageHint || null,
       });
     } catch (err) {
       const message =
@@ -133,7 +165,7 @@ self.addEventListener(
           : typeof err === 'string'
             ? err
             : 'Errore durante la trascrizione vocale con Whisper.';
-      self.postMessage({ type: 'error', error: message });
+      self.postMessage({ type: 'error', id, error: message });
     }
   }
-);
+});
