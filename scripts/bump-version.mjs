@@ -82,6 +82,9 @@ const nextVersion = computeNextVersion(currentVersion, process.argv[2]);
 
 updateJsonVersion('package.json', nextVersion);
 updateJsonVersion('server/package.json', nextVersion);
+if (fs.existsSync(path.join(ROOT_DIR, 'npm-cli', 'package.json'))) {
+  updateJsonVersion('npm-cli/package.json', nextVersion);
+}
 updateJsonVersion('src-tauri/tauri.conf.json', nextVersion);
 updateCargoTomlVersion('src-tauri/Cargo.toml', nextVersion);
 updateDocsIndexVersion('docs/index.html', nextVersion);
@@ -89,6 +92,6 @@ updateSocialPreviewVersion('docs/social-preview-template.html', nextVersion);
 
 console.log(`[Syndicate AI] Versione aggiornata: ${currentVersion} -> ${nextVersion}`);
 console.log(
-  '[Syndicate AI] File aggiornati: package.json, server/package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml, docs/index.html, docs/social-preview-template.html'
+  '[Syndicate AI] File aggiornati: package.json, server/package.json, npm-cli/package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml, docs/index.html, docs/social-preview-template.html'
 );
 

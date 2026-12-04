@@ -1,0 +1,44 @@
+{
+  "name": "syndicate-ai",
+  "version": "0.1.3",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "description": "Syndicate AI — Free, privacy-first, local & E2E decentralized AI coding desktop app (Tauri v2 + Rust + Ollama)",
+  "bin": {
+    "syndicate-ai": "./bin/syndicate-ai.mjs"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "keywords": [
+    "ai",
+    "coding-assistant",
+    "ollama",
+    "tauri",
+    "rust",
+    "local-ai",
+    "vibe-coding",
+    "cursor-alternative",
+    "copilot-alternative",
+    "privacy",
+    "decentralized",
+    "e2e-encryption",
+    "whisper",
+    "syndicate-ai"
+  ],
+  "author": "Luca Perini",
+  "homepage": "https://willmartaqe.github.io/SyndicateAI/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/willmartAQE/SyndicateAI.git"
+  },
+  "bugs": {
+    "url": "https://github.com/willmartAQE/SyndicateAI/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
