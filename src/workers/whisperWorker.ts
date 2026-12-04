@@ -1,16 +1,37 @@
-import { env, pipeline } from '@huggingface/transformers';
+import { env, pipeline } from '@xenova/transformers';
+
+const WHISPER_MODEL_ID = 'Xenova/whisper-base';
+
+function supportsWasmSimd(): boolean {
+  try {
+    return WebAssembly.validate(
+      new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0,
+        253, 15, 253, 98, 11,
+      ])
+    );
+  } catch {
+    return false;
+  }
+}
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+if (env.backends.onnx?.wasm) {
+  env.backends.onnx.wasm.wasmPaths = new URL('/ort/', self.location.origin).href;
+  env.backends.onnx.wasm.numThreads = 1;
+  env.backends.onnx.wasm.simd = supportsWasmSimd();
+  env.backends.onnx.wasm.proxy = false;
+}
 
-const WHISPER_MODEL_ID = 'onnx-community/whisper-base';
+type WhisperChunk = {
+  tokens?: unknown;
+};
 
 type AsrPipeline = ((
   audio: Float32Array,
   options?: Record<string, unknown>
 ) => Promise<{ text?: string }>) & {
-  processor?: (a: Float32Array) => Promise<{ input_features?: unknown }>;
-  model?: { generate: (opts: Record<string, unknown>) => Promise<unknown> };
   tokenizer?: { decode: (ids: number[], opts?: Record<string, unknown>) => string };
 };
 
@@ -25,30 +46,17 @@ function cleanTranscriptionText(raw: string): string {
     .trim();
 }
 
-async function detectSpokenLanguage(
-  transcriber: AsrPipeline,
-  audio: Float32Array
-): Promise<string | null> {
+function extractLanguageFromTokens(
+  tokenizer: AsrPipeline['tokenizer'],
+  tokens: unknown
+): string | null {
+  if (!tokenizer || !tokens) return null;
   try {
-    if (!transcriber.processor || !transcriber.model || !transcriber.tokenizer) {
-      return null;
-    }
-
-    const sample = audio.length > 16000 * 30 ? audio.subarray(0, 16000 * 30) : audio;
-    const processed = await transcriber.processor(sample);
-    if (!processed?.input_features) return null;
-
-    const generated = await transcriber.model.generate({
-      inputs: processed.input_features,
-      max_new_tokens: 2,
-      return_dict_in_generate: false,
-    });
-
-    const seq = (generated as { tolist?: () => number[][] })?.tolist?.()?.[0];
-    if (!Array.isArray(seq)) return null;
-
-    for (const rawId of seq) {
-      const tokenStr = transcriber.tokenizer.decode([Number(rawId)], {
+    const rawList =
+      (tokens as { tolist?: () => unknown[] })?.tolist?.() ??
+      (Array.isArray(tokens) ? tokens : Array.from(tokens as Iterable<unknown>));
+    for (const rawId of rawList.slice(0, 6)) {
+      const tokenStr = tokenizer.decode([Number(rawId)], {
         skip_special_tokens: false,
       });
       const match = tokenStr.match(/<\|([a-z]{2,3})\|>/);
@@ -57,7 +65,7 @@ async function detectSpokenLanguage(
       }
     }
   } catch {
-    // Fallback silenzioso alla trascrizione multilingua automatica
+    // Fallback silenzioso
   }
   return null;
 }
@@ -71,8 +79,7 @@ async function getTranscriber(): Promise<AsrPipeline> {
     ) => Promise<AsrPipeline>;
 
     transcriberPromise = createPipeline('automatic-speech-recognition', WHISPER_MODEL_ID, {
-      dtype: 'q8',
-      device: 'wasm',
+      quantized: true,
       progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
         if (info?.status === 'progress' && typeof info.progress === 'number') {
           self.postMessage({
@@ -92,35 +99,41 @@ async function getTranscriber(): Promise<AsrPipeline> {
   return transcriberPromise;
 }
 
-self.addEventListener('message', async (event: MessageEvent<{ type: string; audio?: Float32Array }>) => {
-  const { type, audio } = event.data || {};
-  if (type !== 'transcribe' || !(audio instanceof Float32Array)) return;
+self.addEventListener(
+  'message',
+  async (event: MessageEvent<{ type: string; audio?: Float32Array }>) => {
+    const { type, audio } = event.data || {};
+    if (type !== 'transcribe' || !(audio instanceof Float32Array)) return;
 
-  try {
-    const transcriber = await getTranscriber();
-    const detectedLanguage = await detectSpokenLanguage(transcriber, audio);
+    try {
+      const transcriber = await getTranscriber();
+      let detectedLanguage: string | null = null;
 
-    const output = await transcriber(audio, {
-      task: 'transcribe',
-      ...(detectedLanguage ? { language: detectedLanguage } : {}),
-      chunk_length_s: 30,
-      stride_length_s: 5,
-    });
+      const output = await transcriber(audio, {
+        task: 'transcribe',
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        chunk_callback: (chunk: WhisperChunk) => {
+          if (!detectedLanguage && chunk?.tokens) {
+            detectedLanguage = extractLanguageFromTokens(transcriber.tokenizer, chunk.tokens);
+          }
+        },
+      });
 
-    const text = cleanTranscriptionText(String(output?.text || ''));
-    self.postMessage({
-      type: 'result',
-      text,
-      language: detectedLanguage,
-    });
-  } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : typeof err === 'string'
-          ? err
-          : 'Errore durante la trascrizione vocale con Whisper.';
-    self.postMessage({ type: 'error', error: message });
+      const text = cleanTranscriptionText(String(output?.text || ''));
+      self.postMessage({
+        type: 'result',
+        text,
+        language: detectedLanguage,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Errore durante la trascrizione vocale con Whisper.';
+      self.postMessage({ type: 'error', error: message });
+    }
   }
-});
-
+);

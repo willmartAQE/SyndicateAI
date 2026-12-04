@@ -25,7 +25,7 @@ if (process.argv.includes('--build')) {
   console.log('[Syndicate AI] Compilazione bundle nativo in corso...');
   if (process.platform === 'darwin') {
     execSync('npx tauri build --bundles app', { cwd: PROJECT_DIR, stdio: 'inherit' });
-  } else if (process.platform === 'linux') {
+  } else if (process.platform === 'linux' || process.platform === 'win32') {
     execSync('npx tauri build --no-bundle', { cwd: PROJECT_DIR, stdio: 'inherit' });
   } else {
     execSync('npm run tauri:build', { cwd: PROJECT_DIR, stdio: 'inherit' });

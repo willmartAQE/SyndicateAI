@@ -1845,11 +1845,11 @@ git pull --ff-only origin $branch
 if ($LASTEXITCODE -eq 0) {{
   if ($oldHead) {{
     $changed = (git diff --name-only $oldHead HEAD 2>$null | Out-String)
-    if ($changed -match '(?m)^(package\.json|package-lock\.json)$') {{
+    if ($changed -match '(?m)^(package\.json|package-lock\.json)\r?$') {{
       Write-Host "Aggiornamento dipendenze frontend..." -ForegroundColor Cyan
       npm install
     }}
-    if ($changed -match '(?m)^(server/package\.json|server/package-lock\.json)$') {{
+    if ($changed -match '(?m)^(server/package\.json|server/package-lock\.json)\r?$') {{
       Write-Host "Aggiornamento dipendenze server..." -ForegroundColor Cyan
       npm --prefix server install
     }}
