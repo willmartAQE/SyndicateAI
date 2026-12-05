@@ -26,5 +26,30 @@ export default defineConfig({
     },
   },
   envPrefix: ['VITE_', 'TAURI_'],
+  build: {
+    chunkSizeWarningLimit: 5000,
+    rollupOptions: {
+      output: {
+        manualChunks(rawId) {
+          const id = rawId.replace(/\\/g, '/');
+          if (id.includes('node_modules/monaco-editor') || id.includes('node_modules/@monaco-editor')) {
+            return 'vendor-monaco';
+          }
+          if (id.includes('node_modules/highlight.js')) {
+            return 'vendor-highlight';
+          }
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/zustand/') ||
+            id.includes('node_modules/lucide-react/')
+          ) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });
 

@@ -1851,16 +1851,18 @@ fi
 
 OLD_HEAD=$(git rev-parse HEAD 2>/dev/null || echo "")
 if git pull --ff-only origin "$BRANCH"; then
+  export NODE_OPTIONS="${{NODE_OPTIONS:-}} --max-old-space-size=4096"
+  CHANGED=""
   if [ -n "$OLD_HEAD" ]; then
     CHANGED=$(git diff --name-only "$OLD_HEAD" HEAD 2>/dev/null || echo "")
-    if printf '%s\n' "$CHANGED" | grep -Eq '^(package\.json|package-lock\.json)$'; then
-      echo "[Syndicate AI] Aggiornamento dipendenze frontend..."
-      npm install || true
-    fi
-    if printf '%s\n' "$CHANGED" | grep -Eq '^(server/package\.json|server/package-lock\.json)$'; then
-      echo "[Syndicate AI] Aggiornamento dipendenze server..."
-      npm --prefix server install || true
-    fi
+  fi
+  if printf '%s\n' "$CHANGED" | grep -Eq '^(package\.json|package-lock\.json)$' || [ ! -d node_modules/@monaco-editor/react ] || [ ! -d node_modules/monaco-editor ]; then
+    echo "[Syndicate AI] Aggiornamento dipendenze frontend..."
+    npm install || true
+  fi
+  if printf '%s\n' "$CHANGED" | grep -Eq '^(server/package\.json|server/package-lock\.json)$' || [ ! -d server/node_modules ]; then
+    echo "[Syndicate AI] Aggiornamento dipendenze server..."
+    npm --prefix server install || true
   fi
   echo "[Syndicate AI] Ricompilazione app desktop (--build)..."
   npm run install:desktop -- --build || echo "[Syndicate AI] Attenzione: install:desktop -- --build ha restituito un errore."
@@ -1940,14 +1942,19 @@ if ($extraPaths.Count -gt 0) {{
 }}
 
 Write-Host "Attendo chiusura di Syndicate AI (PID {pid})..." -ForegroundColor Yellow
-Wait-Process -Id {pid} -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 1200
+Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue
+Get-Process -Name 'synd-ai' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 1500
 
 $projectDir = {project_q}
 $branch = {branch_q}
 $env:SYNDICATE_PROJECT_DIR = $projectDir
 if ($nodeDir) {{ $env:SYNDICATE_NODE_DIR = $nodeDir }}
+$env:NODE_OPTIONS = '--max-old-space-size=4096'
 Set-Location $projectDir
+
+$npmCmd = (Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+if (-not $npmCmd) {{ $npmCmd = 'npm.cmd' }}
 
 $updateOk = $false
 $dirty = (git status --porcelain --untracked-files=no 2>$null | Out-String).Trim()
@@ -1960,19 +1967,25 @@ $oldHead = (git rev-parse HEAD 2>$null | Out-String).Trim()
 Write-Host "Scaricamento aggiornamenti da origin/$branch..." -ForegroundColor Cyan
 git pull --ff-only origin $branch
 if ($LASTEXITCODE -eq 0) {{
+  $changed = ''
   if ($oldHead) {{
     $changed = (git diff --name-only $oldHead HEAD 2>$null | Out-String)
-    if ($changed -match '(?m)^(package\.json|package-lock\.json)\r?$') {{
-      Write-Host "Aggiornamento dipendenze frontend..." -ForegroundColor Cyan
-      npm install
-    }}
-    if ($changed -match '(?m)^(server/package\.json|server/package-lock\.json)\r?$') {{
-      Write-Host "Aggiornamento dipendenze server..." -ForegroundColor Cyan
-      npm --prefix server install
+  }}
+  $needsRootInstall = ($changed -match '(?m)^(package\.json|package-lock\.json)\r?$') -or -not (Test-Path 'node_modules\@monaco-editor\react') -or -not (Test-Path 'node_modules\monaco-editor')
+  if ($needsRootInstall) {{
+    Write-Host "Aggiornamento dipendenze frontend..." -ForegroundColor Cyan
+    & $npmCmd install
+    if ($LASTEXITCODE -ne 0) {{
+      Write-Host "Errore durante npm install (exit code $LASTEXITCODE)." -ForegroundColor Red
     }}
   }}
-  Write-Host "Ricompilazione applicazione desktop (puo' richiedere 1-2 minuti)..." -ForegroundColor Cyan
-  npm run install:desktop -- --build
+  $needsServerInstall = ($changed -match '(?m)^(server/package\.json|server/package-lock\.json)\r?$') -or -not (Test-Path 'server\node_modules')
+  if ($needsServerInstall) {{
+    Write-Host "Aggiornamento dipendenze server..." -ForegroundColor Cyan
+    & $npmCmd --prefix server install
+  }}
+  Write-Host "Ricompilazione applicazione desktop (puo' richiedere 1-3 minuti)..." -ForegroundColor Cyan
+  & $npmCmd run install:desktop -- --build
   if ($LASTEXITCODE -eq 0) {{
     $updateOk = $true
   }} else {{
@@ -1984,7 +1997,7 @@ if ($LASTEXITCODE -eq 0) {{
 
 if (-not $updateOk) {{
   Write-Host "Log completo: {log_q}" -ForegroundColor Yellow
-  Start-Sleep -Seconds 8
+  Start-Sleep -Seconds 12
 }}
 
 $releaseExe = Join-Path $projectDir 'src-tauri\target\release\synd-ai.exe'
