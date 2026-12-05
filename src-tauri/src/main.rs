@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
+
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,6 +36,7 @@ struct AppState {
     server_url: Arc<Mutex<String>>,
     /// Contatore incrementale usato per terminare in modo sicuro i vecchi task di heartbeat.
     sharing_task_id: Arc<AtomicU64>,
+    pub(crate) agent: agent::AgentState,
 }
 
 /// Stato di raggiungibilita' del servizio locale Ollama.
@@ -684,6 +687,7 @@ async fn generate_code(
     system_override: Option<String>,
     temperature: Option<f64>,
     max_tokens: Option<u32>,
+    num_ctx: Option<u32>,
     emit_stream: Option<bool>,
 ) -> Result<String, String> {
     state.cancel_generation.store(false, Ordering::SeqCst);
@@ -711,6 +715,7 @@ async fn generate_code(
 
     let resolved_temp = temperature.unwrap_or(0.2);
     let resolved_max_tokens = max_tokens.unwrap_or(1024);
+    let resolved_num_ctx = num_ctx.unwrap_or(4096).clamp(1024, 32768);
     let should_emit = emit_stream.unwrap_or(true);
 
     // Mantiene il modello caldo in RAM (keep_alive) e limita contesto/ripetizioni per latenza minima
@@ -724,7 +729,7 @@ async fn generate_code(
             "temperature": resolved_temp,
             "top_p": 0.9,
             "repeat_penalty": 1.12,
-            "num_ctx": 4096,
+            "num_ctx": resolved_num_ctx,
             "num_predict": resolved_max_tokens
         }
     });
@@ -1412,7 +1417,7 @@ struct UpdateCheckResult {
     error: Option<String>,
 }
 
-fn silent_command(program: &str) -> Command {
+pub(crate) fn silent_command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
@@ -2374,6 +2379,7 @@ fn main() {
         auth_token: Arc::new(Mutex::new(None)),
         server_url: Arc::new(Mutex::new(DEFAULT_SERVER_URL.to_string())),
         sharing_task_id: Arc::new(AtomicU64::new(0)),
+        agent: agent::AgentState::new(),
     };
 
     tauri::Builder::default()
@@ -2396,7 +2402,22 @@ fn main() {
             sync_auth_token,
             check_app_update,
             trigger_app_update,
-            open_external_url
+            open_external_url,
+            agent::pick_project_folder,
+            agent::open_project_folder,
+            agent::get_project_tree,
+            agent::read_file,
+            agent::write_file,
+            agent::delete_file,
+            agent::create_directory,
+            agent::init_git_if_needed,
+            agent::create_checkpoint,
+            agent::get_diff_since_checkpoint,
+            agent::rollback_to_checkpoint,
+            agent::accept_changes,
+            agent::run_terminal_command,
+            agent::get_command_output,
+            agent::build_project_context
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

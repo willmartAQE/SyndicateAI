@@ -118,6 +118,7 @@ export interface GenerateCodeOptions {
   systemOverride?: string;
   temperature?: number;
   maxTokens?: number;
+  numCtx?: number;
   emitStream?: boolean;
   onBrowserChunk?: (payload: OllamaStreamPayload) => void;
 }
@@ -374,6 +375,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     systemOverride,
     temperature = 0.2,
     maxTokens = 1024,
+    numCtx,
     emitStream = true,
     onBrowserChunk,
   } = options;
@@ -387,6 +389,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       systemOverride,
       temperature,
       maxTokens,
+      numCtx: numCtx ?? null,
       emitStream,
     });
   }
@@ -415,7 +418,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
         temperature,
         top_p: 0.9,
         repeat_penalty: 1.12,
-        num_ctx: 4096,
+        num_ctx: numCtx ?? 4096,
         num_predict: maxTokens,
       },
     }),
@@ -1031,6 +1034,104 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+// ============================================================================
+// AGENT MODE BRIDGE (Filesystem, Git Versioning, Terminal & Context)
+// ============================================================================
+
+function requireTauriAgent(): void {
+  if (!isTauriRuntime()) {
+    throw new Error('Agent Mode richiede la desktop app Tauri nativa (accede al filesystem locale in sandbox).');
+  }
+}
+
+export async function pickProjectFolder(): Promise<string | null> {
+  requireTauriAgent();
+  return invoke<string | null>('pick_project_folder');
+}
+
+export async function openProjectFolder(path: string): Promise<import('../types').ProjectOverview> {
+  requireTauriAgent();
+  return invoke<import('../types').ProjectOverview>('open_project_folder', { path });
+}
+
+export async function getProjectTree(): Promise<import('../types').ProjectOverview> {
+  requireTauriAgent();
+  return invoke<import('../types').ProjectOverview>('get_project_tree');
+}
+
+export async function readProjectFile(path: string): Promise<import('../types').ProjectFileContent> {
+  requireTauriAgent();
+  return invoke<import('../types').ProjectFileContent>('read_file', { path });
+}
+
+export async function writeProjectFile(
+  path: string,
+  content: string
+): Promise<import('../types').FileWriteResult> {
+  requireTauriAgent();
+  return invoke<import('../types').FileWriteResult>('write_file', { path, content });
+}
+
+export async function deleteProjectFile(path: string): Promise<string> {
+  requireTauriAgent();
+  return invoke<string>('delete_file', { path });
+}
+
+export async function createProjectDirectory(path: string): Promise<string> {
+  requireTauriAgent();
+  return invoke<string>('create_directory', { path });
+}
+
+export async function initGitIfNeeded(): Promise<boolean> {
+  requireTauriAgent();
+  return invoke<boolean>('init_git_if_needed');
+}
+
+export async function createGitCheckpoint(): Promise<import('../types').CheckpointResult> {
+  requireTauriAgent();
+  return invoke<import('../types').CheckpointResult>('create_checkpoint');
+}
+
+export async function getDiffSinceCheckpoint(): Promise<import('../types').AgentFileDiff[]> {
+  requireTauriAgent();
+  return invoke<import('../types').AgentFileDiff[]>('get_diff_since_checkpoint');
+}
+
+export async function rollbackToCheckpoint(): Promise<string> {
+  requireTauriAgent();
+  return invoke<string>('rollback_to_checkpoint');
+}
+
+export async function acceptGitChanges(
+  message?: string | null
+): Promise<import('../types').AcceptChangesResult> {
+  requireTauriAgent();
+  return invoke<import('../types').AcceptChangesResult>('accept_changes', {
+    message: message ?? null,
+  });
+}
+
+export async function runTerminalCommand(
+  command: string,
+  workingDir?: string | null
+): Promise<import('../types').CommandOutputResult> {
+  requireTauriAgent();
+  return invoke<import('../types').CommandOutputResult>('run_terminal_command', {
+    command,
+    workingDir: workingDir ?? null,
+  });
+}
+
+export async function getCommandOutput(): Promise<import('../types').CommandOutputResult | null> {
+  requireTauriAgent();
+  return invoke<import('../types').CommandOutputResult | null>('get_command_output');
+}
+
+export async function buildProjectContext(): Promise<import('../types').ProjectContextPayload> {
+  requireTauriAgent();
+  return invoke<import('../types').ProjectContextPayload>('build_project_context');
 }
 
 /**

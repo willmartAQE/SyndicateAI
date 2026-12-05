@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 import {
+  AcceptChangesResult,
+  AgentActionPlan,
+  AgentChatMessage,
+  AgentFileDiff,
+  AgentPendingChange,
+  AgentPermissionMode,
+  AppWorkspaceMode,
   ChatMessage,
   CodeBlock,
+  CommandOutputResult,
   DeepLoopLevel,
   EngineInstallProgress,
   EngineRecommendation,
@@ -17,6 +25,9 @@ import {
   NodeTier,
   OllamaModel,
   OllamaStatus,
+  ProjectContextPayload,
+  ProjectFileContent,
+  ProjectOverview,
   RoutingMode,
   SwarmBranchProgress,
   TaskSettlement,
@@ -25,21 +36,43 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { syndNetworkClient } from '../services/syndNetworkClient';
 import { signRegisterRequest } from '../utils/nodeIdentity';
 import {
+  acceptGitChanges,
+  buildProjectContext,
   cancelGeneration,
   cancelModelInstall,
   checkOllamaStatus,
+  createGitCheckpoint,
+  createProjectDirectory,
+  deleteProjectFile,
   fetchLeaderboardFromServer,
   generateCode,
+  getDiffSinceCheckpoint,
   getEngineRecommendation,
   getHardwareSpecs,
+  getProjectTree,
   installRecommendedModel,
   isTauriRuntime,
   listModels,
+  openProjectFolder,
+  pickProjectFolder,
+  readProjectFile,
   registerNodeOnServer,
+  rollbackToCheckpoint,
+  runTerminalCommand,
   startSharingMode,
   stopSharingMode,
   syncAuthTokenToBackend,
+  writeProjectFile,
 } from '../services/tauriBridge';
+import {
+  buildAgentExecutionPrompt,
+  buildAgentPlanPrompt,
+  buildAgentSystemPrompt,
+} from '../utils/agentPrompt';
+import {
+  parseAgentPlanResponse,
+  parseAgentToolActions,
+} from '../utils/agentActions';
 import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
 import {
   buildForemanPrompt,
@@ -191,6 +224,35 @@ interface AppStoreState {
   }) => Promise<void>;
   setNetworkError: (msg: string | null) => void;
   clearChat: () => void;
+
+  // Agent Mode State & Actions
+  workspaceMode: AppWorkspaceMode;
+  agentPermissionMode: AgentPermissionMode;
+  agentProjectOverview: ProjectOverview | null;
+  agentProjectContext: ProjectContextPayload | null;
+  agentSelectedFilePath: string | null;
+  agentOpenedFile: ProjectFileContent | null;
+  agentDiffs: AgentFileDiff[];
+  agentPendingChanges: Record<string, AgentPendingChange>;
+  agentMessages: AgentChatMessage[];
+  agentTerminalHistory: CommandOutputResult[];
+  agentIsBusy: boolean;
+  agentStatusText: string | null;
+  setWorkspaceMode: (mode: AppWorkspaceMode) => void;
+  setAgentPermissionMode: (mode: AgentPermissionMode) => void;
+  openAgentProject: (path?: string) => Promise<void>;
+  refreshAgentProjectTree: () => Promise<void>;
+  selectAgentFile: (relativePath: string) => Promise<void>;
+  saveManualAgentFile: (relativePath: string, content: string) => Promise<void>;
+  sendAgentPrompt: (prompt: string) => Promise<void>;
+  proceedAgentPlan: (planId: string) => Promise<void>;
+  cancelAgentPlan: (planId: string) => void;
+  acceptAgentFileChange: (path: string, editedContent?: string) => Promise<void>;
+  rejectAgentFileChange: (path: string) => Promise<void>;
+  acceptAllAgentChanges: (commitMessage?: string) => Promise<AcceptChangesResult | null>;
+  rollbackAgentCheckpoint: () => Promise<void>;
+  runAgentTerminalCommand: (command: string) => Promise<CommandOutputResult | null>;
+  clearAgentChat: () => void;
 }
 
 function generateAnonymousAlias(): string {
@@ -382,6 +444,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   language: initialLanguage,
   isSettingsOpen: false,
   networkError: null,
+
+  workspaceMode: 'vibe',
+  agentPermissionMode: 'semi-auto',
+  agentProjectOverview: null,
+  agentProjectContext: null,
+  agentSelectedFilePath: null,
+  agentOpenedFile: null,
+  agentDiffs: [],
+  agentPendingChanges: {},
+  agentMessages: [],
+  agentTerminalHistory: [],
+  agentIsBusy: false,
+  agentStatusText: null,
 
   setLanguage: (lang: Language) => {
     writeStorage(STORAGE_KEYS.language, lang);
@@ -1850,4 +1925,910 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeCodeBlockId: null,
       editableCode: '',
     })),
+
+  setWorkspaceMode: (mode: AppWorkspaceMode) => set({ workspaceMode: mode }),
+
+  setAgentPermissionMode: (mode: AgentPermissionMode) => set({ agentPermissionMode: mode }),
+
+  openAgentProject: async (path?: string) => {
+    const lang = get().language;
+    try {
+      const resolvedPath = path?.trim() ? path.trim() : await pickProjectFolder();
+      if (!resolvedPath) return;
+
+      set({
+        agentIsBusy: true,
+        agentStatusText: lang === 'en' ? 'Scanning project...' : 'Scansione progetto...',
+      });
+      const overview = await openProjectFolder(resolvedPath);
+      const context = await buildProjectContext();
+      const diffs = await getDiffSinceCheckpoint().catch(() => []);
+
+      set({
+        workspaceMode: 'agent',
+        agentProjectOverview: overview,
+        agentProjectContext: context,
+        agentDiffs: diffs,
+        agentPendingChanges: {},
+        agentSelectedFilePath: context.mainFiles[0]?.path || null,
+        agentOpenedFile: null,
+        agentIsBusy: false,
+        agentStatusText: null,
+      });
+
+      const firstPath = context.mainFiles[0]?.path;
+      if (firstPath) {
+        await get().selectAgentFile(firstPath);
+      }
+
+      set((state) => ({
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-sys-${Date.now()}`,
+            role: 'system',
+            content:
+              lang === 'en'
+                ? `Opened project **${overview.projectName}** (${overview.totalFiles} files, ${overview.totalLines} lines).${overview.isGitRepo ? '' : ' Git will auto-initialize before edits.'}`
+                : `Progetto aperto: **${overview.projectName}** (${overview.totalFiles} file, ${overview.totalLines} righe).${overview.isGitRepo ? '' : ' Git verrà inizializzato automaticamente al primo checkpoint.'}`,
+            timestamp: Date.now(),
+          },
+        ],
+      }));
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Impossibile aprire la cartella progetto.');
+      set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-err-${Date.now()}`,
+            role: 'assistant',
+            content: msg,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    }
+  },
+
+  refreshAgentProjectTree: async () => {
+    if (!get().agentProjectOverview) return;
+    try {
+      const [overview, context, diffs] = await Promise.all([
+        getProjectTree(),
+        buildProjectContext(),
+        getDiffSinceCheckpoint().catch(() => []),
+      ]);
+      set({
+        agentProjectOverview: overview,
+        agentProjectContext: context,
+        agentDiffs: diffs,
+      });
+    } catch {
+      // Ignora errori transitori di refresh
+    }
+  },
+
+  selectAgentFile: async (relativePath: string) => {
+    set({ agentSelectedFilePath: relativePath });
+    try {
+      const content = await readProjectFile(relativePath);
+      set({ agentOpenedFile: content });
+    } catch {
+      const pending = get().agentPendingChanges[relativePath];
+      if (pending) {
+        set({
+          agentOpenedFile: {
+            path: relativePath,
+            relativePath,
+            content: pending.proposedContent,
+            sizeBytes: pending.proposedContent.length,
+            lineCount: pending.proposedContent.split('\n').length,
+          },
+        });
+      } else {
+        set({ agentOpenedFile: null });
+      }
+    }
+  },
+
+  saveManualAgentFile: async (relativePath: string, content: string) => {
+    const prevFile = get().agentOpenedFile;
+    const prevPending = get().agentPendingChanges[relativePath];
+    await writeProjectFile(relativePath, content);
+    const updated = await readProjectFile(relativePath).catch(() => null);
+    set((state) => ({
+      agentOpenedFile: updated,
+      agentPendingChanges: prevPending
+        ? {
+            ...state.agentPendingChanges,
+            [relativePath]: {
+              ...prevPending,
+              proposedContent: content,
+              status: 'accepted',
+            },
+          }
+        : {
+            ...state.agentPendingChanges,
+            [relativePath]: {
+              path: relativePath,
+              action: 'modify',
+              status: 'accepted',
+              originalContent: prevFile?.content ?? content,
+              proposedContent: content,
+            },
+          },
+    }));
+    await get().refreshAgentProjectTree();
+  },
+
+  runAgentTerminalCommand: async (command: string) => {
+    const clean = command.trim();
+    if (!clean) return null;
+    try {
+      const res = await runTerminalCommand(clean);
+      set((state) => ({
+        agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), res],
+      }));
+      await get().refreshAgentProjectTree();
+      return res;
+    } catch (err) {
+      const errMsg = extractErrorMessage(err, 'Comando bloccato o fallito.');
+      const synthetic: CommandOutputResult = {
+        command: clean,
+        workingDir: get().agentProjectOverview?.projectRoot || '.',
+        stdout: '',
+        stderr: errMsg,
+        exitCode: 1,
+        success: false,
+        durationMs: 0,
+        timestamp: Date.now(),
+      };
+      set((state) => ({
+        agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), synthetic],
+      }));
+      return synthetic;
+    }
+  },
+
+  sendAgentPrompt: async (prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed || get().agentIsBusy) return;
+
+    const {
+      language,
+      selectedModel,
+      ollamaUrl,
+      ollamaStatus,
+      models,
+      routingMode,
+      nodeId,
+      authToken,
+      leaderboard,
+      agentProjectOverview,
+      agentPermissionMode,
+    } = get();
+
+    const userMsg: AgentChatMessage = {
+      id: `agent-u-${Date.now()}`,
+      role: 'user',
+      content: trimmed,
+      timestamp: Date.now(),
+    };
+    set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
+
+    if (!agentProjectOverview) {
+      set((state) => ({
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-err-${Date.now()}`,
+            role: 'assistant',
+            content:
+              language === 'en'
+                ? 'Open a project folder first using the **Open Project** button on the left panel.'
+                : 'Apri prima una cartella di progetto usando il pulsante **Apri Progetto** nel pannello sinistro.',
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+      return;
+    }
+
+    // Gestione Slash Commands rapidi (/read, /run, /undo, /commit, /context)
+    if (trimmed.startsWith('/')) {
+      const [cmdRaw, ...restParts] = trimmed.split(/\s+/);
+      const cmd = cmdRaw.toLowerCase();
+      const rest = restParts.join(' ').trim();
+
+      if (cmd === '/read') {
+        if (!rest) {
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-s-${Date.now()}`,
+                role: 'assistant',
+                content:
+                  language === 'en' ? 'Usage: `/read path/to/file`' : 'Uso: `/read percorso/del/file`',
+                timestamp: Date.now(),
+                isError: true,
+              },
+            ],
+          }));
+          return;
+        }
+        try {
+          const file = await readProjectFile(rest);
+          set({ agentSelectedFilePath: file.relativePath, agentOpenedFile: file });
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-s-${Date.now()}`,
+                role: 'assistant',
+                content: `📄 **${file.relativePath}** (${file.lineCount} lines, ${file.sizeBytes} bytes)\n\n\`\`\`\n${file.content.slice(0, 3500)}${file.content.length > 3500 ? '\n... [truncated]' : ''}\n\`\`\``,
+                timestamp: Date.now(),
+              },
+            ],
+          }));
+        } catch (err) {
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-e-${Date.now()}`,
+                role: 'assistant',
+                content: extractErrorMessage(err, 'Errore lettura file.'),
+                timestamp: Date.now(),
+                isError: true,
+              },
+            ],
+          }));
+        }
+        return;
+      }
+
+      if (cmd === '/run') {
+        if (!rest) {
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-e-${Date.now()}`,
+                role: 'assistant',
+                content: language === 'en' ? 'Usage: `/run npm test`' : 'Uso: `/run npm test`',
+                timestamp: Date.now(),
+                isError: true,
+              },
+            ],
+          }));
+          return;
+        }
+        set({
+          agentIsBusy: true,
+          agentStatusText: `Running \`${rest}\`...`,
+        });
+        const cmdRes = await get().runAgentTerminalCommand(rest);
+        set((state) => ({
+          agentIsBusy: false,
+          agentStatusText: null,
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-cmd-${Date.now()}`,
+              role: 'assistant',
+              content: cmdRes?.success
+                ? `✅ Command \`${rest}\` exited cleanly (0) in ${cmdRes.durationMs} ms.`
+                : `❌ Command \`${rest}\` failed (exit ${cmdRes?.exitCode ?? 1}).`,
+              commandResult: cmdRes || undefined,
+              timestamp: Date.now(),
+              isError: !cmdRes?.success,
+            },
+          ],
+        }));
+        return;
+      }
+
+      if (cmd === '/undo') {
+        await get().rollbackAgentCheckpoint();
+        return;
+      }
+
+      if (cmd === '/commit') {
+        const msgArg = rest.replace(/^["']|["']$/g, '').trim() || undefined;
+        await get().acceptAllAgentChanges(msgArg);
+        return;
+      }
+
+      if (cmd === '/context') {
+        const ctx = await buildProjectContext();
+        set({ agentProjectContext: ctx });
+        set((state) => ({
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-ctx-${Date.now()}`,
+              role: 'assistant',
+              content: `🧠 **Project Context (${ctx.projectName})**\n- Files: **${ctx.fileCount}**\n- Total Lines: **${ctx.totalLines}**\n- Main files loaded: ${ctx.mainFiles.map((f) => `\`${f.path}\``).join(', ') || 'none'}\n- Recent commits: ${ctx.recentCommits.length}\n\n\`\`\`text\n${ctx.treeText}\n\`\`\``,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+        return;
+      }
+    }
+
+    set({
+      agentIsBusy: true,
+      agentStatusText:
+        language === 'en'
+          ? 'Building project context & planning...'
+          : 'Analisi contesto progetto e pianificazione...',
+    });
+
+    try {
+      const context = await buildProjectContext();
+      set({ agentProjectContext: context });
+
+      const readyWorkers = leaderboard.filter(
+        (w) =>
+          w.nodeId !== nodeId &&
+          w.isOnline &&
+          w.isSharing &&
+          w.workerReady &&
+          workerMatchesModel(w.models, selectedModel)
+      );
+      const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
+      const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+      const routeViaP2P =
+        Boolean(nodeId) &&
+        readyWorkers.length > 0 &&
+        (routingMode === 'network' ||
+          routingMode === 'swarm' ||
+          (routingMode === 'auto' && (!localAvailable || isLargeProject)));
+
+      const systemPrompt = buildAgentSystemPrompt(context, language);
+      const planPrompt = buildAgentPlanPrompt(trimmed, context, language);
+
+      let rawPlanText = '';
+      let planCost = 0;
+
+      if (routeViaP2P && nodeId) {
+        set({
+          agentStatusText:
+            language === 'en'
+              ? 'Planning via P2P Tier S/A network (E2E)...'
+              : 'Pianificazione su rete P2P Tier S/A (E2E)...',
+        });
+        const remoteRes = await syndNetworkClient.dispatchRemoteTask({
+          sessionId: `agent-plan-${Date.now()}`,
+          requesterNodeId: nodeId,
+          authToken,
+          prompt: planPrompt,
+          model: selectedModel,
+          language,
+          systemOverride: systemPrompt,
+          temperature: 0.15,
+          maxTokens: 1200,
+          phase: 'draft',
+          emitStream: false,
+        });
+        rawPlanText = remoteRes.fullResponse;
+        planCost = remoteRes.settlement?.creditsTransferred || 0;
+      } else {
+        if (!ollamaStatus.running) {
+          throw new Error(
+            language === 'en'
+              ? 'Ollama is offline and no remote P2P worker is available.'
+              : 'Ollama è offline e non ci sono worker P2P disponibili.'
+          );
+        }
+        const planModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+        rawPlanText = await generateCode({
+          prompt: planPrompt,
+          model: planModel,
+          ollamaUrl,
+          language,
+          systemOverride: systemPrompt,
+          temperature: 0.15,
+          maxTokens: 1200,
+          numCtx: 8192,
+          emitStream: false,
+        });
+      }
+
+      const parsedPlan = parseAgentPlanResponse(rawPlanText, trimmed);
+      const planId = `plan-${Date.now()}`;
+      const planObj: AgentActionPlan = {
+        id: planId,
+        prompt: trimmed,
+        explanation: parsedPlan.explanation,
+        files: parsedPlan.files,
+        commands: parsedPlan.commands,
+        commitMessage: parsedPlan.commitMessage,
+        status: 'awaiting_confirmation',
+        routedViaNetwork: routeViaP2P,
+        creditsCost: planCost > 0 ? planCost : undefined,
+      };
+
+      const fileSummaryLines =
+        planObj.files.length > 0
+          ? planObj.files
+              .map((f) => `- **${f.action.toUpperCase()}** \`${f.path}\`${f.summary ? `: ${f.summary}` : ''}`)
+              .join('\n')
+          : language === 'en'
+            ? '- (Target files will be determined during execution)'
+            : '- (I file esatti verranno determinati in esecuzione)';
+
+      set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-plan-${Date.now()}`,
+            role: 'assistant',
+            model: selectedModel,
+            content: `${planObj.explanation}\n\n${fileSummaryLines}${
+              planObj.commands.length > 0
+                ? `\n\n💻 ${planObj.commands.map((c) => `\`${c}\``).join(', ')}`
+                : ''
+            }`,
+            plan: planObj,
+            timestamp: Date.now(),
+          },
+        ],
+      }));
+
+      if (agentPermissionMode === 'full-auto') {
+        await get().proceedAgentPlan(planId);
+      }
+    } catch (err) {
+      set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-err-${Date.now()}`,
+            role: 'assistant',
+            content: extractErrorMessage(err, 'Errore pianificazione Agent Mode.'),
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    }
+  },
+
+  proceedAgentPlan: async (planId: string) => {
+    const planMsg = get().agentMessages.find((m) => m.plan?.id === planId);
+    const plan = planMsg?.plan;
+    if (!plan || plan.status === 'executing' || plan.status === 'cancelled') return;
+
+    const {
+      language,
+      selectedModel,
+      ollamaUrl,
+      ollamaStatus,
+      models,
+      routingMode,
+      nodeId,
+      authToken,
+      leaderboard,
+      agentPermissionMode,
+    } = get();
+
+    const updatePlanState = (patch: Partial<AgentActionPlan>) => {
+      set((state) => ({
+        agentMessages: state.agentMessages.map((m) =>
+          m.plan?.id === planId ? { ...m, plan: { ...m.plan!, ...patch } } : m
+        ),
+      }));
+    };
+
+    updatePlanState({ status: 'executing' });
+    set({
+      agentIsBusy: true,
+      agentStatusText:
+        language === 'en' ? 'Creating Git checkpoint...' : 'Creazione checkpoint Git...',
+    });
+
+    try {
+      const checkpoint = await createGitCheckpoint();
+      const context = await buildProjectContext();
+
+      // Carica contenuto attuale dei file pianificati e salva snapshot originali
+      const targetFiles: Array<{ path: string; action: string; currentContent?: string }> = [];
+      const originalContents = new Map<string, { existed: boolean; content: string }>();
+
+      for (const f of plan.files) {
+        if (f.action === 'create') {
+          targetFiles.push({ path: f.path, action: f.action });
+          originalContents.set(f.path, { existed: false, content: '' });
+        } else {
+          try {
+            const loaded = await readProjectFile(f.path);
+            targetFiles.push({
+              path: f.path,
+              action: f.action,
+              currentContent: loaded.content,
+            });
+            originalContents.set(f.path, { existed: true, content: loaded.content });
+          } catch {
+            targetFiles.push({ path: f.path, action: f.action });
+            originalContents.set(f.path, { existed: false, content: '' });
+          }
+        }
+      }
+
+      const planSummaryText = [
+        plan.explanation,
+        ...plan.files.map((f) => `${f.action}: ${f.path} (${f.summary})`),
+      ].join('\n');
+
+      const systemPrompt = buildAgentSystemPrompt(context, language);
+      const readyWorkers = leaderboard.filter(
+        (w) =>
+          w.nodeId !== nodeId &&
+          w.isOnline &&
+          w.isSharing &&
+          w.workerReady &&
+          workerMatchesModel(w.models, selectedModel)
+      );
+      const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
+      const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+      const routeViaP2P =
+        Boolean(nodeId) &&
+        readyWorkers.length > 0 &&
+        (plan.routedViaNetwork ||
+          routingMode === 'network' ||
+          routingMode === 'swarm' ||
+          (routingMode === 'auto' && (!localAvailable || isLargeProject)));
+
+      let totalCreditsCost = plan.creditsCost || 0;
+      let previousError: string | undefined;
+      let finalSummary = '';
+      let lastCommandFailed = false;
+      const executedCommands: CommandOutputResult[] = [];
+      const pendingStatus: AgentPendingChange['status'] =
+        agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        set({
+          agentStatusText:
+            attempt === 0
+              ? language === 'en'
+                ? 'Generating & applying edits...'
+                : 'Generazione e applicazione modifiche...'
+              : language === 'en'
+                ? 'Auto-fixing command error...'
+                : 'Correzione automatica errore rilevato...',
+        });
+
+        const execPrompt = buildAgentExecutionPrompt({
+          userRequest: plan.prompt,
+          planSummary: planSummaryText,
+          targetFiles,
+          context,
+          language,
+          previousError,
+        });
+
+        let rawExecText = '';
+        if (routeViaP2P && nodeId) {
+          const remoteRes = await syndNetworkClient.dispatchRemoteTask({
+            sessionId: `agent-exec-${Date.now()}-${attempt}`,
+            requesterNodeId: nodeId,
+            authToken,
+            prompt: execPrompt,
+            model: selectedModel,
+            language,
+            systemOverride: systemPrompt,
+            temperature: 0.15,
+            maxTokens: 2048,
+            phase: 'refine',
+            emitStream: false,
+          });
+          rawExecText = remoteRes.fullResponse;
+          totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
+        } else {
+          const execModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+          rawExecText = await generateCode({
+            prompt: execPrompt,
+            model: execModel,
+            ollamaUrl,
+            language,
+            systemOverride: systemPrompt,
+            temperature: 0.15,
+            maxTokens: 2048,
+            numCtx: 12288,
+            emitStream: false,
+          });
+        }
+
+        const { actions, summaryText } = parseAgentToolActions(
+          rawExecText,
+          plan.files.map((f) => f.path)
+        );
+        finalSummary = summaryText;
+
+        const nextPendingMap: Record<string, AgentPendingChange> = {
+          ...get().agentPendingChanges,
+        };
+        const cmdsToRun: string[] = [];
+
+        for (const action of actions) {
+          if (action.type === 'create_directory') {
+            await createProjectDirectory(action.path);
+          } else if (action.type === 'write_file') {
+            let orig = originalContents.get(action.path);
+            if (!orig) {
+              try {
+                const existing = await readProjectFile(action.path);
+                orig = { existed: true, content: existing.content };
+              } catch {
+                orig = { existed: false, content: '' };
+              }
+              originalContents.set(action.path, orig);
+            }
+            const writeRes = await writeProjectFile(action.path, action.content);
+            nextPendingMap[writeRes.relativePath] = {
+              path: writeRes.relativePath,
+              action: orig.existed ? 'modify' : 'create',
+              status: pendingStatus,
+              originalContent: orig.content,
+              proposedContent: action.content,
+            };
+          } else if (action.type === 'delete_file') {
+            let orig = originalContents.get(action.path);
+            if (!orig) {
+              try {
+                const existing = await readProjectFile(action.path);
+                orig = { existed: true, content: existing.content };
+              } catch {
+                orig = { existed: false, content: '' };
+              }
+            }
+            await deleteProjectFile(action.path);
+            nextPendingMap[action.path] = {
+              path: action.path,
+              action: 'delete',
+              status: pendingStatus,
+              originalContent: orig.content,
+              proposedContent: '',
+            };
+          } else if (action.type === 'run_command') {
+            cmdsToRun.push(action.command);
+          }
+        }
+
+        // Aggiunge anche i comandi pianificati nella Fase 1 se non già duplicati
+        if (attempt === 0) {
+          for (const plannedCmd of plan.commands) {
+            if (!cmdsToRun.includes(plannedCmd)) {
+              cmdsToRun.push(plannedCmd);
+            }
+          }
+        }
+
+        set({ agentPendingChanges: nextPendingMap });
+
+        // Seleziona automaticamente il primo file modificato per mostrare il Diff Viewer
+        const touchedPaths = Object.keys(nextPendingMap);
+        if (touchedPaths.length > 0) {
+          await get().selectAgentFile(touchedPaths[0]);
+        }
+
+        lastCommandFailed = false;
+        previousError = undefined;
+        for (const cmd of cmdsToRun) {
+          set({
+            agentStatusText: `Running \`${cmd}\`...`,
+          });
+          const res = await get().runAgentTerminalCommand(cmd);
+          if (res) {
+            executedCommands.push(res);
+            if (!res.success) {
+              lastCommandFailed = true;
+              previousError = `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
+              break;
+            }
+          }
+        }
+
+        if (!lastCommandFailed) {
+          break;
+        }
+      }
+
+      await get().refreshAgentProjectTree();
+      updatePlanState({
+        status: 'completed',
+        creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
+      });
+
+      set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-done-${Date.now()}`,
+            role: 'assistant',
+            model: selectedModel,
+            content: `${finalSummary}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
+              totalCreditsCost > 0 ? ` • -${totalCreditsCost.toFixed(4)} SYND` : ''
+            }`,
+            commandResult: executedCommands[executedCommands.length - 1],
+            timestamp: Date.now(),
+            isError: lastCommandFailed,
+          },
+        ],
+      }));
+    } catch (err) {
+      updatePlanState({ status: 'error' });
+      set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-err-${Date.now()}`,
+            role: 'assistant',
+            content: extractErrorMessage(err, 'Errore durante esecuzione Agent Mode.'),
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    }
+  },
+
+  cancelAgentPlan: (planId: string) => {
+    set((state) => ({
+      agentMessages: state.agentMessages.map((m) =>
+        m.plan?.id === planId ? { ...m, plan: { ...m.plan!, status: 'cancelled' } } : m
+      ),
+    }));
+  },
+
+  acceptAgentFileChange: async (path: string, editedContent?: string) => {
+    const change = get().agentPendingChanges[path];
+    if (!change) return;
+
+    const finalContent = editedContent ?? change.proposedContent;
+    if (change.action !== 'delete' && editedContent !== undefined) {
+      await writeProjectFile(path, finalContent);
+    }
+
+    set((state) => ({
+      agentPendingChanges: {
+        ...state.agentPendingChanges,
+        [path]: {
+          ...change,
+          proposedContent: finalContent,
+          status: 'accepted',
+        },
+      },
+    }));
+    await get().refreshAgentProjectTree();
+    if (get().agentSelectedFilePath === path) {
+      await get().selectAgentFile(path);
+    }
+  },
+
+  rejectAgentFileChange: async (path: string) => {
+    const change = get().agentPendingChanges[path];
+    if (!change) return;
+
+    if (change.action === 'create') {
+      await deleteProjectFile(path).catch(() => {});
+    } else {
+      await writeProjectFile(path, change.originalContent);
+    }
+
+    set((state) => {
+      const next = { ...state.agentPendingChanges };
+      delete next[path];
+      return { agentPendingChanges: next };
+    });
+    await get().refreshAgentProjectTree();
+    if (get().agentSelectedFilePath === path) {
+      await get().selectAgentFile(path);
+    }
+  },
+
+  acceptAllAgentChanges: async (commitMessage?: string) => {
+    const lang = get().language;
+    try {
+      const lastPlanMsg = [...get().agentMessages].reverse().find((m) => m.plan?.commitMessage);
+      const resolvedMsg = commitMessage?.trim() || lastPlanMsg?.plan?.commitMessage || undefined;
+      const result = await acceptGitChanges(resolvedMsg);
+      set((state) => {
+        const updatedPending: Record<string, AgentPendingChange> = {};
+        for (const [p, entry] of Object.entries(state.agentPendingChanges)) {
+          updatedPending[p] = { ...entry, status: 'accepted' };
+        }
+        return {
+          agentPendingChanges: updatedPending,
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-commit-${Date.now()}`,
+              role: 'system',
+              content:
+                lang === 'en'
+                  ? `✅ Committed **${result.committedFiles}** file(s) (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`
+                  : `✅ Commit creato su **${result.committedFiles}** file (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`,
+              timestamp: Date.now(),
+            },
+          ],
+        };
+      });
+      await get().refreshAgentProjectTree();
+      return result;
+    } catch (err) {
+      set((state) => ({
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-commit-err-${Date.now()}`,
+            role: 'assistant',
+            content: extractErrorMessage(err, 'Errore durante commit.'),
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+      return null;
+    }
+  },
+
+  rollbackAgentCheckpoint: async () => {
+    const lang = get().language;
+    try {
+      const sha = await rollbackToCheckpoint();
+      const selected = get().agentSelectedFilePath;
+      set((state) => ({
+        agentPendingChanges: {},
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-undo-${Date.now()}`,
+            role: 'system',
+            content:
+              lang === 'en'
+                ? `↩️ Rolled back project to checkpoint \`${sha.slice(0, 7)}\`.`
+                : `↩️ Progetto ripristinato al checkpoint \`${sha.slice(0, 7)}\`.`,
+            timestamp: Date.now(),
+          },
+        ],
+      }));
+      await get().refreshAgentProjectTree();
+      if (selected) {
+        await get().selectAgentFile(selected);
+      }
+    } catch (err) {
+      set((state) => ({
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-undo-err-${Date.now()}`,
+            role: 'assistant',
+            content: extractErrorMessage(err, 'Impossibile ripristinare il checkpoint.'),
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    }
+  },
+
+  clearAgentChat: () => set({ agentMessages: [] }),
 }));

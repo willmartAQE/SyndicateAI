@@ -258,3 +258,129 @@ export interface ChatMessage {
   isError?: boolean;
 }
 
+export type AppWorkspaceMode = 'vibe' | 'agent';
+
+export type AgentPermissionMode = 'semi-auto' | 'full-auto';
+
+export interface ProjectTreeNode {
+  name: string;
+  path: string;
+  relativePath: string;
+  isDir: boolean;
+  sizeBytes: number;
+  lineCount: number;
+  children: ProjectTreeNode[];
+}
+
+export interface ProjectOverview {
+  projectRoot: string;
+  projectName: string;
+  tree: ProjectTreeNode[];
+  totalFiles: number;
+  totalLines: number;
+  isGitRepo: boolean;
+  checkpointSha: string | null;
+}
+
+export interface ProjectFileContent {
+  path: string;
+  relativePath: string;
+  content: string;
+  sizeBytes: number;
+  lineCount: number;
+}
+
+export interface FileWriteResult {
+  path: string;
+  relativePath: string;
+  bytesWritten: number;
+  created: boolean;
+}
+
+export interface CheckpointResult {
+  commitSha: string;
+  createdNewCommit: boolean;
+}
+
+export interface AgentFileDiff {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | string;
+  oldContent: string;
+  newContent: string;
+  unifiedDiff: string;
+}
+
+export interface AcceptChangesResult {
+  commitSha: string;
+  message: string;
+  committedFiles: number;
+}
+
+export interface CommandOutputResult {
+  command: string;
+  workingDir: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  success: boolean;
+  durationMs: number;
+  timestamp: number;
+}
+
+export interface MainFileSnippet {
+  path: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface ProjectContextPayload {
+  projectRoot: string;
+  projectName: string;
+  fileCount: number;
+  totalLines: number;
+  treeText: string;
+  mainFiles: MainFileSnippet[];
+  recentCommits: string[];
+  recentLogTail: string | null;
+  logLinesCount: number;
+  promptContext: string;
+}
+
+export interface AgentPlannedFileChange {
+  path: string;
+  action: 'modify' | 'create' | 'delete';
+  summary: string;
+}
+
+export interface AgentActionPlan {
+  id: string;
+  prompt: string;
+  explanation: string;
+  files: AgentPlannedFileChange[];
+  commands: string[];
+  commitMessage?: string;
+  status: 'awaiting_confirmation' | 'executing' | 'completed' | 'cancelled' | 'error';
+  routedViaNetwork?: boolean;
+  creditsCost?: number;
+}
+
+export interface AgentPendingChange {
+  path: string;
+  action: 'modify' | 'create' | 'delete';
+  status: 'pending' | 'accepted' | 'rejected';
+  originalContent: string;
+  proposedContent: string;
+  summary?: string;
+}
+
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: number;
+  model?: string;
+  plan?: AgentActionPlan;
+  commandResult?: CommandOutputResult;
+  isError?: boolean;
+}
+

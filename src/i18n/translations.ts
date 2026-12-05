@@ -24,6 +24,8 @@ export interface TranslationDict {
     updatingNow: string;
     updateTooltip: (local: string, remote: string) => string;
     downloadUpdateTooltip: (local: string, remote: string) => string;
+    vibeModeBtn: string;
+    agentModeBtn: string;
   };
   chat: {
     title: string;
@@ -262,6 +264,56 @@ export interface TranslationDict {
     next: string;
     startCoding: string;
   };
+  agent: {
+    explorerTitle: string;
+    openProject: string;
+    refreshTree: string;
+    filesLabel: string;
+    linesLabel: string;
+    pendingBadge: string;
+    acceptAll: string;
+    undoBtn: string;
+    rollbackTooltip: string;
+    emptyExplorerTitle: string;
+    emptyExplorerDesc: string;
+    editorEmptyProjectTitle: string;
+    editorEmptyProjectDesc: string;
+    editorSelectFileTitle: string;
+    editorSelectFileDesc: string;
+    statusNewFile: string;
+    statusDeleted: string;
+    statusPending: string;
+    statusAccepted: string;
+    savedLabel: string;
+    createFileBtn: string;
+    acceptChangeBtn: string;
+    rejectChangeBtn: string;
+    editManuallyBtn: string;
+    saveFileBtn: string;
+    viewDiffBtn: string;
+    commitChangesBtn: string;
+    fileMarkedDeleted: string;
+    chatTitle: string;
+    chatSubtitle: string;
+    semiAutoLabel: string;
+    fullAutoLabel: string;
+    fullAutoWarning: string;
+    agentWelcomeTitle: string;
+    agentWelcomeBody: string;
+    youLabel: string;
+    planBadge: string;
+    proceedBtn: string;
+    cancelBtn: string;
+    executingPlan: string;
+    planDone: string;
+    planCancelled: string;
+    chatPlaceholderReady: string;
+    chatPlaceholderNoProject: string;
+    terminalTitle: string;
+    terminalWhitelistNote: string;
+    terminalEmpty: string;
+    terminalDisabledPlaceholder: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
@@ -291,6 +343,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `Nuova versione su GitHub (${local} → ${remote}). Clicca per chiudere, aggiornare e riavviare Syndicate AI automaticamente.`,
       downloadUpdateTooltip: (local, remote) =>
         `Nuova release disponibile (${local} → ${remote}). Clicca per aprire la pagina GitHub Releases e scaricare il nuovo installer.`,
+      vibeModeBtn: 'Vibe Coding',
+      agentModeBtn: 'Agent Mode',
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -607,6 +661,59 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       next: 'Avanti',
       startCoding: 'Inizia a Programmare',
     },
+    agent: {
+      explorerTitle: 'Esplora Progetto',
+      openProject: 'Apri Progetto',
+      refreshTree: 'Aggiorna albero file',
+      filesLabel: 'file',
+      linesLabel: 'righe',
+      pendingBadge: 'in attesa',
+      acceptAll: 'Accetta Tutto',
+      undoBtn: 'Annulla',
+      rollbackTooltip: 'Ripristina tutto all’ultimo checkpoint Git (/undo)',
+      emptyExplorerTitle: 'Nessuna cartella aperta',
+      emptyExplorerDesc:
+        'Seleziona una cartella progetto per scansionare i file, creare checkpoint Git e far lavorare Syndicate AI direttamente sul codice.',
+      editorEmptyProjectTitle: 'Syndicate AI Agent Mode (Filesystem Sandbox)',
+      editorEmptyProjectDesc:
+        'Apri una cartella progetto a sinistra. L’AI analizzerà la struttura, chiederà conferma prima di modificare i file, mostrerà il Diff Monaco rosso/verde ed eseguirà test nel terminale.',
+      editorSelectFileTitle: 'Seleziona un file dall’albero',
+      editorSelectFileDesc: 'Clicca un file a sinistra per aprirlo nell’editor Monaco.',
+      statusNewFile: 'Nuovo File',
+      statusDeleted: 'Eliminato',
+      statusPending: 'In Attesa',
+      statusAccepted: 'Accettato',
+      savedLabel: 'Salvato!',
+      createFileBtn: 'Crea File',
+      acceptChangeBtn: 'Accetta Modifica',
+      rejectChangeBtn: 'Rifiuta',
+      editManuallyBtn: 'Modifica Manualmente',
+      saveFileBtn: 'Salva File',
+      viewDiffBtn: 'Mostra Diff',
+      commitChangesBtn: 'Commit Git',
+      fileMarkedDeleted: 'File contrassegnato per eliminazione dall’agente AI.',
+      chatTitle: 'Agent Mode Chat',
+      chatSubtitle: 'Pianificazione multi-step + Checkpoint Git',
+      semiAutoLabel: 'Semi-Auto',
+      fullAutoLabel: 'Full Auto',
+      fullAutoWarning: 'Modalità Full Auto attiva: l’AI applica le modifiche senza chiedere conferma.',
+      agentWelcomeTitle: 'Agente AI Autonomo su Progetto Locale',
+      agentWelcomeBody:
+        'Apri un progetto e chiedi una modifica (es. "Aggiungi autenticazione JWT a server.js"). Comandi rapidi: /read <file>, /run <cmd>, /undo, /commit "msg", /context.',
+      youLabel: 'Tu',
+      planBadge: 'Piano d’azione',
+      proceedBtn: 'Proceed',
+      cancelBtn: 'Annulla',
+      executingPlan: 'Esecuzione modifiche & test in corso...',
+      planDone: 'Piano completato — verifica il Diff Viewer',
+      planCancelled: 'Piano annullato dall’utente',
+      chatPlaceholderReady: 'Descrivi la modifica o usa /read, /run, /undo, /commit, /context...',
+      chatPlaceholderNoProject: 'Apri prima un progetto a sinistra...',
+      terminalTitle: 'Mini-Terminale Sandbox',
+      terminalWhitelistNote: 'Whitelist: npm, cargo, python, pytest, node, git...',
+      terminalEmpty: 'Nessun comando eseguito. Scrivi sotto es. `npm test` o lascia fare all’AI.',
+      terminalDisabledPlaceholder: 'Apri un progetto prima...',
+    },
   },
   en: {
     splash: {
@@ -634,6 +741,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `New version on GitHub (${local} → ${remote}). Click to close, update, and relaunch Syndicate AI automatically.`,
       downloadUpdateTooltip: (local, remote) =>
         `New release available (${local} → ${remote}). Click to open GitHub Releases and download the latest installer.`,
+      vibeModeBtn: 'Vibe Coding',
+      agentModeBtn: 'Agent Mode',
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -949,6 +1058,59 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       prev: 'Previous',
       next: 'Next',
       startCoding: 'Start Coding',
+    },
+    agent: {
+      explorerTitle: 'Project Explorer',
+      openProject: 'Open Project',
+      refreshTree: 'Refresh project tree',
+      filesLabel: 'files',
+      linesLabel: 'lines',
+      pendingBadge: 'pending',
+      acceptAll: 'Accept All Changes',
+      undoBtn: 'Undo',
+      rollbackTooltip: 'Roll back all AI changes to the last Git checkpoint (/undo)',
+      emptyExplorerTitle: 'No project folder opened',
+      emptyExplorerDesc:
+        'Select a project folder to inspect files, create automatic Git checkpoints, and let Syndicate AI edit code & run tests safely.',
+      editorEmptyProjectTitle: 'Syndicate AI Agent Mode (Sandboxed Filesystem)',
+      editorEmptyProjectDesc:
+        'Open a project folder on the left. The AI will inspect the codebase, ask confirmation before editing files, show live Monaco red/green diffs, and run tests in the terminal.',
+      editorSelectFileTitle: 'Select a file from the explorer',
+      editorSelectFileDesc: 'Click any file on the left to open it in Monaco Editor.',
+      statusNewFile: 'New File',
+      statusDeleted: 'Deleted',
+      statusPending: 'Pending Approval',
+      statusAccepted: 'Accepted',
+      savedLabel: 'Saved!',
+      createFileBtn: 'Create File',
+      acceptChangeBtn: 'Accept Change',
+      rejectChangeBtn: 'Reject Change',
+      editManuallyBtn: 'Edit Manually',
+      saveFileBtn: 'Save File',
+      viewDiffBtn: 'View Diff',
+      commitChangesBtn: 'Commit Changes',
+      fileMarkedDeleted: 'File marked for deletion by AI agent.',
+      chatTitle: 'Agent Mode Chat',
+      chatSubtitle: 'Multi-step reasoning + Git checkpoints',
+      semiAutoLabel: 'Semi-Auto',
+      fullAutoLabel: 'Full Auto',
+      fullAutoWarning: 'Full Auto enabled: AI applies file edits without confirmation prompts.',
+      agentWelcomeTitle: 'Autonomous Local Project Agent',
+      agentWelcomeBody:
+        'Open a project folder and ask for changes (e.g. "Add JWT auth to server.js"). Slash commands: /read <file>, /run <cmd>, /undo, /commit "msg", /context.',
+      youLabel: 'You',
+      planBadge: 'Action Plan',
+      proceedBtn: 'Proceed',
+      cancelBtn: 'Cancel',
+      executingPlan: 'Executing edits & running checks...',
+      planDone: 'Plan completed — inspect changes in Diff Viewer',
+      planCancelled: 'Plan cancelled by user',
+      chatPlaceholderReady: 'Ask for edits or use /read, /run, /undo, /commit, /context...',
+      chatPlaceholderNoProject: 'Open a project folder first...',
+      terminalTitle: 'Sandboxed Mini-Terminal',
+      terminalWhitelistNote: 'Whitelist: npm, cargo, python, pytest, node, git...',
+      terminalEmpty: 'No commands executed yet. Run e.g. `npm test` below or let the AI run tests.',
+      terminalDisabledPlaceholder: 'Open a project first...',
     },
   },
 };

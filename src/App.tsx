@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Bot,
+  Code2,
   Cpu,
   Download,
   ExternalLink,
@@ -9,6 +11,7 @@ import {
   RefreshCw,
   Settings,
 } from 'lucide-react';
+import { AgentWorkspace } from './components/agent/AgentWorkspace';
 import { ChatInterface } from './components/ChatInterface';
 import { CodeViewer } from './components/CodeViewer';
 import { EngineRecommendationCard } from './components/EngineRecommendationCard';
@@ -54,6 +57,8 @@ export const App: React.FC = () => {
     setSettingsOpen,
     engineRecommendation,
     applyEngineInstallProgress,
+    workspaceMode,
+    setWorkspaceMode,
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
@@ -246,8 +251,39 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottone centrale Tutorial & Manifesto + alert aggiornamento */}
+        {/* Bottone centrale Tutorial & Manifesto + selettore modalità + alert aggiornamento */}
         <div className="justify-self-center flex items-center gap-2">
+          <div
+            className="inline-flex items-center rounded-full border border-slate-800 bg-slate-900 p-0.5 text-[11px]"
+            role="group"
+            aria-label="Workspace mode switcher"
+          >
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('vibe')}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold transition ${
+                workspaceMode === 'vibe'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Code2 className="h-3 w-3" />
+              <span>{t.header.vibeModeBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('agent')}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold transition ${
+                workspaceMode === 'agent'
+                  ? 'bg-violet-500 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Bot className="h-3 w-3" />
+              <span>{t.header.agentModeBtn}</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setIsTutorialOpen(true)}
@@ -406,18 +442,22 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Layout principale a 3 colonne */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_1fr_310px] xl:grid-cols-[380px_1fr_340px]">
-        <div className="min-h-0 overflow-hidden">
-          <ChatInterface />
+      {/* Workspace a 3 colonne: Vibe Coding classico oppure Agent Mode su filesystem */}
+      {workspaceMode === 'agent' ? (
+        <AgentWorkspace />
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_1fr_310px] xl:grid-cols-[380px_1fr_340px]">
+          <div className="min-h-0 overflow-hidden">
+            <ChatInterface />
+          </div>
+          <div className="min-h-0 overflow-hidden">
+            <CodeViewer />
+          </div>
+          <div className="hidden min-h-0 overflow-hidden lg:block">
+            <NetworkPanel />
+          </div>
         </div>
-        <div className="min-h-0 overflow-hidden">
-          <CodeViewer />
-        </div>
-        <div className="hidden min-h-0 overflow-hidden lg:block">
-          <NetworkPanel />
-        </div>
-      </div>
+      )}
 
       {/* Modale Impostazioni */}
       <SettingsModal />

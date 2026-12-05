@@ -22,6 +22,7 @@
   - [What Syndicate AI NEVER Collects, Reads, or Stores](#what-syndicate-ai-never-collects-reads-or-stores)
   - [Exact Anonymous Payload Shared with the Coordinator](#exact-anonymous-payload-shared-with-the-coordinator)
 - [How the Distributed Assembly Line Works (Dynamic Swarm)](#how-the-distributed-assembly-line-works-dynamic-swarm)
+- [Agent Mode (Autonomous Filesystem Coding Agent)](#agent-mode-autonomous-filesystem-coding-agent)
 - [Key Features](#key-features)
 - [System Requirements Overview](#system-requirements-overview)
   - [Intelligent Engine Suggestion (Hardware-to-Model Table)](#intelligent-engine-suggestion-hardware-to-model-table)
@@ -136,6 +137,27 @@ User Prompt
 6. **Automatic Hardware Tiering (S / A / B / C) & Node Profile**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network, with your hardware summary and node profile available under **Settings → Profile**.
 7. **Sharing Mode & Tiered "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **0.20 (Tier S) / 0.15 (Tier A) / 0.10 (Tier B) / 0.05 (Tier C) SYND Credits per minute** persisted in SQLite.
 8. **Live-Only Leaderboard**: Real-time anonymous online node rankings synchronized over WebSocket and HTTP.
+9. **Autonomous Filesystem Agent Mode**: Switch from Vibe Coding to a full 3-panel IDE Agent with recursive Project Explorer, offline Monaco Editor + red/green Diff Viewer, integrated sandboxed Mini-Terminal, automatic Git checkpoints/rollback, slash commands (`/read`, `/run`, `/undo`, `/commit`, `/context`), and P2P Tier S offloading.
+
+---
+
+## Agent Mode (Autonomous Filesystem Coding Agent)
+
+Toggle **Agent Mode** in the top bar to work directly on any local project repository in full safety:
+
+### 3-Panel Agent Workspace
+- **Left Panel — Project Explorer**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), and highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**).
+- **Center Panel — Monaco Editor & GitHub-Style Diff Viewer**: Renders code offline via `monaco-editor` with full syntax highlighting. AI modifications open inside `<DiffEditor />` (red removed / green added) with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
+- **Right Panel — Multi-Step Agent Chat & Integrated Mini-Terminal**:
+  - **2-Phase Confirm Workflow (Semi-Auto vs Full Auto)**: In **Semi-Auto** (default), the AI builds an action plan listing files and terminal commands and waits for **`[Proceed]`** before touching disk. Advanced users can switch to **Full Auto** (with warning banner).
+  - **Slash Commands**: `/read <path>`, `/run <cmd>`, `/undo`, `/commit "msg"`, `/context`.
+  - **Automatic Error Auto-Fix & P2P Tier S Escalation**: If a planned test command returns non-zero exit code, stderr is fed back to the AI for automatic diagnosis and repair; large projects (`> 4,000` lines or `> 35` files) automatically escalate E2E-encrypted planning/edits to live Tier S network peers.
+
+### Rust Backend Commands & Security Sandbox ([`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs))
+- **Filesystem**: `open_project_folder`, `get_project_tree`, `read_file`, `write_file`, `delete_file`, `create_directory`, strictly confined to the opened `project_root` (blocking `..` traversal, external symlinks, and direct `.git` writes).
+- **Git Checkpointing**: `init_git_if_needed`, `create_checkpoint` (`"Syndicate AI checkpoint before changes"`), `get_diff_since_checkpoint`, `rollback_to_checkpoint`, and `accept_changes`.
+- **Command Whitelist Terminal**: `run_terminal_command` and `get_command_output` spawn binaries directly (no shell invocation), blocking chaining/redirection (`;`, `&&`, `||`, `|`, `>`, `<`, `` ` ``, `$(...)`) and destructive commands (`rm`, `rmdir`, `format`, `mkfs`, `sudo`, `curl`, `wget`, `bash`, `powershell`, etc.) while permitting dev tools (`npm`, `npx`, `node`, `cargo`, `rustc`, `python`, `pytest`, `git status/diff/log/add/commit`, `go`, `tsc`).
+- **Persistent Context**: `build_project_context` aggregates tree layout, key manifest/entry files, up to 500 tail lines of project `.log` files, and the last 5 git commits.
 
 ---
 
@@ -628,10 +650,19 @@ SyndicateAI/
 │   │   └── syndNetworkClient.ts           # WebSocket client for task routing, Swarm & E2E streaming
 │   ├── utils/
 │   │   ├── codeExtractor.ts               # Markdown code block parser & local Tier calculator
+│   │   ├── modelAvailability.ts           # Live per-model node availability counter
+│   │   ├── monacoSetup.ts                 # Offline Monaco Web Workers setup for Tauri WebView
+│   │   ├── agentPrompt.ts                 # Agent Mode System Prompt & plan/execution prompt builders
+│   │   ├── agentActions.ts                # Deterministic tool-call & plan parser + language inference
 │   │   ├── nodeIdentity.ts                # Local ECDSA P-256 identity & request signing
 │   │   ├── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
 │   │   └── taskAssemblyLine.ts            # SHA-256 task hashing, Foreman blueprint & local reassembly
 │   └── components/
+│       ├── agent/                         # 3-panel Autonomous Filesystem Agent Mode UI
+│       │   ├── AgentWorkspace.tsx
+│       │   ├── AgentFileExplorer.tsx
+│       │   ├── AgentEditorDiffPane.tsx
+│       │   └── AgentChatTerminalPane.tsx
 │       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
 │       ├── EngineRecommendationCard.tsx   # Tech-Noir hardware-matched engine advisor & streaming installer
 │       ├── ChatInterface.tsx              # Left sidebar: prompts, Deep Loop, routing & Swarm controls
@@ -643,7 +674,9 @@ SyndicateAI/
 │   ├── tauri.conf.json
 │   ├── capabilities/default.json
 │   ├── icons/                             # Generated app icons (.icns, .ico, .png) from logo.png
-│   └── src/main.rs                        # Streaming Ollama, worker jobs, CPU benchmark, GPU detection, heartbeat
+│   └── src/
+│       ├── main.rs                        # Streaming Ollama, worker jobs, CPU benchmark, updater & state
+│       └── agent.rs                       # Sandboxed FS, Git checkpoints, command whitelist & context builder
 └── server/                                # Node.js coordination server
     ├── package.json
     ├── index.js                           # Express API (/health, /register, /heartbeat, /leaderboard,
