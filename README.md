@@ -14,6 +14,36 @@
 
 ---
 
+## Table of Contents
+
+- [Why SYND? — The Developers' Syndicate](#why-synd--the-developers-syndicate)
+- [Screenshots](#screenshots)
+- [Privacy & Zero Personal Data Guarantee](#privacy--zero-personal-data-guarantee)
+  - [What Syndicate AI NEVER Collects, Reads, or Stores](#what-syndicate-ai-never-collects-reads-or-stores)
+  - [Exact Anonymous Payload Shared with the Coordinator](#exact-anonymous-payload-shared-with-the-coordinator)
+- [How the Distributed Assembly Line Works (Dynamic Swarm)](#how-the-distributed-assembly-line-works-dynamic-swarm)
+- [Key Features](#key-features)
+- [System Requirements Overview](#system-requirements-overview)
+  - [Intelligent Engine Suggestion (Hardware-to-Model Table)](#intelligent-engine-suggestion-hardware-to-model-table)
+- [Releases & Versioning](#releases--versioning)
+  - [Download Prebuilt Installers](#download-prebuilt-installers)
+  - [In-App Updates & Publishing New Releases](#in-app-updates--publishing-new-releases)
+- [Native Installers (.exe / .msi / .dmg / .pkg / .rpm / .deb / .AppImage)](#native-installers-exe--msi--dmg--pkg--rpm--deb--appimage)
+- [Detailed Installation by Operating System (Build from Source)](#detailed-installation-by-operating-system-build-from-source)
+  - [macOS (Apple Silicon & Intel — macOS 10.15+)](#macos-apple-silicon--intel--macos-1015)
+  - [Windows (Windows 10 / 11 — x64 & ARM64)](#windows-windows-10--11--x64--arm64)
+  - [Linux (Ubuntu / Debian, Fedora / RHEL, Arch Linux)](#linux-ubuntu--debian-fedora--rhel-arch-linux)
+- [Running Syndicate AI](#running-syndicate-ai)
+- [Production Build & Desktop Shortcut](#production-build--desktop-shortcut)
+- [Verification & Server Tests](#verification--server-tests)
+- [Tiering System, SYND Credits & Compute Settlement](#tiering-system-synd-credits--compute-settlement)
+  - [Credit & Settlement Rules](#credit--settlement-rules)
+- [Project Architecture](#project-architecture)
+- [Troubleshooting](#troubleshooting)
+- [License & Intellectual Property](#license--intellectual-property)
+
+---
+
 ## Why SYND? — The Developers' Syndicate
 
 > **Cursor and Copilot rent your intelligence to Big Tech, turning your proprietary code into their training data. SYND is the first Developers' Syndicate: pool your hardware's idle power with the community, run local and distributed AI with radical privacy, and turn every line into code that is truly yours.**
@@ -131,6 +161,41 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 | **RAM < 16 GB** or **CPU Only** | **StarCoder2:3b** | `starcoder2:3b` | Lightweight, fast, and ideal for snippets on CPU | ~2.0 GB |
 
 *(Apple Silicon Macs automatically prioritize **Unified RAM** over discrete VRAM estimates. If Ollama is not installed or offline, the advisor displays a direct **Download Ollama** prompt.)*
+
+---
+
+---
+
+## Releases & Versioning
+
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.10`**).
+
+### Download Prebuilt Installers
+
+Every tagged release (`v*`) triggers [`.github/workflows/release.yml`](./.github/workflows/release.yml) to compile native installers in parallel across Windows, macOS, and Linux — **no Node.js, Rust, or Git installation required**:
+
+| Operating System | Architecture | Published Artifacts |
+| :--- | :--- | :--- |
+| **Windows** | `x64` | `Syndicate.AI_<ver>_x64-setup.exe` (NSIS), `Syndicate.AI_<ver>_x64_en-US.msi` (WiX) |
+| **macOS** | Apple Silicon (`aarch64`) | `Syndicate.AI_<ver>_aarch64.dmg`, `Syndicate.AI_<ver>_aarch64.pkg` |
+| **macOS** | Intel (`x64`) | `Syndicate.AI_<ver>_x64.dmg`, `Syndicate.AI_<ver>_x64.pkg` |
+| **Linux (Fedora / RHEL)** | `x86_64` | `Syndicate.AI-<ver>-1.x86_64.rpm` |
+| **Linux (Ubuntu / Debian)** | `amd64` | `Syndicate.AI_<ver>_amd64.deb` |
+| **Linux (Universal)** | `amd64` | `Syndicate.AI_<ver>_amd64.AppImage` |
+
+### In-App Updates & Publishing New Releases
+
+- **Packaged App Updates (`.exe`, `.dmg`, `.pkg`, `.rpm`, `.deb`, `.AppImage`)**: On startup and every 15 minutes, the desktop app queries the GitHub Releases API (`latest`); when a newer version is published, the top-bar update badge opens the Releases download page in your default browser.
+- **Developer Git Installs**: Cloned repositories automatically compare local `HEAD` with `origin/main` and support 1-click `git pull` + local rebuild via the top-bar update button.
+- **Releasing a New Version (Maintainers)**:
+  ```bash
+  # 1. Synchronize version & releaseDate across package.json, Cargo.toml, tauri.conf.json, and docs/
+  npm run bump -- patch   # or minor / major
+
+  # 2. Commit, push main, and push the v* tag to trigger automated multi-OS builds
+  git push origin main
+  git tag vX.Y.Z && git push origin vX.Y.Z
+  ```
 
 ---
 
