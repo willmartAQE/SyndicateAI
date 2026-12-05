@@ -312,7 +312,7 @@ function createWelcomeMessage(lang: Language): ChatMessage {
 
 function readInitialLanguage(): Language {
   const saved = readStorage(STORAGE_KEYS.language, 'it');
-  return saved === 'en' ? 'en' : 'it';
+  return saved === 'en' || saved === 'tr' ? saved : 'it';
 }
 
 function readInitialDeepLoop(): DeepLoopLevel {
@@ -717,7 +717,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
     const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
-    const replyLanguage = language === 'en' ? 'English' : 'Italian';
+    const replyLanguage = ({ en: 'English', it: 'Italian', tr: 'Turkish' })[language];
     const startedAt = performance.now();
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -780,7 +780,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         if (remoteWorkerCount === 0 && !canRunLocalOllama) {
           throw new Error(
-            language === 'en'
+            language === 'tr'
+              ? `“${selectedModel}” için yerel Ollama modeli veya etkin SYND çalışanı yok.`
+              : language === 'en'
               ? `No local Ollama model or live SYND worker available for '${selectedModel}'.`
               : `Nessun modello Ollama locale né worker SYND live disponibile per '${selectedModel}'.`
           );
@@ -788,7 +790,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         if (remoteWorkerCount > 0 && !nodeId) {
           throw new Error(
-            language === 'en'
+            language === 'tr'
+              ? 'Düğüm henüz SYND koordinatörüne kaydedilmedi.'
+              : language === 'en'
               ? 'Node is not registered on the SYND coordinator yet.'
               : 'Nodo non ancora registrato sul coordinatore SYND.'
           );
@@ -876,14 +880,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           blueprint = {
             taskHash,
             fullHash,
-            summary: language === 'en' ? 'Single-unit local task' : 'Task singolo locale',
+            summary: language === 'tr' ? 'Tek parçalı yerel görev' : language === 'en' ? 'Single-unit local task' : 'Task singolo locale',
             sharedContract: '',
             microtasks: [
               {
                 subtaskId: 'mt-1',
                 index: 0,
                 microtaskHash: buildMicrotaskHash(taskHash, 0),
-                title: language === 'en' ? 'Direct Implementation' : 'Implementazione Diretta',
+                title: language === 'tr' ? 'Doğrudan uygulama' : language === 'en' ? 'Direct Implementation' : 'Implementazione Diretta',
                 scope: trimmed,
                 deliverable: 'Complete solution',
               },
@@ -1058,7 +1062,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         } else {
           // Fallback locale quando non ci sono altri nodi live connessi (0 SYND)
           usedLocal = true;
-          const localWorkerName = language === 'en' ? 'Local' : 'Locale';
+          const localWorkerName = TRANSLATIONS[language].chat.localBadge;
           const localTflops = hardwareSpecs?.estimatedTotalTflops || 0;
           liveBranches = blueprint.microtasks.map((mt) => ({
             subtaskId: mt.subtaskId,
@@ -1188,7 +1192,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 blueprintSummary: blueprint.summary,
                 sharedContract: blueprint.sharedContract,
                 assemblyLocalFallback: remoteWorkerCount === 0,
-                workerName: language === 'en' ? 'Local' : 'Locale',
+                workerName: TRANSLATIONS[language].chat.localBadge,
                 workerTier: localTier,
                 workerTflops: hardwareSpecs?.estimatedTotalTflops || 0,
                 swarmBranches: liveBranches,
@@ -1361,7 +1365,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (shouldUseNetwork) {
         if (!nodeId) {
           throw new Error(
-            language === 'en'
+            language === 'tr'
+              ? 'Düğüm henüz SYND koordinatörüne kaydedilmedi.'
+              : language === 'en'
               ? 'Node is not registered on the SYND coordinator yet.'
               : 'Nodo non ancora registrato sul coordinatore SYND.'
           );

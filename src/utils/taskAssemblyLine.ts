@@ -129,7 +129,7 @@ export function buildForemanPrompt(
   language: Language
 ): { prompt: string; systemOverride: string } {
   const count = clampMicrotaskCount(targetCount);
-  const langLabel = language === 'en' ? 'English' : 'Italian';
+  const langLabel = ({ en: 'English', it: 'Italian', tr: 'Turkish' })[language];
 
   const systemOverride = [
     'You are the Syndicate AI Assembly-Line Foreman.',
@@ -168,7 +168,7 @@ function buildFallbackBlueprint(
   language: Language
 ): TaskBlueprint {
   const count = clampMicrotaskCount(targetCount);
-  const isEn = language === 'en';
+  const isEn = language !== 'it';
 
   const templates: Array<{ title: string; scope: string; deliverable: string }> = isEn
     ? [
@@ -308,14 +308,14 @@ export function parseForemanBlueprint(
     const summary =
       typeof parsed.summary === 'string' && parsed.summary.trim()
         ? parsed.summary.trim()
-        : language === 'en'
+        : language !== 'it'
           ? `Modular ${validItems.length}-part assembly plan`
           : `Piano modulare a ${validItems.length} micro-task`;
 
     const sharedContract =
       typeof parsed.sharedContract === 'string' && parsed.sharedContract.trim()
         ? parsed.sharedContract.trim()
-        : language === 'en'
+        : language !== 'it'
           ? 'Keep exported symbols, types, and error formats consistent across modules.'
           : 'Mantieni coerenti simboli esportati, tipi e gestione errori tra tutti i moduli.';
 
@@ -347,7 +347,7 @@ export function buildMicrotaskPrompt(
   task: MicrotaskSpec,
   language: Language
 ): { prompt: string; systemOverride: string } {
-  const replyLanguage = language === 'en' ? 'English' : 'Italian';
+  const replyLanguage = ({ en: 'English', it: 'Italian', tr: 'Turkish' })[language];
 
   const systemOverride = [
     `You are a Syndicate AI Assembly-Line Worker executing isolated micro-task #${task.microtaskHash}.`,
@@ -380,7 +380,7 @@ export function buildReassemblyPrompt(
   completed: CompletedMicrotask[],
   language: Language
 ): { prompt: string; systemOverride: string } {
-  const replyLanguage = language === 'en' ? 'English' : 'Italian';
+  const replyLanguage = ({ en: 'English', it: 'Italian', tr: 'Turkish' })[language];
 
   const systemOverride = [
     `You are the Syndicate AI Final Assembler for task #${blueprint.taskHash}.`,
