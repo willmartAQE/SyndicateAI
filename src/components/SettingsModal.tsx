@@ -231,6 +231,7 @@ export const SettingsModal: React.FC = () => {
                   >
                     <option value="it">{t.languageIt}</option>
                     <option value="en">{t.languageEn}</option>
+                    <option value="tr">Türkçe</option>
                   </select>
                 </div>
 

@@ -1,6 +1,6 @@
 // Tipi principali dell'applicazione Syndicate AI
 
-export type Language = 'it' | 'en';
+export type Language = 'it' | 'en' | 'tr';
 
 export type NodeTier = 'S' | 'A' | 'B' | 'C';
 

@@ -353,6 +353,17 @@ export const App: React.FC = () => {
             >
               EN
             </button>
+            <button
+              type="button" aria-label="Türkçe"
+              onClick={() => setLanguage('tr')}
+              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                language === 'tr'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              TR
+            </button>
           </div>
 
           <button
