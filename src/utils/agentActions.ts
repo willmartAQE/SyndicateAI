@@ -186,7 +186,7 @@ export function parseAgentToolActions(
 
   // 1. Delimitatori espliciti <<<SYND_WRITE ...>>> ... <<<END_SYND_WRITE>>>
   const writeRegex =
-    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?([\s\S]*?)<<<END_SYND_WRITE>>>/g;
+    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?([\s\S]*?)<<<END_SYND_WRITE>{2,3}/g;
   for (const match of rawText.matchAll(writeRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
     let content = match[2];

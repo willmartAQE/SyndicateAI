@@ -117,6 +117,7 @@ export const AgentFileExplorer: React.FC = () => {
     agentSelectedFilePath,
     agentPendingChanges,
     agentIsBusy,
+    agentIsRefreshing,
     openAgentProject,
     refreshAgentProjectTree,
     selectAgentFile,
@@ -124,9 +125,17 @@ export const AgentFileExplorer: React.FC = () => {
     rollbackAgentCheckpoint,
   } = useAppStore();
 
+  const [justRefreshed, setJustRefreshed] = useState(false);
+
   const t = TRANSLATIONS[language].agent;
   const changesList = Object.values(agentPendingChanges);
   const pendingCount = changesList.filter((c) => c.status === 'pending').length;
+
+  const handleManualRefresh = async () => {
+    await refreshAgentProjectTree();
+    setJustRefreshed(true);
+    window.setTimeout(() => setJustRefreshed(false), 1600);
+  };
 
   return (
     <aside className="flex h-full flex-col border-r border-slate-800/80 bg-slate-900/65">
@@ -137,8 +146,13 @@ export const AgentFileExplorer: React.FC = () => {
             {agentProjectOverview ? agentProjectOverview.projectName : t.explorerTitle}
           </p>
           {agentProjectOverview && (
-            <p className="text-[10px] text-slate-400">
-              {agentProjectOverview.totalFiles} {t.filesLabel} • {agentProjectOverview.totalLines} {t.linesLabel}
+            <p className="flex items-center gap-1.5 text-[10px] text-slate-400">
+              <span>
+                {agentProjectOverview.totalFiles} {t.filesLabel} • {agentProjectOverview.totalLines} {t.linesLabel}
+              </span>
+              {justRefreshed && (
+                <span className="font-semibold text-emerald-300">• {t.refreshedBadge}</span>
+              )}
             </p>
           )}
         </div>
@@ -156,11 +170,14 @@ export const AgentFileExplorer: React.FC = () => {
           {agentProjectOverview && (
             <button
               type="button"
-              onClick={() => void refreshAgentProjectTree()}
+              onClick={() => void handleManualRefresh()}
+              disabled={agentIsRefreshing}
               title={t.refreshTree}
-              className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-wait disabled:text-cyan-300"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${agentIsRefreshing ? 'animate-spin text-cyan-300' : ''}`}
+              />
             </button>
           )}
         </div>
@@ -189,16 +206,16 @@ export const AgentFileExplorer: React.FC = () => {
                 type="button"
                 onClick={() => void acceptAllAgentChanges()}
                 disabled={agentIsBusy}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-emerald-600/80 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-emerald-600/85 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Check className="h-3 w-3" />
-                {t.acceptAll}
+                {pendingCount > 0 ? `${t.acceptAll} (${pendingCount})` : t.commitChangesBtn}
               </button>
               <button
                 type="button"
                 onClick={() => void rollbackAgentCheckpoint()}
                 disabled={agentIsBusy}
-                className="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-45"
                 title={t.rollbackTooltip}
               >
                 <RotateCcw className="h-3 w-3" />
@@ -245,4 +262,3 @@ export const AgentFileExplorer: React.FC = () => {
     </aside>
   );
 };
-

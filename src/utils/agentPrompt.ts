@@ -41,24 +41,35 @@ export function buildAgentSystemPrompt(
 export function buildAgentPlanPrompt(
   userRequest: string,
   context: ProjectContextPayload,
-  language: Language
+  language: Language,
+  openFileSnippets: Array<{ path: string; content: string }> = []
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const openFilesBlock =
+    openFileSnippets.length > 0
+      ? [
+          '',
+          '=== CURRENTLY OPEN EDITOR TABS ===',
+          ...openFileSnippets.map((f) => `--- OPEN TAB: ${f.path} ---\n${f.content}`),
+        ].join('\n')
+      : '';
+
   return [
     `USER REQUEST: ${userRequest}`,
     '',
     '=== FULL PROJECT CONTEXT ===',
     context.promptContext,
+    openFilesBlock,
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — DO NOT OUTPUT FULL CODE YET) ===',
-    `Respond in ${replyLang} with a concise explanation and a strict JSON block inside \`\`\`json ... \`\`\` matching this schema:`,
+    `Respond in ${replyLang} with a concise explanation and ONE strict JSON block inside \`\`\`json ... \`\`\` matching this schema (only include files that genuinely need changes):`,
     '```json',
     '{',
     '  "explanation": "Short summary of what you analyzed and why these edits are needed",',
     '  "files": [',
     '    { "path": "relative/path/file.ext", "action": "modify | create | delete", "summary": "What changes in this file" }',
     '  ],',
-    '  "commands": ["optional safe test/install command like npm test or npm install pkg"],',
+    '  "commands": ["optional safe test/install command like npm test or cargo check"],',
     '  "commitMessage": "feat(scope): short conventional commit message"',
     '}',
     '```',

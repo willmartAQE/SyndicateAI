@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import {
   Check,
   Edit3,
+  FileCode2,
   FilePlus2,
   GitCommit,
   RotateCcw,
@@ -17,14 +18,27 @@ import { ensureMonacoConfigured } from '../../utils/monacoSetup';
 
 ensureMonacoConfigured();
 
+function getTabLabel(relPath: string, duplicateNames: Set<string>): string {
+  const parts = relPath.split('/');
+  const base = parts[parts.length - 1] || relPath;
+  if (duplicateNames.has(base) && parts.length > 1) {
+    return `${parts[parts.length - 2]}/${base}`;
+  }
+  return base;
+}
+
 export const AgentEditorDiffPane: React.FC = () => {
   const {
     language,
     agentProjectOverview,
+    agentOpenTabs,
     agentSelectedFilePath,
+    agentOpenedFiles,
     agentOpenedFile,
     agentPendingChanges,
     agentIsBusy,
+    selectAgentFile,
+    closeAgentTab,
     saveManualAgentFile,
     acceptAgentFileChange,
     rejectAgentFileChange,
@@ -38,27 +52,76 @@ export const AgentEditorDiffPane: React.FC = () => {
   const pendingCount = Object.values(agentPendingChanges).filter(
     (c) => c.status === 'pending'
   ).length;
+  const changesCount = Object.keys(agentPendingChanges).length;
 
-  const [manualMode, setManualMode] = useState(false);
-  const [draftContent, setDraftContent] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [manualModesByPath, setManualModesByPath] = useState<Record<string, boolean>>({});
+  const [draftsByPath, setDraftsByPath] = useState<Record<string, string>>({});
+  const [savedNoticePath, setSavedNoticePath] = useState<string | null>(null);
 
-  const displayedContent =
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of agentOpenTabs) {
+      const base = p.split('/').pop() || p;
+      counts.set(base, (counts.get(base) || 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [name, c] of counts.entries()) {
+      if (c > 1) dups.add(name);
+    }
+    return dups;
+  }, [agentOpenTabs]);
+
+  const activeOpened = activePath
+    ? agentOpenedFiles[activePath] ?? (agentOpenedFile?.relativePath === activePath ? agentOpenedFile : undefined)
+    : undefined;
+
+  const baseDisplayedContent =
     pending && pending.action !== 'delete'
       ? pending.proposedContent
-      : agentOpenedFile?.content ?? '';
+      : activeOpened?.content ?? '';
 
-  useEffect(() => {
-    setManualMode(false);
-    setDraftContent(displayedContent);
-  }, [activePath, displayedContent]);
+  const draftContent =
+    activePath && draftsByPath[activePath] !== undefined
+      ? draftsByPath[activePath]
+      : baseDisplayedContent;
+
+  const manualMode = activePath ? Boolean(manualModesByPath[activePath]) : false;
+
+  const setActiveManualMode = (enabled: boolean) => {
+    if (!activePath) return;
+    setManualModesByPath((prev) => ({ ...prev, [activePath]: enabled }));
+  };
 
   const handleSaveManual = async () => {
     if (!activePath) return;
-    await saveManualAgentFile(activePath, draftContent);
-    setManualMode(false);
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 2000);
+    const savedPath = activePath;
+    await saveManualAgentFile(savedPath, draftContent);
+    setDraftsByPath((prev) => {
+      const next = { ...prev };
+      delete next[savedPath];
+      return next;
+    });
+    setActiveManualMode(false);
+    setSavedNoticePath(savedPath);
+    window.setTimeout(() => {
+      setSavedNoticePath((cur) => (cur === savedPath ? null : cur));
+    }, 2000);
+  };
+
+  const handleCloseTab = (tabPath: string) => {
+    setDraftsByPath((prev) => {
+      if (!(tabPath in prev)) return prev;
+      const next = { ...prev };
+      delete next[tabPath];
+      return next;
+    });
+    setManualModesByPath((prev) => {
+      if (!(tabPath in prev)) return prev;
+      const next = { ...prev };
+      delete next[tabPath];
+      return next;
+    });
+    closeAgentTab(tabPath);
   };
 
   if (!agentProjectOverview) {
@@ -73,7 +136,7 @@ export const AgentEditorDiffPane: React.FC = () => {
     );
   }
 
-  if (!activePath) {
+  if (!activePath || agentOpenTabs.length === 0) {
     return (
       <main className="flex h-full flex-col items-center justify-center bg-[#0b0f19] px-6 text-center">
         <h3 className="text-sm font-semibold text-slate-200">{t.editorSelectFileTitle}</h3>
@@ -89,6 +152,71 @@ export const AgentEditorDiffPane: React.FC = () => {
 
   return (
     <main className="flex h-full min-w-0 flex-col bg-[#0b0f19]">
+      {/* Multi-Tab Bar */}
+      <div className="flex items-center overflow-x-auto border-b border-slate-800/80 bg-[#060911]">
+        {agentOpenTabs.map((tabPath) => {
+          const isActive = tabPath === activePath;
+          const tabPending = agentPendingChanges[tabPath];
+          const hasUnsavedDraft =
+            draftsByPath[tabPath] !== undefined &&
+            draftsByPath[tabPath] !==
+              (tabPending && tabPending.action !== 'delete'
+                ? tabPending.proposedContent
+                : agentOpenedFiles[tabPath]?.content ?? '');
+
+          return (
+            <div
+              key={tabPath}
+              role="tab"
+              aria-selected={isActive}
+              title={tabPath}
+              onClick={() => void selectAgentFile(tabPath)}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  handleCloseTab(tabPath);
+                }
+              }}
+              className={`group flex max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 border-r border-slate-800/80 px-2.5 py-1.5 text-[11px] transition ${
+                isActive
+                  ? 'border-b-2 border-b-cyan-400 bg-[#0b0f19] font-semibold text-slate-100'
+                  : 'text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
+              }`}
+            >
+              <FileCode2
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isActive ? 'text-cyan-400' : 'text-slate-500'
+                }`}
+              />
+              <span className="truncate font-mono">{getTabLabel(tabPath, duplicateNames)}</span>
+              {(tabPending || hasUnsavedDraft) && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    hasUnsavedDraft
+                      ? 'bg-cyan-400'
+                      : tabPending?.status === 'pending'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                  }`}
+                />
+              )}
+              <button
+                type="button"
+                aria-label={t.closeTabTooltip}
+                title={t.closeTabTooltip}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleCloseTab(tabPath);
+                }}
+                className="ml-0.5 rounded p-0.5 text-slate-500 opacity-70 transition hover:bg-slate-800 hover:text-slate-100 group-hover:opacity-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
       {/* Header file attivo + azioni approvazione/diff */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -115,7 +243,7 @@ export const AgentEditorDiffPane: React.FC = () => {
                     : t.statusAccepted}
             </span>
           )}
-          {savedNotice && (
+          {savedNoticePath === activePath && (
             <span className="text-[11px] font-semibold text-emerald-300">{t.savedLabel}</span>
           )}
         </div>
@@ -145,7 +273,7 @@ export const AgentEditorDiffPane: React.FC = () => {
               {pending.action !== 'delete' && (
                 <button
                   type="button"
-                  onClick={() => setManualMode(true)}
+                  onClick={() => setActiveManualMode(true)}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
@@ -172,7 +300,7 @@ export const AgentEditorDiffPane: React.FC = () => {
           {manualMode && pending && (
             <button
               type="button"
-              onClick={() => setManualMode(false)}
+              onClick={() => setActiveManualMode(false)}
               className="rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
             >
               {t.viewDiffBtn}
@@ -180,13 +308,13 @@ export const AgentEditorDiffPane: React.FC = () => {
           )}
 
           {/* Azioni globali di commit/rollback */}
-          {Object.keys(agentPendingChanges).length > 0 && (
+          {changesCount > 0 && (
             <>
               <button
                 type="button"
                 onClick={() => void acceptAllAgentChanges()}
                 disabled={agentIsBusy}
-                className="inline-flex items-center gap-1 rounded-md bg-cyan-600/80 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md bg-cyan-600/85 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <GitCommit className="h-3.5 w-3.5" />
                 {pendingCount > 0 ? `${t.acceptAll} (${pendingCount})` : t.commitChangesBtn}
@@ -195,7 +323,7 @@ export const AgentEditorDiffPane: React.FC = () => {
                 type="button"
                 onClick={() => void rollbackAgentCheckpoint()}
                 disabled={agentIsBusy}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
                 title={t.rollbackTooltip}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -215,8 +343,10 @@ export const AgentEditorDiffPane: React.FC = () => {
             </div>
             <div className="min-h-0 flex-1">
               <Editor
+                key={`del-${activePath}`}
                 height="100%"
                 theme="vs-dark"
+                path={activePath}
                 language={monacoLang}
                 value={pending.originalContent}
                 options={{
@@ -230,6 +360,7 @@ export const AgentEditorDiffPane: React.FC = () => {
           </div>
         ) : showDiffView && pending ? (
           <DiffEditor
+            key={`diff-${activePath}`}
             height="100%"
             theme="vs-dark"
             language={monacoLang}
@@ -245,11 +376,16 @@ export const AgentEditorDiffPane: React.FC = () => {
           />
         ) : (
           <Editor
+            key={`edit-${activePath}`}
             height="100%"
             theme="vs-dark"
+            path={activePath}
             language={monacoLang}
             value={draftContent}
-            onChange={(val) => setDraftContent(val ?? '')}
+            onChange={(val) => {
+              const nextVal = val ?? '';
+              setDraftsByPath((prev) => ({ ...prev, [activePath]: nextVal }));
+            }}
             options={{
               minimap: { enabled: false },
               fontSize: 12,
@@ -263,4 +399,3 @@ export const AgentEditorDiffPane: React.FC = () => {
     </main>
   );
 };
-

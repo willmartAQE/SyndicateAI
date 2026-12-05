@@ -313,6 +313,10 @@ export interface TranslationDict {
     terminalWhitelistNote: string;
     terminalEmpty: string;
     terminalDisabledPlaceholder: string;
+    refreshedBadge: string;
+    closeTabTooltip: string;
+    terminalErrorsHeader: string;
+    fixErrorWithAi: string;
   };
 }
 
@@ -713,6 +717,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       terminalWhitelistNote: 'Whitelist: npm, cargo, python, pytest, node, git...',
       terminalEmpty: 'Nessun comando eseguito. Scrivi sotto es. `npm test` o lascia fare all’AI.',
       terminalDisabledPlaceholder: 'Apri un progetto prima...',
+      refreshedBadge: 'Aggiornato',
+      closeTabTooltip: 'Chiudi tab',
+      terminalErrorsHeader: 'Errori rilevati (clicca per inviare all’Agent AI):',
+      fixErrorWithAi: 'Risolvi con AI →',
     },
   },
   en: {
@@ -1111,6 +1119,10 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       terminalWhitelistNote: 'Whitelist: npm, cargo, python, pytest, node, git...',
       terminalEmpty: 'No commands executed yet. Run e.g. `npm test` below or let the AI run tests.',
       terminalDisabledPlaceholder: 'Open a project first...',
+      refreshedBadge: 'Refreshed',
+      closeTabTooltip: 'Close tab',
+      terminalErrorsHeader: 'Detected errors (click to send to AI Agent):',
+      fixErrorWithAi: 'Fix with AI →',
     },
   },
 };

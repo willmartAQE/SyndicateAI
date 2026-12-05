@@ -1274,6 +1274,30 @@ fn collect_log_tail(project_root: &Path) -> (Option<String>, usize) {
     (Some(joined), tail_slice.len())
 }
 
+fn collect_dynamic_source_candidates(nodes: &[ProjectTreeNode], out: &mut Vec<String>) {
+    let source_exts = [
+        "ts", "tsx", "js", "jsx", "mjs", "rs", "py", "go", "java", "css", "html", "json", "toml",
+    ];
+    for node in nodes {
+        if out.len() >= 18 {
+            return;
+        }
+        if node.is_dir {
+            collect_dynamic_source_candidates(&node.children, out);
+        } else if node.line_count > 0 && node.line_count <= 260 && node.size_bytes <= 18_000 {
+            let ext = node
+                .name
+                .rsplit('.')
+                .next()
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+            if source_exts.contains(&ext.as_str()) {
+                out.push(node.relative_path.clone());
+            }
+        }
+    }
+}
+
 /// Costruisce il contesto persistente del progetto per il System Prompt dell'Agente AI.
 #[tauri::command]
 pub async fn build_project_context(
@@ -1311,9 +1335,10 @@ pub async fn build_project_context(
         for rel in KEY_CONTEXT_REL_PATHS {
             candidate_rel_paths.push((*rel).to_string());
         }
+        collect_dynamic_source_candidates(&tree, &mut candidate_rel_paths);
 
         for rel in candidate_rel_paths {
-            if total_snippet_chars >= 20_000 || main_files.len() >= 10 {
+            if total_snippet_chars >= 14_000 || main_files.len() >= 10 {
                 break;
             }
             if !added_paths.insert(rel.clone()) {
@@ -1326,7 +1351,7 @@ pub async fn build_project_context(
             let Ok(raw) = fs::read_to_string(&full) else {
                 continue;
             };
-            let max_chars = 5_000;
+            let max_chars = 3_500;
             let (snippet, truncated) = if raw.len() > max_chars {
                 let mut cut = max_chars;
                 while cut > 0 && !raw.is_char_boundary(cut) {

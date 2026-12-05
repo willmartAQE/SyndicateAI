@@ -230,19 +230,25 @@ interface AppStoreState {
   agentPermissionMode: AgentPermissionMode;
   agentProjectOverview: ProjectOverview | null;
   agentProjectContext: ProjectContextPayload | null;
+  agentOpenTabs: string[];
   agentSelectedFilePath: string | null;
+  agentOpenedFiles: Record<string, ProjectFileContent>;
   agentOpenedFile: ProjectFileContent | null;
   agentDiffs: AgentFileDiff[];
   agentPendingChanges: Record<string, AgentPendingChange>;
   agentMessages: AgentChatMessage[];
   agentTerminalHistory: CommandOutputResult[];
   agentIsBusy: boolean;
+  agentIsRefreshing: boolean;
+  agentLastRefreshedAt: number | null;
   agentStatusText: string | null;
+  agentStreamingText: string;
   setWorkspaceMode: (mode: AppWorkspaceMode) => void;
   setAgentPermissionMode: (mode: AgentPermissionMode) => void;
   openAgentProject: (path?: string) => Promise<void>;
   refreshAgentProjectTree: () => Promise<void>;
   selectAgentFile: (relativePath: string) => Promise<void>;
+  closeAgentTab: (relativePath: string) => void;
   saveManualAgentFile: (relativePath: string, content: string) => Promise<void>;
   sendAgentPrompt: (prompt: string) => Promise<void>;
   proceedAgentPlan: (planId: string) => Promise<void>;
@@ -449,14 +455,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   agentPermissionMode: 'semi-auto',
   agentProjectOverview: null,
   agentProjectContext: null,
+  agentOpenTabs: [],
   agentSelectedFilePath: null,
+  agentOpenedFiles: {},
   agentOpenedFile: null,
   agentDiffs: [],
   agentPendingChanges: {},
   agentMessages: [],
   agentTerminalHistory: [],
   agentIsBusy: false,
+  agentIsRefreshing: false,
+  agentLastRefreshedAt: null,
   agentStatusText: null,
+  agentStreamingText: '',
 
   setLanguage: (lang: Language) => {
     writeStorage(STORAGE_KEYS.language, lang);
@@ -761,6 +772,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   appendStreamToken: (token: string) => {
     set((state) => {
+      if (state.workspaceMode === 'agent' && state.agentIsBusy) {
+        return {
+          agentStreamingText: state.agentStreamingText + token,
+        };
+      }
       const nextStreaming = state.streamingContent + token;
       const extracted = extractCodeBlocks(nextStreaming, 'streaming');
       const latestBlock = extracted[extracted.length - 1];
@@ -1938,11 +1954,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set({
         agentIsBusy: true,
+        agentStreamingText: '',
         agentStatusText: lang === 'en' ? 'Scanning project...' : 'Scansione progetto...',
       });
       const overview = await openProjectFolder(resolvedPath);
       const context = await buildProjectContext();
       const diffs = await getDiffSinceCheckpoint().catch(() => []);
+      const firstPath = context.mainFiles[0]?.path || null;
 
       set({
         workspaceMode: 'agent',
@@ -1950,13 +1968,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         agentProjectContext: context,
         agentDiffs: diffs,
         agentPendingChanges: {},
-        agentSelectedFilePath: context.mainFiles[0]?.path || null,
+        agentOpenTabs: firstPath ? [firstPath] : [],
+        agentSelectedFilePath: firstPath,
+        agentOpenedFiles: {},
         agentOpenedFile: null,
         agentIsBusy: false,
         agentStatusText: null,
+        agentLastRefreshedAt: Date.now(),
       });
 
-      const firstPath = context.mainFiles[0]?.path;
       if (firstPath) {
         await get().selectAgentFile(firstPath);
       }
@@ -1995,53 +2015,141 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   refreshAgentProjectTree: async () => {
-    if (!get().agentProjectOverview) return;
+    if (!get().agentProjectOverview || get().agentIsRefreshing) return;
+    set({ agentIsRefreshing: true });
     try {
-      const [overview, context, diffs] = await Promise.all([
+      const openTabs = get().agentOpenTabs;
+      const [overview, diffs, tabReads] = await Promise.all([
         getProjectTree(),
-        buildProjectContext(),
         getDiffSinceCheckpoint().catch(() => []),
+        Promise.all(
+          openTabs.map(async (tabPath) => {
+            try {
+              const file = await readProjectFile(tabPath);
+              return [tabPath, file] as const;
+            } catch {
+              return [tabPath, null] as const;
+            }
+          })
+        ),
       ]);
+
+      const nextOpenedFiles: Record<string, ProjectFileContent> = { ...get().agentOpenedFiles };
+      for (const [tabPath, file] of tabReads) {
+        if (file) {
+          nextOpenedFiles[tabPath] = file;
+        }
+      }
+      const activePath = get().agentSelectedFilePath;
       set({
         agentProjectOverview: overview,
-        agentProjectContext: context,
         agentDiffs: diffs,
+        agentOpenedFiles: nextOpenedFiles,
+        agentOpenedFile: activePath ? nextOpenedFiles[activePath] ?? null : null,
+        agentLastRefreshedAt: Date.now(),
       });
-    } catch {
-      // Ignora errori transitori di refresh
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Errore aggiornamento albero progetto.');
+      set((state) => ({
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-refresh-err-${Date.now()}`,
+            role: 'assistant',
+            content: msg,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+    } finally {
+      set({ agentIsRefreshing: false });
     }
   },
 
   selectAgentFile: async (relativePath: string) => {
-    set({ agentSelectedFilePath: relativePath });
+    set((state) => ({
+      agentOpenTabs: state.agentOpenTabs.includes(relativePath)
+        ? state.agentOpenTabs
+        : [...state.agentOpenTabs, relativePath],
+      agentSelectedFilePath: relativePath,
+      agentOpenedFile: state.agentOpenedFiles[relativePath] ?? state.agentOpenedFile,
+    }));
     try {
       const content = await readProjectFile(relativePath);
-      set({ agentOpenedFile: content });
+      set((state) => ({
+        agentOpenedFiles: {
+          ...state.agentOpenedFiles,
+          [relativePath]: content,
+        },
+        agentOpenedFile:
+          state.agentSelectedFilePath === relativePath ? content : state.agentOpenedFile,
+      }));
     } catch {
       const pending = get().agentPendingChanges[relativePath];
       if (pending) {
-        set({
-          agentOpenedFile: {
-            path: relativePath,
-            relativePath,
-            content: pending.proposedContent,
-            sizeBytes: pending.proposedContent.length,
-            lineCount: pending.proposedContent.split('\n').length,
+        const synthetic: ProjectFileContent = {
+          path: relativePath,
+          relativePath,
+          content: pending.proposedContent,
+          sizeBytes: pending.proposedContent.length,
+          lineCount: pending.proposedContent.split('\n').length,
+        };
+        set((state) => ({
+          agentOpenedFiles: {
+            ...state.agentOpenedFiles,
+            [relativePath]: synthetic,
           },
-        });
-      } else {
+          agentOpenedFile:
+            state.agentSelectedFilePath === relativePath ? synthetic : state.agentOpenedFile,
+        }));
+      } else if (get().agentSelectedFilePath === relativePath) {
         set({ agentOpenedFile: null });
       }
     }
   },
 
+  closeAgentTab: (relativePath: string) => {
+    set((state) => {
+      const idx = state.agentOpenTabs.indexOf(relativePath);
+      if (idx === -1) return {};
+      const nextTabs = state.agentOpenTabs.filter((p) => p !== relativePath);
+      const nextFiles = { ...state.agentOpenedFiles };
+      delete nextFiles[relativePath];
+
+      let nextSelected = state.agentSelectedFilePath;
+      if (state.agentSelectedFilePath === relativePath) {
+        if (nextTabs.length === 0) {
+          nextSelected = null;
+        } else {
+          const fallbackIdx = Math.min(idx, nextTabs.length - 1);
+          nextSelected = nextTabs[fallbackIdx];
+        }
+      }
+
+      return {
+        agentOpenTabs: nextTabs,
+        agentOpenedFiles: nextFiles,
+        agentSelectedFilePath: nextSelected,
+        agentOpenedFile: nextSelected ? nextFiles[nextSelected] ?? null : null,
+      };
+    });
+  },
+
   saveManualAgentFile: async (relativePath: string, content: string) => {
-    const prevFile = get().agentOpenedFile;
+    const prevFile = get().agentOpenedFiles[relativePath] || get().agentOpenedFile;
     const prevPending = get().agentPendingChanges[relativePath];
     await writeProjectFile(relativePath, content);
     const updated = await readProjectFile(relativePath).catch(() => null);
     set((state) => ({
-      agentOpenedFile: updated,
+      agentOpenTabs: state.agentOpenTabs.includes(relativePath)
+        ? state.agentOpenTabs
+        : [...state.agentOpenTabs, relativePath],
+      agentOpenedFiles: updated
+        ? { ...state.agentOpenedFiles, [relativePath]: updated }
+        : state.agentOpenedFiles,
+      agentOpenedFile:
+        state.agentSelectedFilePath === relativePath ? updated : state.agentOpenedFile,
       agentPendingChanges: prevPending
         ? {
             ...state.agentPendingChanges,
@@ -2164,7 +2272,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
         try {
           const file = await readProjectFile(rest);
-          set({ agentSelectedFilePath: file.relativePath, agentOpenedFile: file });
+          await get().selectAgentFile(file.relativePath);
           set((state) => ({
             agentMessages: [
               ...state.agentMessages,
@@ -2265,6 +2373,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set({
       agentIsBusy: true,
+      agentStreamingText: '',
       agentStatusText:
         language === 'en'
           ? 'Building project context & planning...'
@@ -2274,6 +2383,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const context = await buildProjectContext();
       set({ agentProjectContext: context });
+
+      // Carica i file delle tab aperte (fino a 4 file / 4.5KB) per dare contesto immediato al piano
+      const openTabs = get().agentOpenTabs.slice(0, 4);
+      const openSnippetsRaw = await Promise.all(
+        openTabs.map(async (tabPath) => {
+          const cached = get().agentOpenedFiles[tabPath];
+          const fileObj = cached || (await readProjectFile(tabPath).catch(() => null));
+          if (!fileObj) return null;
+          return {
+            path: tabPath,
+            content:
+              fileObj.content.length > 2200
+                ? `${fileObj.content.slice(0, 2200)}\n... [truncated]`
+                : fileObj.content,
+          };
+        })
+      );
+      const openFileSnippets = openSnippetsRaw.filter(
+        (x): x is { path: string; content: string } => Boolean(x)
+      );
 
       const readyWorkers = leaderboard.filter(
         (w) =>
@@ -2293,7 +2422,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           (routingMode === 'auto' && (!localAvailable || isLargeProject)));
 
       const systemPrompt = buildAgentSystemPrompt(context, language);
-      const planPrompt = buildAgentPlanPrompt(trimmed, context, language);
+      const planPrompt = buildAgentPlanPrompt(trimmed, context, language, openFileSnippets);
+      const adaptivePlanCtx = Math.min(
+        10240,
+        Math.max(4096, Math.ceil((systemPrompt.length + planPrompt.length) / 3 / 1024) * 1024 + 1024)
+      );
 
       let rawPlanText = '';
       let planCost = 0;
@@ -2313,8 +2446,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           model: selectedModel,
           language,
           systemOverride: systemPrompt,
-          temperature: 0.15,
-          maxTokens: 1200,
+          temperature: 0.1,
+          maxTokens: 1000,
           phase: 'draft',
           emitStream: false,
         });
@@ -2335,10 +2468,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ollamaUrl,
           language,
           systemOverride: systemPrompt,
-          temperature: 0.15,
-          maxTokens: 1200,
-          numCtx: 8192,
-          emitStream: false,
+          temperature: 0.1,
+          maxTokens: 1000,
+          numCtx: adaptivePlanCtx,
+          emitStream: true,
         });
       }
 
@@ -2367,6 +2500,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set((state) => ({
         agentIsBusy: false,
+        agentStreamingText: '',
         agentStatusText: null,
         agentMessages: [
           ...state.agentMessages,
@@ -2391,6 +2525,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     } catch (err) {
       set((state) => ({
         agentIsBusy: false,
+        agentStreamingText: '',
         agentStatusText: null,
         agentMessages: [
           ...state.agentMessages,
@@ -2435,37 +2570,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     updatePlanState({ status: 'executing' });
     set({
       agentIsBusy: true,
+      agentStreamingText: '',
       agentStatusText:
         language === 'en' ? 'Creating Git checkpoint...' : 'Creazione checkpoint Git...',
     });
 
     try {
-      const checkpoint = await createGitCheckpoint();
-      const context = await buildProjectContext();
+      const [checkpoint, context] = await Promise.all([
+        createGitCheckpoint(),
+        buildProjectContext(),
+      ]);
 
-      // Carica contenuto attuale dei file pianificati e salva snapshot originali
-      const targetFiles: Array<{ path: string; action: string; currentContent?: string }> = [];
+      // Carica in parallelo il contenuto attuale dei file pianificati + tab aperte rilevanti
+      const plannedSet = new Set(plan.files.map((f) => f.path));
+      const allTargetDescriptors = [
+        ...plan.files,
+        ...get()
+          .agentOpenTabs.filter((p) => !plannedSet.has(p))
+          .slice(0, 2)
+          .map((p) => ({ path: p, action: 'reference', summary: '' })),
+      ];
+
       const originalContents = new Map<string, { existed: boolean; content: string }>();
-
-      for (const f of plan.files) {
-        if (f.action === 'create') {
-          targetFiles.push({ path: f.path, action: f.action });
-          originalContents.set(f.path, { existed: false, content: '' });
-        } else {
+      const targetFiles = await Promise.all(
+        allTargetDescriptors.map(async (f) => {
+          if (f.action === 'create') {
+            originalContents.set(f.path, { existed: false, content: '' });
+            return { path: f.path, action: f.action };
+          }
           try {
             const loaded = await readProjectFile(f.path);
-            targetFiles.push({
+            originalContents.set(f.path, { existed: true, content: loaded.content });
+            return {
               path: f.path,
               action: f.action,
               currentContent: loaded.content,
-            });
-            originalContents.set(f.path, { existed: true, content: loaded.content });
+            };
           } catch {
-            targetFiles.push({ path: f.path, action: f.action });
             originalContents.set(f.path, { existed: false, content: '' });
+            return { path: f.path, action: f.action };
           }
-        }
-      }
+        })
+      );
 
       const planSummaryText = [
         plan.explanation,
@@ -2499,16 +2645,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const pendingStatus: AgentPendingChange['status'] =
         agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         set({
+          agentStreamingText: '',
           agentStatusText:
             attempt === 0
               ? language === 'en'
                 ? 'Generating & applying edits...'
                 : 'Generazione e applicazione modifiche...'
               : language === 'en'
-                ? 'Auto-fixing command error...'
-                : 'Correzione automatica errore rilevato...',
+                ? `Auto-fixing command error (${attempt}/2)...`
+                : `Correzione automatica errore (${attempt}/2)...`,
         });
 
         const execPrompt = buildAgentExecutionPrompt({
@@ -2520,6 +2667,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           previousError,
         });
 
+        const adaptiveExecCtx = Math.min(
+          12288,
+          Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
+        );
+
         let rawExecText = '';
         if (routeViaP2P && nodeId) {
           const remoteRes = await syndNetworkClient.dispatchRemoteTask({
@@ -2530,8 +2682,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             model: selectedModel,
             language,
             systemOverride: systemPrompt,
-            temperature: 0.15,
-            maxTokens: 2048,
+            temperature: 0.1,
+            maxTokens: 4096,
             phase: 'refine',
             emitStream: false,
           });
@@ -2545,10 +2697,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ollamaUrl,
             language,
             systemOverride: systemPrompt,
-            temperature: 0.15,
-            maxTokens: 2048,
-            numCtx: 12288,
-            emitStream: false,
+            temperature: 0.1,
+            maxTokens: 4096,
+            numCtx: adaptiveExecCtx,
+            emitStream: true,
           });
         }
 
@@ -2576,6 +2728,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 orig = { existed: false, content: '' };
               }
               originalContents.set(action.path, orig);
+            }
+            if (orig.existed && orig.content === action.content) {
+              continue;
             }
             const writeRes = await writeProjectFile(action.path, action.content);
             nextPendingMap[writeRes.relativePath] = {
@@ -2619,8 +2774,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         set({ agentPendingChanges: nextPendingMap });
 
-        // Seleziona automaticamente il primo file modificato per mostrare il Diff Viewer
+        // Apre in tab i file modificati/creati e seleziona il primo
         const touchedPaths = Object.keys(nextPendingMap);
+        for (const tp of touchedPaths.slice(0, 6)) {
+          await get().selectAgentFile(tp);
+        }
         if (touchedPaths.length > 0) {
           await get().selectAgentFile(touchedPaths[0]);
         }
@@ -2655,6 +2813,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set((state) => ({
         agentIsBusy: false,
+        agentStreamingText: '',
         agentStatusText: null,
         agentMessages: [
           ...state.agentMessages,
@@ -2675,6 +2834,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       updatePlanState({ status: 'error' });
       set((state) => ({
         agentIsBusy: false,
+        agentStreamingText: '',
         agentStatusText: null,
         agentMessages: [
           ...state.agentMessages,
@@ -2729,6 +2889,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (change.action === 'create') {
       await deleteProjectFile(path).catch(() => {});
+      get().closeAgentTab(path);
     } else {
       await writeProjectFile(path, change.originalContent);
     }
@@ -2739,42 +2900,61 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return { agentPendingChanges: next };
     });
     await get().refreshAgentProjectTree();
-    if (get().agentSelectedFilePath === path) {
+    if (get().agentSelectedFilePath === path && change.action !== 'create') {
       await get().selectAgentFile(path);
     }
   },
 
   acceptAllAgentChanges: async (commitMessage?: string) => {
+    if (get().agentIsBusy) return null;
     const lang = get().language;
+    set({
+      agentIsBusy: true,
+      agentStatusText:
+        lang === 'en'
+          ? 'Accepting & committing changes to Git...'
+          : 'Applicazione e commit delle modifiche in corso...',
+    });
+
     try {
       const lastPlanMsg = [...get().agentMessages].reverse().find((m) => m.plan?.commitMessage);
       const resolvedMsg = commitMessage?.trim() || lastPlanMsg?.plan?.commitMessage || undefined;
       const result = await acceptGitChanges(resolvedMsg);
-      set((state) => {
-        const updatedPending: Record<string, AgentPendingChange> = {};
-        for (const [p, entry] of Object.entries(state.agentPendingChanges)) {
-          updatedPending[p] = { ...entry, status: 'accepted' };
-        }
-        return {
-          agentPendingChanges: updatedPending,
-          agentMessages: [
-            ...state.agentMessages,
-            {
-              id: `agent-commit-${Date.now()}`,
-              role: 'system',
-              content:
-                lang === 'en'
-                  ? `✅ Committed **${result.committedFiles}** file(s) (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`
-                  : `✅ Commit creato su **${result.committedFiles}** file (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`,
-              timestamp: Date.now(),
-            },
-          ],
-        };
-      });
+      set((state) => ({
+        agentPendingChanges: {},
+        agentDiffs: [],
+        agentProjectOverview: state.agentProjectOverview
+          ? {
+              ...state.agentProjectOverview,
+              isGitRepo: true,
+              checkpointSha: result.commitSha,
+            }
+          : null,
+        agentIsBusy: false,
+        agentStatusText: null,
+        agentMessages: [
+          ...state.agentMessages,
+          {
+            id: `agent-commit-${Date.now()}`,
+            role: 'system',
+            content:
+              result.committedFiles > 0
+                ? lang === 'en'
+                  ? `✅ Accepted & committed **${result.committedFiles}** file(s) (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`
+                  : `✅ Modifiche accettate e committate su **${result.committedFiles}** file (\`${result.commitSha.slice(0, 7)}\`): _${result.message}_`
+                : lang === 'en'
+                  ? `✅ All changes marked accepted (working tree clean at \`${result.commitSha.slice(0, 7)}\`).`
+                  : `✅ Tutte le modifiche accettate (working tree pulito su \`${result.commitSha.slice(0, 7)}\`).`,
+            timestamp: Date.now(),
+          },
+        ],
+      }));
       await get().refreshAgentProjectTree();
       return result;
     } catch (err) {
       set((state) => ({
+        agentIsBusy: false,
+        agentStatusText: null,
         agentMessages: [
           ...state.agentMessages,
           {
