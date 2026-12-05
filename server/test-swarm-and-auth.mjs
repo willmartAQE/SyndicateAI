@@ -329,7 +329,7 @@ async function main() {
     assert.equal(reqSpent1, sumCredits1, 'Requester debit must equal sum of all 3 worker payouts');
 
     // Verify TF * seconds direct P2P payout across all 3 workers
-    const TIER_TF_MAP = { S: 0.2, A: 0.15, B: 0.1, C: 0.05 };
+    const TIER_TF_MAP = { S: 0.05, A: 0.03, B: 0.01, C: 0.005 };
     const rW1 = complete1.results.find((r) => r.workerNodeId === regW1.data.nodeId);
     const rW2 = complete1.results.find((r) => r.workerNodeId === regW2.data.nodeId);
     const rW3 = complete1.results.find((r) => r.workerNodeId === regW3.data.nodeId);

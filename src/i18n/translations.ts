@@ -606,14 +606,14 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         rate: 'Sharing / Task (TF)',
       },
       earnTiers: [
-        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB o VRAM ≥ 24 GB', rate: '+0.20 SYND/min • TF 0.20/s' },
-        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB o VRAM ≥ 12 GB', rate: '+0.15 SYND/min • TF 0.15/s' },
-        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND/min • TF 0.10/s' },
-        { tier: 'Tier C', hardware: 'Configurazione base', rate: '+0.05 SYND/min • TF 0.05/s' },
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB o VRAM ≥ 24 GB', rate: '+3.00 SYND/min • TF 0.05/s' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB o VRAM ≥ 12 GB', rate: '+1.80 SYND/min • TF 0.03/s' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.60 SYND/min • TF 0.01/s' },
+        { tier: 'Tier C', hardware: 'Configurazione base', rate: '+0.30 SYND/min • TF 0.005/s' },
       ],
       earnMethod2Title: '2) Esecuzione Task per Altri Nodi (Settlement Diretto P2P)',
       earnMethod2Body:
-        'Mentre sei in Sharing Mode con Ollama acceso, se un altro sviluppatore invia un task compatibile con i tuoi modelli, il tuo PC lo elabora in background senza toccare la tua chat e incassa direttamente: Tier Factor (TF) × secondi (0.20 Tier S · 0.15 Tier A · 0.10 Tier B · 0.05 Tier C).',
+        'Mentre sei in Sharing Mode con Ollama acceso, se un altro sviluppatore invia un task compatibile con i tuoi modelli, il tuo PC lo elabora in background senza toccare la tua chat e incassa direttamente: Tier Factor (TF) × secondi (0.05 Tier S · 0.03 Tier A · 0.01 Tier B · 0.005 Tier C crediti/s).',
       earnPrivacyTitle: 'La Sharing Mode è sicura per i miei file?',
       earnPrivacyBody:
         'Sì: i worker eseguono solo prompt di codice isolati dentro Ollama e non hanno mai accesso ai tuoi file, cartelle, cronologia o identità.',
@@ -653,9 +653,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ],
       spendCostTitle: 'Quanto si spende in pratica per un task remoto?',
       spendCostFormula:
-        'Costo = Tier Factor (TF) del worker che esegue × secondi (S: 0.20 · A: 0.15 · B: 0.10 · C: 0.05 SYND/s)',
+        'Crediti = Tier Factor (TF) del worker che esegue × secondi (S: 0.05 · A: 0.03 · B: 0.01 · C: 0.005 SYND/s)',
       spendCostExample:
-        'Esempio concreto: ogni nuova macchina riceve 2 SYND in regalo per iniziare. Se un tuo task viene eseguito da un nodo Tier S (TF 0.20) per 10 secondi, paghi 2.00 SYND (0.20 × 10s), accreditati direttamente al proprietario del nodo Tier S. Su un nodo Tier C (TF 0.05), 10 secondi costano 0.50 SYND.',
+        'Esempio concreto: ogni nuova macchina riceve 2 SYND di benvenuto. Un task di 39s su nodo Tier B (TF 0.01) trasferisce +0.39 SYND diretti al nodo Tier B (10s su Tier S TF 0.05 = 0.50 SYND). Con 1 ora di Sharing Mode su Tier B guadagni ~36 SYND!',
       stepCounter: (current, total) => `Passo ${current} di ${total}`,
       prev: 'Indietro',
       next: 'Avanti',
@@ -1004,14 +1004,14 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         rate: 'Sharing / Task (TF)',
       },
       earnTiers: [
-        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB or VRAM ≥ 24 GB', rate: '+0.20 SYND/min • TF 0.20/s' },
-        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB or VRAM ≥ 12 GB', rate: '+0.15 SYND/min • TF 0.15/s' },
-        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.10 SYND/min • TF 0.10/s' },
-        { tier: 'Tier C', hardware: 'Base configuration', rate: '+0.05 SYND/min • TF 0.05/s' },
+        { tier: 'Tier S', hardware: 'RAM ≥ 64 GB or VRAM ≥ 24 GB', rate: '+3.00 SYND/min • TF 0.05/s' },
+        { tier: 'Tier A', hardware: 'RAM ≥ 32 GB or VRAM ≥ 12 GB', rate: '+1.80 SYND/min • TF 0.03/s' },
+        { tier: 'Tier B', hardware: 'RAM ≥ 16 GB', rate: '+0.60 SYND/min • TF 0.01/s' },
+        { tier: 'Tier C', hardware: 'Base configuration', rate: '+0.30 SYND/min • TF 0.005/s' },
       ],
       earnMethod2Title: '2) Executing Tasks for Other Nodes (Direct P2P Settlement)',
       earnMethod2Body:
-        'When Sharing Mode and Ollama are active, if another developer sends a task matching one of your models, your node processes it cleanly in the background and receives directly: Tier Factor (TF) × seconds (0.20 Tier S · 0.15 Tier A · 0.10 Tier B · 0.05 Tier C).',
+        'When Sharing Mode and Ollama are active, if another developer sends a task matching one of your models, your node processes it cleanly in the background and receives directly: Tier Factor (TF) × seconds (0.05 Tier S · 0.03 Tier A · 0.01 Tier B · 0.005 Tier C credits/s).',
       earnPrivacyTitle: 'Is Sharing Mode safe for my personal files?',
       earnPrivacyBody:
         'Yes: workers only run isolated coding prompts inside Ollama and never access your files, folders, browser history, or identity.',
@@ -1051,9 +1051,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       ],
       spendCostTitle: 'How much does a remote task cost in practice?',
       spendCostFormula:
-        'Cost = Executing worker Tier Factor (TF) × seconds (S: 0.20 · A: 0.15 · B: 0.10 · C: 0.05 SYND/s)',
+        'Credits = Executing worker Tier Factor (TF) × seconds (S: 0.05 · A: 0.03 · B: 0.01 · C: 0.005 SYND/s)',
       spendCostExample:
-        'Real example: every new machine starts with 2 free SYND Credits. If your task runs on a Tier S node (TF 0.20) for 10 seconds, you pay 2.00 SYND (0.20 × 10s), transferred directly to that Tier S node owner. On a Tier C node (TF 0.05), 10 seconds cost 0.50 SYND.',
+        'Real example: every new machine starts with 2 free SYND Credits. A 39s task on a Tier B worker (TF 0.01) transfers +0.39 SYND directly to the Tier B owner (10s on Tier S TF 0.05 = 0.50 SYND). 1 hour of Tier B Sharing Mode earns ~36 SYND!',
       stepCounter: (current, total) => `Step ${current} of ${total}`,
       prev: 'Previous',
       next: 'Next',

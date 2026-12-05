@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.11",
+        "softwareVersion": "0.1.12",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -938,7 +938,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.11 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.12 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1101,7 +1101,7 @@
               </tr>
               <tr>
                 <td data-i18n="cmpRow5">Earn Compute Credits When Idle</td>
-                <td class="yes" data-i18n="cmpYesTier">Yes (0.05 – 0.20 SYND/min)</td>
+                <td class="yes" data-i18n="cmpYesTier">Yes (0.30 – 3.00 SYND/min)</td>
                 <td class="no">No</td>
                 <td class="no">No</td>
               </tr>
@@ -1135,26 +1135,26 @@
                 <tr>
                   <td><strong style="color: var(--amber)">Tier S</strong></td>
                   <td>RAM &ge; 64 GB or VRAM &ge; 24 GB</td>
-                  <td class="mono yes">+0.20 SYND / min</td>
-                  <td class="mono yes">0.20 SYND / s</td>
+                  <td class="mono yes">+3.00 SYND / min</td>
+                  <td class="mono yes">0.05 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong style="color: var(--violet)">Tier A</strong></td>
                   <td>RAM &ge; 32 GB or VRAM &ge; 12 GB</td>
-                  <td class="mono yes">+0.15 SYND / min</td>
-                  <td class="mono yes">0.15 SYND / s</td>
+                  <td class="mono yes">+1.80 SYND / min</td>
+                  <td class="mono yes">0.03 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong style="color: var(--cyan)">Tier B</strong></td>
                   <td>RAM &ge; 16 GB</td>
-                  <td class="mono yes">+0.10 SYND / min</td>
-                  <td class="mono yes">0.10 SYND / s</td>
+                  <td class="mono yes">+0.60 SYND / min</td>
+                  <td class="mono yes">0.01 SYND / s</td>
                 </tr>
                 <tr>
                   <td><strong>Tier C</strong></td>
                   <td data-i18n="crdBase">Base configuration</td>
-                  <td class="mono yes">+0.05 SYND / min</td>
-                  <td class="mono yes">0.05 SYND / s</td>
+                  <td class="mono yes">+0.30 SYND / min</td>
+                  <td class="mono yes">0.005 SYND / s</td>
                 </tr>
               </tbody>
             </table>
@@ -1167,7 +1167,7 @@
               Cost = Executing Worker Tier Factor (TF) &times; Seconds
             </p>
             <p data-i18n="crdSettleDesc">
-              Example: every new machine starts with +2 SYND. If a Tier S worker (TF 0.20) runs your task for 10 seconds, you pay 2.00 SYND directly to the Tier S node owner (or 0.50 SYND on Tier C, TF 0.05). Dropped workers earn 0 SYND.
+              Example: every new machine starts with +2 SYND. A 39s task on a Tier B node (TF 0.01) transfers +0.39 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.
             </p>
           </div>
         </div>
@@ -1356,7 +1356,7 @@
           cmpRow4: 'Distributed Micro-Task Assembly Line',
           cmpYesE2E: 'Yes (E2E Encrypted Swarm)',
           cmpRow5: 'Earn Compute Credits When Idle',
-          cmpYesTier: 'Yes (0.05 – 0.20 SYND/min)',
+          cmpYesTier: 'Yes (0.30 – 3.00 SYND/min)',
           crdKicker: 'Syndicate Economy',
           crdTitle: 'Earn While Idle. Spend Only When You Offload.',
           crdSub:
@@ -1369,7 +1369,7 @@
           crdSettleTitle: 'Tier-Weighted Spend Formula',
           crdSettleFormula: 'Cost = Executing Worker Tier Factor (TF) × Seconds',
           crdSettleDesc:
-            'Example: every new machine starts with +2 SYND. If a Tier S worker (TF 0.20) runs your task for 10 seconds, you pay 2.00 SYND directly to the Tier S node owner (or 0.50 SYND on Tier C, TF 0.05). Dropped workers earn 0 SYND.',
+            'Example: every new machine starts with +2 SYND. A 39s task on a Tier B node (TF 0.01) transfers +0.39 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.',
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub:
@@ -1442,7 +1442,7 @@
           cmpRow4: 'Catena di Montaggio Distribuita',
           cmpYesE2E: 'Sì (Swarm Cifrato E2E)',
           cmpRow5: 'Guadagna Crediti quando sei Idle',
-          cmpYesTier: 'Sì (0.05 – 0.20 SYND/min)',
+          cmpYesTier: 'Sì (0.30 – 3.00 SYND/min)',
           crdKicker: 'Economia del Sindacato',
           crdTitle: 'Guadagna da Fermo. Spendi Solo se Deleghi.',
           crdSub:
@@ -1455,7 +1455,7 @@
           crdSettleTitle: 'Formula Ponderata per Tier',
           crdSettleFormula: 'Costo = Tier Factor (TF) del Worker × Secondi',
           crdSettleDesc:
-            'Esempio: ogni nuova macchina parte con +2 SYND. Se un nodo Tier S (TF 0.20) esegue il tuo task per 10 secondi, paghi 2.00 SYND accreditati direttamente al proprietario del nodo Tier S (o 0.50 SYND su Tier C, TF 0.05). I nodi caduti guadagnano 0 SYND.',
+            'Esempio: ogni nuova macchina parte con +2 SYND. Un task di 39s su un nodo Tier B (TF 0.01) trasferisce +0.39 SYND diretti al nodo Tier B (1 ora di Sharing Mode su Tier B regala ~36 SYND). I nodi caduti guadagnano 0 SYND.',
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub:
@@ -1528,12 +1528,12 @@
           en: {
             short: 'Workspace & Power',
             title: '3-Column Workspace & Real CPU/GPU Compute Power',
-            desc: 'Live Rust FP32 CPU benchmark, calibrated TFLOPS, active Sharing Mode (+0.10 SYND/min Tier B), and model selector.',
+            desc: 'Live Rust FP32 CPU benchmark, calibrated TFLOPS, active Sharing Mode (+0.60 SYND/min Tier B), and model selector.',
           },
           it: {
             short: 'Workspace & Potenza',
             title: 'Interfaccia a 3 Colonne & Potenza Live CPU/GPU',
-            desc: 'Benchmark CPU reale in Rust, TFLOPS calibrati, Sharing Mode attivo (+0.10 SYND/min Tier B) e selettore modelli.',
+            desc: 'Benchmark CPU reale in Rust, TFLOPS calibrati, Sharing Mode attivo (+0.60 SYND/min Tier B) e selettore modelli.',
           },
         },
         {
@@ -1567,12 +1567,12 @@
           en: {
             short: 'Earn Credits',
             title: '+2 SYND Welcome Bonus & Direct P2P Settlements',
-            desc: 'New machines start with +2 SYND. Earn +0.05 to +0.20 SYND/min idle plus Tier Factor (TF) × seconds directly for executed tasks.',
+            desc: 'New machines start with +2 SYND. Earn +0.30 to +3.00 SYND/min idle plus Tier Factor (TF) × seconds directly for executed tasks.',
           },
           it: {
             short: 'Guadagna Crediti',
             title: '+2 SYND di Benvenuto & Settlement Diretto P2P',
-            desc: 'Ogni nuova macchina parte con +2 SYND. Guadagna +0.05–+0.20 SYND/min da fermo più Tier Factor (TF) × secondi per ogni task eseguito.',
+            desc: 'Ogni nuova macchina parte con +2 SYND. Guadagna +0.30–+3.00 SYND/min da fermo più Tier Factor (TF) × secondi per ogni task eseguito.',
           },
         },
         {

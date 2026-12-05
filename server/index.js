@@ -14,23 +14,23 @@ const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '2mb';
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
 const WELCOME_BONUS_CREDITS = 2; // Crediti SYND di benvenuto per ogni nuova macchina registrata
-const TIER_CREDITS_PER_MINUTE = {
-  S: 0.2,
-  A: 0.15,
-  B: 0.1,
-  C: 0.05,
-}; // Time-for-Compute in Sharing Mode differenziato per Tier (SYND/min)
-function getCreditsPerMinuteForTier(tier) {
-  return TIER_CREDITS_PER_MINUTE[String(tier || 'C').toUpperCase()] ?? TIER_CREDITS_PER_MINUTE.C;
-}
 const TIER_TASK_FACTOR = {
-  S: 0.2,
-  A: 0.15,
-  B: 0.1,
-  C: 0.05,
-}; // Tier Factor (TF, SYND/sec) del nodo che ESEGUE il lavoro
+  S: 0.05,
+  A: 0.03,
+  B: 0.01,
+  C: 0.005,
+}; // Tier Factor (TF, crediti/secondo) del nodo che ESEGUE il lavoro
 function getTaskFactorForTier(tier) {
   return TIER_TASK_FACTOR[String(tier || 'C').toUpperCase()] ?? TIER_TASK_FACTOR.C;
+}
+const TIER_CREDITS_PER_MINUTE = {
+  S: 3.0,
+  A: 1.8,
+  B: 0.6,
+  C: 0.3,
+}; // Time-for-Compute in Sharing Mode esattamente pari a 60 * TF (SYND/min)
+function getCreditsPerMinuteForTier(tier) {
+  return TIER_CREDITS_PER_MINUTE[String(tier || 'C').toUpperCase()] ?? TIER_CREDITS_PER_MINUTE.C;
 }
 const WS_PING_INTERVAL_MS = 25_000; // Keepalive WS per reverse proxy (Cloudflare/Nginx/Railway)
 const AUTH_TIMESTAMP_WINDOW_MS = 300_000; // Finestra replay +/- 5 min per firme /register
@@ -108,6 +108,43 @@ if (!existingColumns.has('public_key')) {
 }
 if (!existingColumns.has('auth_token_hash')) {
   db.exec('ALTER TABLE nodes ADD COLUMN auth_token_hash TEXT;');
+}
+
+const settlementColumns = new Set(
+  db.prepare('PRAGMA table_info(task_settlements)').all().map((c) => c.name)
+);
+if (!settlementColumns.has('worker_tier_factor')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN worker_tier_factor REAL;');
+}
+// Allinea eventuali record storici alla formula calibrata TF (crediti/s) * secondi
+const legacySettlements = db
+  .prepare(
+    'SELECT id, worker_tier, duration_sec, worker_tier_factor FROM task_settlements WHERE worker_tier_factor IS NULL OR worker_tier_factor > 0.05'
+  )
+  .all();
+if (legacySettlements.length > 0) {
+  const stmtBackfillSettlement = db.prepare(`
+    UPDATE task_settlements
+    SET worker_tier_factor = @worker_tier_factor,
+        compute_units = @compute_units,
+        credits_transferred = @credits_transferred
+    WHERE id = @id
+  `);
+  const backfillSettlementsTx = db.transaction((rows) => {
+    for (const r of rows) {
+      const tf = getTaskFactorForTier(r.worker_tier);
+      const dur = Number(r.duration_sec) || 0;
+      const units = Number((tf * dur).toFixed(4));
+      const credits = Number((tf * dur).toFixed(6));
+      stmtBackfillSettlement.run({
+        id: r.id,
+        worker_tier_factor: tf,
+        compute_units: units,
+        credits_transferred: credits,
+      });
+    }
+  });
+  backfillSettlementsTx(legacySettlements);
 }
 
 /**
@@ -368,11 +405,11 @@ const stmtStats = db.prepare(`
 const stmtInsertSettlement = db.prepare(`
   INSERT INTO task_settlements (
     id, session_id, requester_node_id, worker_node_id, worker_name, worker_tier,
-    model, phase, worker_tflops, duration_sec, tokens_generated,
+    worker_tier_factor, model, phase, worker_tflops, duration_sec, tokens_generated,
     compute_units, credits_transferred, created_at
   ) VALUES (
     @id, @session_id, @requester_node_id, @worker_node_id, @worker_name, @worker_tier,
-    @model, @phase, @worker_tflops, @duration_sec, @tokens_generated,
+    @worker_tier_factor, @model, @phase, @worker_tflops, @duration_sec, @tokens_generated,
     @compute_units, @credits_transferred, @created_at
   )
 `);
@@ -384,6 +421,7 @@ const stmtRecentSettlements = db.prepare(`
     worker_node_id AS workerNodeId,
     worker_name AS workerName,
     worker_tier AS workerTier,
+    worker_tier_factor AS workerTierFactor,
     model,
     phase,
     worker_tflops AS workerTflops,
@@ -404,6 +442,7 @@ const stmtNodeSettlements = db.prepare(`
     worker_node_id AS workerNodeId,
     worker_name AS workerName,
     worker_tier AS workerTier,
+    worker_tier_factor AS workerTierFactor,
     model,
     phase,
     worker_tflops AS workerTflops,
@@ -421,7 +460,7 @@ function enrichSettlementRow(row) {
   if (!row) return row;
   return {
     ...row,
-    workerTierFactor: getTaskFactorForTier(row.workerTier),
+    workerTierFactor: row.workerTierFactor ?? getTaskFactorForTier(row.workerTier),
   };
 }
 const stmtSettlementStats = db.prepare(`
@@ -800,6 +839,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     worker_node_id: workerNodeId,
     worker_name: worker.name,
     worker_tier: worker.tier,
+    worker_tier_factor: workerTierFactor,
     model,
     phase: phase || 'draft',
     worker_tflops: Number(workerTflops.toFixed(2)),

@@ -283,7 +283,7 @@ async function main() {
     );
     const s1 = complete1.settlement;
     assert.equal(s1.workerNodeId, worker2.nodeId);
-    assert.equal(s1.workerTierFactor, 0.2);
+    assert.equal(s1.workerTierFactor, 0.05);
     assert.ok(s1.computeUnits > 0);
     assert.equal(
       s1.creditsTransferred,
@@ -313,7 +313,7 @@ async function main() {
     );
     const s2 = complete2.settlement;
     assert.equal(s2.workerNodeId, worker1.nodeId);
-    assert.equal(s2.workerTierFactor, 0.15);
+    assert.equal(s2.workerTierFactor, 0.03);
     assert.ok(s2.computeUnits > 0);
     assert.equal(
       s2.creditsTransferred,
@@ -331,7 +331,7 @@ async function main() {
     assert.ok(w2Node.credits >= Number((2.0 + s1.creditsTransferred).toFixed(6)));
     assert.ok(w1Node.credits >= Number((2.0 + s2.creditsTransferred).toFixed(6)));
 
-    // Verify TF * seconds proportionality: Tier S (0.20 * ~0.65s) earned strictly more than Tier A (0.15 * ~0.45s)
+    // Verify TF * seconds proportionality: Tier S (0.05 * ~0.65s) earned strictly more than Tier A (0.03 * ~0.45s)
     assert.ok(s1.creditsTransferred > s2.creditsTransferred);
     const expectedRatio = s1.computeUnits / s2.computeUnits;
     const actualRatio = s1.creditsTransferred / s2.creditsTransferred;

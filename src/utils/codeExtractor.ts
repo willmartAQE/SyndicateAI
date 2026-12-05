@@ -102,10 +102,10 @@ export function extractCodeBlocks(markdown: string, messageId = 'stream'): CodeB
  * - Tier C: Tutto il resto
  */
 export const TIER_CREDITS_PER_MINUTE: Record<NodeTier, number> = {
-  S: 0.2,
-  A: 0.15,
-  B: 0.1,
-  C: 0.05,
+  S: 3.0,
+  A: 1.8,
+  B: 0.6,
+  C: 0.3,
 };
 
 export function getTierCreditsPerMinute(tier: NodeTier): number {

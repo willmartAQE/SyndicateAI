@@ -21,11 +21,19 @@ import { useAppStore } from '../store/useAppStore';
 import { getTierCreditsPerMinute } from '../utils/codeExtractor';
 
 const TIER_TASK_FACTOR_FALLBACK: Record<string, number> = {
-  S: 0.2,
-  A: 0.15,
-  B: 0.1,
-  C: 0.05,
+  S: 0.05,
+  A: 0.03,
+  B: 0.01,
+  C: 0.005,
 };
+
+function formatTierFactor(tf: number): string {
+  return tf < 0.01 ? tf.toFixed(3) : tf.toFixed(2);
+}
+
+function formatSettlementCredits(amount: number): string {
+  return amount >= 0.01 ? amount.toFixed(2) : amount.toFixed(4);
+}
 
 export const NetworkPanel: React.FC = () => {
   const {
@@ -288,7 +296,7 @@ export const NetworkPanel: React.FC = () => {
                 const earnedByMe = Boolean(nodeId && item.workerNodeId === nodeId);
                 const spentByMe = Boolean(nodeId && item.requesterNodeId === nodeId);
                 const tierFactor =
-                  item.workerTierFactor ?? TIER_TASK_FACTOR_FALLBACK[item.workerTier] ?? 0.05;
+                  item.workerTierFactor ?? TIER_TASK_FACTOR_FALLBACK[item.workerTier] ?? 0.005;
                 return (
                   <div
                     key={item.jobId}
@@ -300,23 +308,23 @@ export const NetworkPanel: React.FC = () => {
                         <span className="text-slate-400">{item.model}</span>
                       </p>
                       <p className="font-mono text-[9px] text-slate-500">
-                        TF {tierFactor.toFixed(2)} × {item.durationSec.toFixed(1)}s
+                        TF {formatTierFactor(tierFactor)} × {item.durationSec.toFixed(1)}s
                       </p>
                     </div>
                     <div className="shrink-0 text-right font-mono">
                       {earnedByMe ? (
                         <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-300">
                           <ArrowDownLeft className="h-3 w-3" />+
-                          {item.creditsTransferred.toFixed(4)}
+                          {formatSettlementCredits(item.creditsTransferred)}
                         </span>
                       ) : spentByMe ? (
                         <span className="inline-flex items-center gap-0.5 font-semibold text-amber-300">
                           <ArrowUpRight className="h-3 w-3" />-
-                          {item.creditsTransferred.toFixed(4)}
+                          {formatSettlementCredits(item.creditsTransferred)}
                         </span>
                       ) : (
                         <span className="text-cyan-300">
-                          {item.creditsTransferred.toFixed(4)}
+                          {formatSettlementCredits(item.creditsTransferred)}
                         </span>
                       )}
                       <p className="text-[9px] text-slate-500">
