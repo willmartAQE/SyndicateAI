@@ -1408,6 +1408,7 @@ struct UpdateCheckResult {
     remote_commit: Option<String>,
     branch: String,
     project_dir: Option<String>,
+    release_url: Option<String>,
     error: Option<String>,
 }
 
@@ -1498,7 +1499,25 @@ fn short_sha(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_semver(remote: &str, local: &str) -> bool {
+    match (parse_semver_tuple(remote), parse_semver_tuple(local)) {
+        (Some(r), Some(l)) => r > l,
+        _ => false,
+    }
+}
+
 /// Confronta il commit locale `HEAD` con `origin/<branch>` senza modificare il repository.
+/// Se installato tramite installer (.exe/.dmg/.pkg/.rpm/.deb senza repo Git), controlla GitHub Releases.
 #[tauri::command]
 async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
     let local_version = env!("CARGO_PKG_VERSION").to_string();
@@ -1518,6 +1537,7 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                         remote_commit: None,
                         branch: "main".to_string(),
                         project_dir: None,
+                        release_url: None,
                         error: None,
                     },
                     None,
@@ -1539,6 +1559,7 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                         remote_commit: None,
                         branch: "main".to_string(),
                         project_dir: project_dir_str,
+                        release_url: None,
                         error: Some("Commit locale non rilevato.".to_string()),
                     },
                     None,
@@ -1576,6 +1597,7 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                         remote_commit: None,
                         branch,
                         project_dir: project_dir_str,
+                        release_url: None,
                         error: Some(err),
                     },
                     None,
@@ -1594,6 +1616,7 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                     remote_commit: None,
                     branch,
                     project_dir: project_dir_str,
+                    release_url: None,
                     error: Some("Ref remoto non trovato.".to_string()),
                 },
                 None,
@@ -1624,6 +1647,7 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                 remote_commit: Some(short_sha(&remote_sha)),
                 branch,
                 project_dir: project_dir_str,
+                release_url: None,
                 error: None,
             },
             if update_available {
@@ -1661,9 +1685,79 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
                 }
             }
         }
+    } else if !result.can_auto_update && result.project_dir.is_none() {
+        // Fallback per installer nativi (.exe / .dmg / .pkg / .rpm / .deb) senza clone Git
+        let rel_api = "https://api.github.com/repos/willmartAQE/SyndicateAI/releases/latest";
+        if let Ok(resp) = state
+            .http_client
+            .get(rel_api)
+            .header("User-Agent", "SyndicateAI-Updater")
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    let tag = json
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .trim_start_matches(['v', 'V'])
+                        .to_string();
+                    let html_url = json
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            "https://github.com/willmartAQE/SyndicateAI/releases/latest".to_string()
+                        });
+                    if !tag.is_empty() && is_newer_semver(&tag, &result.local_version) {
+                        result.update_available = true;
+                        result.remote_version = Some(tag);
+                        result.release_url = Some(html_url);
+                    }
+                }
+            }
+        }
     }
 
     Ok(result)
+}
+
+/// Apre un URL HTTPS/HTTP esterno nel browser predefinito di sistema.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("URL esterno non valido.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {}", e))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        silent_command("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {}", e))?;
+    }
+
+    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2301,7 +2395,8 @@ fn main() {
             stop_sharing_mode,
             sync_auth_token,
             check_app_update,
-            trigger_app_update
+            trigger_app_update,
+            open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

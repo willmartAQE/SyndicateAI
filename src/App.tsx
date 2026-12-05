@@ -20,6 +20,7 @@ import { TRANSLATIONS } from './i18n/translations';
 import { syndNetworkClient } from './services/syndNetworkClient';
 import {
   checkAppUpdate,
+  openExternalUrl,
   subscribeTauriEvents,
   triggerAppUpdate,
   UpdateCheckResult,
@@ -102,7 +103,15 @@ export const App: React.FC = () => {
   }, []);
 
   const handleApplyUpdate = async () => {
-    if (isUpdatingApp) return;
+    if (isUpdatingApp || !updateInfo) return;
+    if (!updateInfo.canAutoUpdate) {
+      const targetUrl =
+        updateInfo.releaseUrl || 'https://github.com/willmartAQE/SyndicateAI/releases/latest';
+      await openExternalUrl(targetUrl).catch((err) => {
+        setNetworkError(err instanceof Error ? err.message : String(err));
+      });
+      return;
+    }
     setIsUpdatingApp(true);
     try {
       if (isSharing) {
@@ -249,15 +258,22 @@ export const App: React.FC = () => {
             <span>{t.header.tutorialButton}</span>
           </button>
 
-          {updateInfo?.updateAvailable && updateInfo.canAutoUpdate && (
+          {updateInfo?.updateAvailable && (
             <button
               type="button"
               disabled={isUpdatingApp}
               onClick={() => void handleApplyUpdate()}
-              title={t.header.updateTooltip(
-                `v${updateInfo.localVersion || __APP_VERSION__} (${updateInfo.localCommit || 'local'})`,
-                `${updateInfo.remoteVersion ? `v${updateInfo.remoteVersion} ` : ''}(${updateInfo.remoteCommit || 'origin'})`
-              )}
+              title={
+                updateInfo.canAutoUpdate
+                  ? t.header.updateTooltip(
+                      `v${updateInfo.localVersion || __APP_VERSION__} (${updateInfo.localCommit || 'local'})`,
+                      `${updateInfo.remoteVersion ? `v${updateInfo.remoteVersion} ` : ''}(${updateInfo.remoteCommit || 'origin'})`
+                    )
+                  : t.header.downloadUpdateTooltip(
+                      `v${updateInfo.localVersion || __APP_VERSION__}`,
+                      updateInfo.remoteVersion ? `v${updateInfo.remoteVersion}` : 'latest'
+                    )
+              }
               className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.28)] transition hover:border-amber-300 hover:bg-amber-500/30 hover:text-white disabled:cursor-wait disabled:opacity-75"
             >
               {isUpdatingApp ? (

@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.9",
+        "softwareVersion": "0.1.10",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -710,7 +710,37 @@
         font-weight: 600;
       }
 
-      /* Install Tabs */
+      /* Install Tabs & Native Download Cards */
+      .installer-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 14px;
+        margin-bottom: 18px;
+      }
+
+      .installer-card {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 18px;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: var(--bg-panel);
+      }
+
+      .installer-card h3 {
+        margin: 0;
+        font-size: 16px;
+        color: #fff;
+      }
+
+      .installer-card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
       .install-box {
         border: 1px solid var(--border);
         border-radius: 16px;
@@ -908,7 +938,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.9 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.10 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1149,16 +1179,69 @@
           <span class="sec-kicker" data-i18n="instKicker">Get Started</span>
           <h2 data-i18n="instTitle">Install Syndicate AI in Minutes</h2>
           <p data-i18n="instSub">
-            Requires Node.js 20/22 LTS, Rust (rustup), platform WebView tools, and Ollama.
+            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source.
           </p>
+        </div>
+
+        <div class="installer-grid">
+          <div class="installer-card">
+            <div>
+              <span class="badge b-cyan">.exe / .msi</span>
+              <h3 style="margin-top: 8px">Windows (x64)</h3>
+              <p data-i18n="instPkgWin">NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.</p>
+            </div>
+            <a
+              class="btn btn-primary"
+              href="https://github.com/willmartAQE/SyndicateAI/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              data-i18n="instPkgBtn"
+            >
+              Download from GitHub Releases →
+            </a>
+          </div>
+
+          <div class="installer-card">
+            <div>
+              <span class="badge b-violet">.dmg / .pkg</span>
+              <h3 style="margin-top: 8px">macOS (Apple Silicon & Intel)</h3>
+              <p data-i18n="instPkgMac">Universal .dmg disk image and .pkg system installer (macOS 10.15+).</p>
+            </div>
+            <a
+              class="btn btn-primary"
+              href="https://github.com/willmartAQE/SyndicateAI/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              data-i18n="instPkgBtn"
+            >
+              Download from GitHub Releases →
+            </a>
+          </div>
+
+          <div class="installer-card">
+            <div>
+              <span class="badge b-amber">.rpm / .deb / .AppImage</span>
+              <h3 style="margin-top: 8px">Linux (Fedora / Ubuntu / All)</h3>
+              <p data-i18n="instPkgLinux">Native .rpm, .deb, and portable .AppImage packages.</p>
+            </div>
+            <a
+              class="btn btn-primary"
+              href="https://github.com/willmartAQE/SyndicateAI/releases/latest"
+              target="_blank"
+              rel="noreferrer"
+              data-i18n="instPkgBtn"
+            >
+              Download from GitHub Releases →
+            </a>
+          </div>
         </div>
 
         <div class="install-box">
           <div class="install-tabs">
             <div class="tab-group" role="tablist">
-              <button type="button" class="tab-btn active" data-os="mac">macOS</button>
-              <button type="button" class="tab-btn" data-os="win">Windows</button>
-              <button type="button" class="tab-btn" data-os="linux">Linux</button>
+              <button type="button" class="tab-btn active" data-os="mac">macOS (Source)</button>
+              <button type="button" class="tab-btn" data-os="win">Windows (Source)</button>
+              <button type="button" class="tab-btn" data-os="linux">Linux (Source)</button>
             </div>
             <button type="button" class="copy-btn" id="copy-cmd-btn" data-i18n="copyBtn">Copy</button>
           </div>
@@ -1289,7 +1372,12 @@
             'Example: every new machine starts with +2 SYND. If a Tier S worker (TF 0.20) runs your task for 10 seconds, you pay 2.00 SYND directly to the Tier S node owner (or 0.50 SYND on Tier C, TF 0.05). Dropped workers earn 0 SYND.',
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
-          instSub: 'Requires Node.js 20/22 LTS, Rust (rustup), platform WebView tools, and Ollama.',
+          instSub:
+            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source.',
+          instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
+          instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
+          instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
+          instPkgBtn: 'Download from GitHub Releases →',
           copyBtn: 'Copy',
           copiedBtn: 'Copied!',
           instFullGuide: 'Need step-by-step system prerequisites (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
@@ -1370,7 +1458,12 @@
             'Esempio: ogni nuova macchina parte con +2 SYND. Se un nodo Tier S (TF 0.20) esegue il tuo task per 10 secondi, paghi 2.00 SYND accreditati direttamente al proprietario del nodo Tier S (o 0.50 SYND su Tier C, TF 0.05). I nodi caduti guadagnano 0 SYND.',
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
-          instSub: 'Richiede Node.js 20/22 LTS, Rust (rustup), dipendenze WebView di sistema e Ollama.',
+          instSub:
+            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti.',
+          instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
+          instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
+          instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',
+          instPkgBtn: 'Scarica da GitHub Releases →',
           copyBtn: 'Copia',
           copiedBtn: 'Copiato!',
           instFullGuide: 'Ti servono i comandi completi per i requisiti (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',

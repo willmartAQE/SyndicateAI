@@ -996,6 +996,7 @@ export interface UpdateCheckResult {
   remoteCommit: string | null;
   branch: string;
   projectDir: string | null;
+  releaseUrl?: string | null;
   error: string | null;
 }
 
@@ -1019,6 +1020,17 @@ export async function triggerAppUpdate(): Promise<string> {
     throw new Error('Auto-aggiornamento disponibile solo nella desktop app.');
   }
   return invoke<string>('trigger_app_update');
+}
+
+/**
+ * Apre un URL esterno nel browser di sistema (usato per scaricare gli installer delle nuove Release).
+ */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 /**

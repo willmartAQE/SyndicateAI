@@ -1,0 +1,178 @@
+name: Build & Publish Native Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows (.exe / .msi)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows NSIS (.exe) and WiX (.msi) installers
+        run: npx tauri build --bundles nsis,msi
+
+      - name: Collect Windows installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-installers | Out-Null
+          Copy-Item "src-tauri/target/release/bundle/nsis/*.exe" -Destination dist-installers/
+          Copy-Item "src-tauri/target/release/bundle/msi/*.msi" -Destination dist-installers/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows
+          path: dist-installers/*
+
+  build-linux:
+    name: Linux (.rpm / .deb / .AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux WebKitGTK & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Linux installers (.deb, .rpm, .AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npx tauri build --bundles deb,rpm,appimage
+
+      - name: Collect Linux installers
+        run: |
+          mkdir -p dist-installers
+          cp src-tauri/target/release/bundle/deb/*.deb dist-installers/
+          cp src-tauri/target/release/bundle/rpm/*.rpm dist-installers/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage dist-installers/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux
+          path: dist-installers/*
+
+  build-macos:
+    name: macOS (${{ matrix.archLabel }} .dmg / .pkg)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            archLabel: arm64
+          - target: x86_64-apple-darwin
+            archLabel: x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS .app, .dmg, and .pkg
+        env:
+          CI: 'true'
+        run: node scripts/build-installers.mjs --target "${{ matrix.target }}"
+
+      - name: Collect macOS installers
+        run: |
+          mkdir -p dist-installers
+          cp "src-tauri/target/${{ matrix.target }}/release/bundle/dmg/"*.dmg dist-installers/
+          cp "src-tauri/target/${{ matrix.target }}/release/bundle/pkg/"*.pkg dist-installers/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos-${{ matrix.archLabel }}
+          path: dist-installers/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create Release & Attach Installers
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Syndicate AI ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.msi
+            release-assets/*.dmg
+            release-assets/*.pkg
+            release-assets/*.deb
+            release-assets/*.rpm
+            release-assets/*.AppImage
+

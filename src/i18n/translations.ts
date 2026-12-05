@@ -23,6 +23,7 @@ export interface TranslationDict {
     updateAvailableVersion: (ver: string) => string;
     updatingNow: string;
     updateTooltip: (local: string, remote: string) => string;
+    downloadUpdateTooltip: (local: string, remote: string) => string;
   };
   chat: {
     title: string;
@@ -288,6 +289,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       updatingNow: 'Aggiornamento...',
       updateTooltip: (local, remote) =>
         `Nuova versione su GitHub (${local} → ${remote}). Clicca per chiudere, aggiornare e riavviare Syndicate AI automaticamente.`,
+      downloadUpdateTooltip: (local, remote) =>
+        `Nuova release disponibile (${local} → ${remote}). Clicca per aprire la pagina GitHub Releases e scaricare il nuovo installer.`,
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -629,6 +632,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       updatingNow: 'Updating...',
       updateTooltip: (local, remote) =>
         `New version on GitHub (${local} → ${remote}). Click to close, update, and relaunch Syndicate AI automatically.`,
+      downloadUpdateTooltip: (local, remote) =>
+        `New release available (${local} → ${remote}). Click to open GitHub Releases and download the latest installer.`,
     },
     chat: {
       title: 'Vibe Coding Chat',

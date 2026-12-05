@@ -134,7 +134,27 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ---
 
-## Detailed Installation by Operating System
+## Native Installers (.exe / .msi / .dmg / .pkg / .rpm / .deb / .AppImage)
+
+Prebuilt native installers are automatically generated and published on **[GitHub Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** via [`.github/workflows/release.yml`](./.github/workflows/release.yml) whenever a `v*` tag is pushed (zero Node.js, Rust, or Git setup required for end users):
+
+| Operating System | Generated Installer Formats |
+| :--- | :--- |
+| **Windows (x64)** | `.exe` (NSIS Setup), `.msi` (WiX) |
+| **macOS (Apple Silicon & Intel)** | `.dmg`, `.pkg` |
+| **Linux (Fedora, Ubuntu, Universal)** | `.rpm`, `.deb`, `.AppImage` |
+
+To build native installers locally for your current machine:
+
+```bash
+npm run package
+```
+
+> **Note on unsigned installers**: Until Apple Developer / Windows Authenticode certificates are attached, macOS Gatekeeper or Windows SmartScreen may ask you to confirm launching on the first run (*Right-click → Open* on macOS; *More info → Run anyway* on Windows).
+
+---
+
+## Detailed Installation by Operating System (Build from Source)
 
 Follow the section for your operating system to install all system requirements, runtime dependencies, and **Syndicate AI** from scratch.
 
@@ -528,7 +548,10 @@ SyndicateAI/
 ├── public/
 │   └── logo.png                           # Web-optimized logo for Splash Screen & UI
 ├── scripts/
-│   └── install-desktop-shortcut.mjs       # Cross-platform Desktop/App Menu launcher installer
+│   ├── install-desktop-shortcut.mjs       # Cross-platform Desktop/App Menu launcher installer
+│   └── build-installers.mjs               # Native .exe/.msi/.dmg/.pkg/.deb/.rpm/.AppImage packager
+├── .github/workflows/
+│   └── release.yml                        # Automated multi-OS GitHub Releases installer pipeline
 ├── src/                                   # React + TypeScript + Zustand frontend
 │   ├── App.tsx                            # 3-column layout, navbar, IT/EN toggle, Ollama banner
 │   ├── main.tsx                           # React entrypoint
