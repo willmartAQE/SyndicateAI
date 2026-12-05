@@ -1521,6 +1521,97 @@ fn is_newer_semver(remote: &str, local: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone)]
+struct LatestReleaseMeta {
+    version: String,
+    html_url: String,
+    asset_name: Option<String>,
+    asset_download_url: Option<String>,
+}
+
+fn is_allowed_github_download_url(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://release-assets.githubusercontent.com/")
+}
+
+fn select_release_installer_asset_for(
+    json: &serde_json::Value,
+    os: &str,
+    arch: &str,
+    has_appimage_env: bool,
+) -> Option<(String, String)> {
+    let suffix = match (os, arch) {
+        ("macos", "aarch64") => "_aarch64.dmg",
+        ("macos", "x86_64") => "_x64.dmg",
+        ("windows", "x86_64") => "_x64-setup.exe",
+        ("linux", "x86_64") if has_appimage_env => ".AppImage",
+        _ => return None,
+    };
+
+    let assets = json.get("assets")?.as_array()?;
+    for asset in assets {
+        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let dl = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if name.ends_with(suffix) && is_allowed_github_download_url(dl) {
+            return Some((name.to_string(), dl.to_string()));
+        }
+    }
+    None
+}
+
+async fn fetch_latest_github_release(client: &reqwest::Client) -> Option<LatestReleaseMeta> {
+    let rel_api = "https://api.github.com/repos/willmartAQE/SyndicateAI/releases/latest";
+    let resp = client
+        .get(rel_api)
+        .header("User-Agent", "SyndicateAI-Updater")
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json = resp.json::<serde_json::Value>().await.ok()?;
+    let version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if version.is_empty() {
+        return None;
+    }
+    let html_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| "https://github.com/willmartAQE/SyndicateAI/releases/latest".to_string());
+
+    let has_appimage = std::env::var_os("APPIMAGE").is_some();
+    let (asset_name, asset_download_url) = match select_release_installer_asset_for(
+        &json,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        has_appimage,
+    ) {
+        Some((name, url)) => (Some(name), Some(url)),
+        None => (None, None),
+    };
+
+    Some(LatestReleaseMeta {
+        version,
+        html_url,
+        asset_name,
+        asset_download_url,
+    })
+}
+
 /// Confronta il commit locale `HEAD` con `origin/<branch>` senza modificare il repository.
 /// Se installato tramite installer (.exe/.dmg/.pkg/.rpm/.deb senza repo Git), controlla GitHub Releases.
 #[tauri::command]
@@ -1691,38 +1782,13 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckResul
             }
         }
     } else if !result.can_auto_update && result.project_dir.is_none() {
-        // Fallback per installer nativi (.exe / .dmg / .pkg / .rpm / .deb) senza clone Git
-        let rel_api = "https://api.github.com/repos/willmartAQE/SyndicateAI/releases/latest";
-        if let Ok(resp) = state
-            .http_client
-            .get(rel_api)
-            .header("User-Agent", "SyndicateAI-Updater")
-            .timeout(Duration::from_secs(4))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    let tag = json
-                        .get("tag_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .trim_start_matches(['v', 'V'])
-                        .to_string();
-                    let html_url = json
-                        .get("html_url")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            "https://github.com/willmartAQE/SyndicateAI/releases/latest".to_string()
-                        });
-                    if !tag.is_empty() && is_newer_semver(&tag, &result.local_version) {
-                        result.update_available = true;
-                        result.remote_version = Some(tag);
-                        result.release_url = Some(html_url);
-                    }
-                }
+        // Fallback per installer nativi (.exe / .dmg / .pkg / .rpm / .deb / .AppImage) senza clone Git
+        if let Some(meta) = fetch_latest_github_release(&state.http_client).await {
+            if is_newer_semver(&meta.version, &result.local_version) {
+                result.update_available = true;
+                result.remote_version = Some(meta.version);
+                result.release_url = Some(meta.html_url);
+                result.can_auto_update = meta.asset_download_url.is_some();
             }
         }
     }
@@ -1775,13 +1841,342 @@ fn ps_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "''"))
 }
 
-/// Lancia lo script scollegato di auto-aggiornamento (`git pull` + `--build` + riavvio) e chiude l'app.
-#[tauri::command]
-async fn trigger_app_update(app: AppHandle) -> Result<String, String> {
-    let project_dir = resolve_project_dir().ok_or_else(|| {
-        "Cartella repository Git di Syndicate AI non trovata: impossibile aggiornare automaticamente."
-            .to_string()
+#[cfg(target_os = "macos")]
+fn resolve_current_macos_app_bundle() -> PathBuf {
+    if let Ok(exe_path) = std::env::current_exe() {
+        for ancestor in exe_path.ancestors() {
+            if ancestor
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("app"))
+                .unwrap_or(false)
+            {
+                return ancestor.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from("/Applications/Syndicate AI.app")
+}
+
+async fn download_release_asset_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest_path: &Path,
+) -> Result<u64, String> {
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(parent) = dest_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Impossibile creare cartella aggiornamenti: {}", e))?;
+    }
+
+    let resp = client
+        .get(url)
+        .header("User-Agent", "SyndicateAI-Updater")
+        .timeout(Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|e| format!("Download aggiornamento fallito: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Download aggiornamento HTTP {}.", resp.status()));
+    }
+
+    let tmp_path = dest_path.with_extension("part");
+    let mut file = tokio::fs::File::create(&tmp_path)
+        .await
+        .map_err(|e| format!("Impossibile salvare il file di aggiornamento: {}", e))?;
+
+    let mut total_bytes: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Errore lettura stream download: {}", e))?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Errore scrittura file aggiornamento: {}", e))?;
+        total_bytes += chunk.len() as u64;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("Errore flush file aggiornamento: {}", e))?;
+    drop(file);
+
+    // Verifica minima (evita file HTML vuoti o risposte troncate)
+    if total_bytes < 1024 * 1024 {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err("File installer scaricato incompleto o non valido.".to_string());
+    }
+
+    tokio::fs::rename(&tmp_path, dest_path)
+        .await
+        .map_err(|e| format!("Impossibile finalizzare il file di aggiornamento: {}", e))?;
+    Ok(total_bytes)
+}
+
+async fn trigger_standalone_installer_update(
+    app: AppHandle,
+    client: &reqwest::Client,
+) -> Result<String, String> {
+    let meta = fetch_latest_github_release(client)
+        .await
+        .ok_or_else(|| "Impossibile recuperare l'ultima release da GitHub.".to_string())?;
+    let local_version = env!("CARGO_PKG_VERSION");
+    if !is_newer_semver(&meta.version, local_version) {
+        return Err("L'applicazione e' gia' all'ultima versione disponibile.".to_string());
+    }
+
+    let (asset_name, download_url) = match (meta.asset_name, meta.asset_download_url) {
+        (Some(name), Some(url)) => (name, url),
+        _ => {
+            return Err("Nessun installer compatibile trovato nella Release GitHub.".to_string());
+        }
+    };
+
+    let home_dir = resolve_home_dir().ok_or_else(|| {
+        "Cartella home utente non rilevata per scaricare l'aggiornamento.".to_string()
     })?;
+    let helper_dir = home_dir.join(".synd-ai");
+    let safe_name = Path::new(&asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("syndicate-update");
+    let installer_path = helper_dir.join("updates").join(safe_name);
+
+    download_release_asset_to_file(client, &download_url, &installer_path).await?;
+
+    let pid = std::process::id();
+
+    #[cfg(target_os = "macos")]
+    {
+        let target_app = resolve_current_macos_app_bundle();
+        let script_path = helper_dir.join("run-installer-update.sh");
+        let log_path = helper_dir.join("update.log");
+        let dmg_q = sh_quote(&installer_path.to_string_lossy());
+        let app_q = sh_quote(&target_app.to_string_lossy());
+        let log_q = sh_quote(&log_path.to_string_lossy());
+
+        let script = format!(
+            r#"#!/usr/bin/env bash
+trap '' HUP
+exec >>{log_q} 2>&1 </dev/null
+
+echo "=================================================="
+echo "[Syndicate AI] Aggiornamento standalone DMG: $(date)"
+
+osascript -e 'display notification "Installazione nuova versione in corso..." with title "Syndicate AI — Aggiornamento"' >/dev/null 2>&1 || true
+
+for _ in $(seq 1 60); do
+  if ! kill -0 {pid} 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+done
+sleep 0.4
+
+DMG_PATH={dmg_q}
+TARGET_APP={app_q}
+MOUNT_DIR="$(mktemp -d /tmp/synd-ai-dmg.XXXXXX)"
+
+if hdiutil attach "$DMG_PATH" -nobrowse -quiet -mountpoint "$MOUNT_DIR"; then
+  SRC_APP="$MOUNT_DIR/Syndicate AI.app"
+  if [ -d "$SRC_APP" ]; then
+    STAGE_APP="${{TARGET_APP}}.new.$$"
+    BACKUP_APP="${{TARGET_APP}}.prev.$$"
+    rm -rf "$STAGE_APP" "$BACKUP_APP"
+    if ditto "$SRC_APP" "$STAGE_APP" 2>/dev/null; then
+      if mv "$TARGET_APP" "$BACKUP_APP" 2>/dev/null && mv "$STAGE_APP" "$TARGET_APP" 2>/dev/null; then
+        rm -rf "$BACKUP_APP" 2>/dev/null || true
+        echo "[Syndicate AI] Sostituzione bundle completata senza privilegi extra."
+      else
+        [ -d "$BACKUP_APP" ] && [ ! -d "$TARGET_APP" ] && mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
+        rm -rf "$STAGE_APP" 2>/dev/null || true
+        osascript -e "do shell script \"rm -rf '$TARGET_APP' && ditto '$SRC_APP' '$TARGET_APP'\" with administrator privileges" || true
+      fi
+    else
+      rm -rf "$STAGE_APP" 2>/dev/null || true
+      osascript -e "do shell script \"rm -rf '$TARGET_APP' && ditto '$SRC_APP' '$TARGET_APP'\" with administrator privileges" || true
+    fi
+    xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+  fi
+  hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
+fi
+
+rmdir "$MOUNT_DIR" 2>/dev/null || true
+rm -f "$DMG_PATH" 2>/dev/null || true
+open "$TARGET_APP"
+"#,
+            log_q = log_q,
+            pid = pid,
+            dmg_q = dmg_q,
+            app_q = app_q,
+        );
+
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
+        let mut perms = std::fs::metadata(&script_path)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).map_err(|e| e.to_string())?;
+
+        Command::new("/usr/bin/env")
+            .arg("bash")
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare script DMG updater: {}", e))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    std::env::var("LOCALAPPDATA")
+                        .unwrap_or_else(|_| home_dir.to_string_lossy().to_string()),
+                )
+                .join("Syndicate AI")
+            });
+        let script_path = helper_dir.join("run-installer-update.ps1");
+        let log_path = helper_dir.join("update.log");
+        let setup_q = ps_quote(&installer_path.to_string_lossy());
+        let dir_q = ps_quote(&exe_dir.to_string_lossy());
+        let log_q = ps_quote(&log_path.to_string_lossy());
+
+        let script = format!(
+            r#"$ErrorActionPreference = 'Continue'
+try {{ Start-Transcript -Path {log_q} -Append | Out-Null }} catch {{}}
+Write-Host ""
+Write-Host "==================================================" -ForegroundColor Cyan
+Write-Host "  Syndicate AI - Installazione aggiornamento" -ForegroundColor Cyan
+Write-Host "==================================================" -ForegroundColor Cyan
+
+Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue
+Get-Process -Name 'synd-ai' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 1200
+
+$setupExe = {setup_q}
+$installDir = {dir_q}
+$proc = Start-Process -FilePath $setupExe -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+if ($proc.ExitCode -ne 0) {{
+  Write-Host "Installer terminato con codice $($proc.ExitCode); avvio modalita' interattiva..." -ForegroundColor Yellow
+  Start-Process -FilePath $setupExe -Wait
+}}
+
+Remove-Item -Force -ErrorAction SilentlyContinue $setupExe
+
+$candidates = @(
+  (Join-Path $installDir 'synd-ai.exe'),
+  (Join-Path $env:LOCALAPPDATA 'Syndicate AI\synd-ai.exe')
+)
+foreach ($exe in $candidates) {{
+  if (Test-Path $exe) {{
+    Start-Process -FilePath $exe
+    break
+  }}
+}}
+try {{ Stop-Transcript | Out-Null }} catch {{}}
+"#,
+            log_q = log_q,
+            pid = pid,
+            setup_q = setup_q,
+            dir_q = dir_q,
+        );
+
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
+
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Normal",
+                "-File",
+            ])
+            .arg(&script_path)
+            .creation_flags(0x00000010)
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare installer updater: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let appimage_target = std::env::var("APPIMAGE")
+            .map_err(|_| "Aggiornamento automatico Linux supportato solo da AppImage.".to_string())?;
+        let script_path = helper_dir.join("run-installer-update.sh");
+        let log_path = helper_dir.join("update.log");
+        let new_q = sh_quote(&installer_path.to_string_lossy());
+        let target_q = sh_quote(&appimage_target);
+        let log_q = sh_quote(&log_path.to_string_lossy());
+
+        let script = format!(
+            r#"#!/usr/bin/env bash
+trap '' HUP
+exec >>{log_q} 2>&1 </dev/null
+
+for _ in $(seq 1 60); do
+  if ! kill -0 {pid} 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+done
+sleep 0.4
+
+chmod +x {new_q}
+mv -f {new_q} {target_q}
+nohup {target_q} >/dev/null 2>&1 &
+"#,
+            log_q = log_q,
+            pid = pid,
+            new_q = new_q,
+            target_q = target_q,
+        );
+
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
+        let mut perms = std::fs::metadata(&script_path)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).map_err(|e| e.to_string())?;
+
+        Command::new("/usr/bin/env")
+            .arg("bash")
+            .arg(&script_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Impossibile avviare AppImage updater: {}", e))?;
+    }
+
+    let app_handle = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app_handle.exit(0);
+    });
+
+    Ok(format!(
+        "Aggiornamento v{} scaricato; riavvio in corso...",
+        meta.version
+    ))
+}
+
+/// Lancia lo script scollegato di auto-aggiornamento (`git pull` + `--build` da repo Git,
+/// oppure download/installazione diretta dell'installer GitHub Releases) e chiude l'app.
+#[tauri::command]
+async fn trigger_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let project_dir = match resolve_project_dir() {
+        Some(dir) => dir,
+        None => return trigger_standalone_installer_update(app, &state.http_client).await,
+    };
 
     let home_dir = resolve_home_dir().ok_or_else(|| {
         "Cartella home utente non rilevata per scrivere lo script di aggiornamento.".to_string()
@@ -2533,6 +2928,48 @@ mod tests {
         let rec_mac = recommend_engine(&low_ram_mac);
         assert_eq!(rec_mac.model_id, "starcoder2:3b");
         assert!(rec_mac.is_apple_silicon);
+    }
+
+    #[test]
+    fn selects_matching_release_installer_asset_for_platform() {
+        let release_json = serde_json::json!({
+            "assets": [
+                {
+                    "name": "Syndicate.AI_0.1.13_aarch64.dmg",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_aarch64.dmg"
+                },
+                {
+                    "name": "Syndicate.AI_0.1.13_x64.dmg",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_x64.dmg"
+                },
+                {
+                    "name": "Syndicate.AI_0.1.13_x64-setup.exe",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_x64-setup.exe"
+                },
+                {
+                    "name": "Syndicate.AI_0.1.13_amd64.AppImage",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_amd64.AppImage"
+                }
+            ]
+        });
+
+        let mac_arm = select_release_installer_asset_for(&release_json, "macos", "aarch64", false)
+            .expect("macOS arm64 DMG should match");
+        assert_eq!(mac_arm.0, "Syndicate.AI_0.1.13_aarch64.dmg");
+
+        let mac_x64 = select_release_installer_asset_for(&release_json, "macos", "x86_64", false)
+            .expect("macOS x64 DMG should match");
+        assert_eq!(mac_x64.0, "Syndicate.AI_0.1.13_x64.dmg");
+
+        let win_x64 = select_release_installer_asset_for(&release_json, "windows", "x86_64", false)
+            .expect("Windows x64 NSIS exe should match");
+        assert_eq!(win_x64.0, "Syndicate.AI_0.1.13_x64-setup.exe");
+
+        assert!(select_release_installer_asset_for(&release_json, "linux", "x86_64", false).is_none());
+        let linux_appimage =
+            select_release_installer_asset_for(&release_json, "linux", "x86_64", true)
+                .expect("Linux AppImage should match when APPIMAGE env is present");
+        assert_eq!(linux_appimage.0, "Syndicate.AI_0.1.13_amd64.AppImage");
     }
 }
 

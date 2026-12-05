@@ -302,8 +302,14 @@ export const App: React.FC = () => {
               title={
                 updateInfo.canAutoUpdate
                   ? t.header.updateTooltip(
-                      `v${updateInfo.localVersion || __APP_VERSION__} (${updateInfo.localCommit || 'local'})`,
-                      `${updateInfo.remoteVersion ? `v${updateInfo.remoteVersion} ` : ''}(${updateInfo.remoteCommit || 'origin'})`
+                      updateInfo.localCommit
+                        ? `v${updateInfo.localVersion || __APP_VERSION__} (${updateInfo.localCommit})`
+                        : `v${updateInfo.localVersion || __APP_VERSION__}`,
+                      updateInfo.remoteCommit
+                        ? `${updateInfo.remoteVersion ? `v${updateInfo.remoteVersion} ` : ''}(${updateInfo.remoteCommit})`
+                        : updateInfo.remoteVersion
+                          ? `v${updateInfo.remoteVersion} (GitHub Release)`
+                          : 'latest'
                     )
                   : t.header.downloadUpdateTooltip(
                       `v${updateInfo.localVersion || __APP_VERSION__}`,
