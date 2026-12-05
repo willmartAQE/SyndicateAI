@@ -867,6 +867,7 @@
           <a href="#manifesto" data-i18n="navManifesto">Manifesto</a>
           <a href="#gallery" data-i18n="navGallery">Screenshots</a>
           <a href="#assembly" data-i18n="navAssembly">Assembly Line</a>
+          <a href="#agent" data-i18n="navAgent">Agent Mode</a>
           <a href="#engines" data-i18n="navEngines">Engines</a>
           <a href="#compare" data-i18n="navCompare">Compare</a>
           <a href="#credits" data-i18n="navCredits">SYND Credits</a>
@@ -902,7 +903,7 @@
 
         <h1 data-i18n="heroTitle">One Machine is a Tool. The Syndicate is a Weapon.</h1>
         <p class="hero-sub" data-i18n="heroSub">
-          Cross-platform desktop AI coding assistant built with Tauri v2, Rust, and Ollama. Run prompts 100% locally for free or pool idle compute across an encrypted peer assembly line.
+          Cross-platform desktop AI coding assistant &amp; autonomous Agent IDE built with Tauri v2, Rust, Monaco, and Ollama. Run prompts 100% locally for free or pool idle compute across an E2E-encrypted peer assembly line.
         </p>
 
         <div class="manifesto-box">
@@ -999,6 +1000,61 @@
             <h3 data-i18n="asm3Title">Local Reassembly on Your Machine</h3>
             <p data-i18n="asm3Desc">
               Finished parts return tagged by hash and are stitched together directly on your own computer. No remote worker ever possesses your complete project.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Autonomous Filesystem Agent Mode -->
+      <section id="agent">
+        <div class="sec-head">
+          <span class="sec-kicker" data-i18n="agtKicker">Agent Mode IDE</span>
+          <h2 data-i18n="agtTitle">Autonomous Filesystem Coding Agent with Git Checkpoints</h2>
+          <p data-i18n="agtSub">
+            Switch from Vibe Coding chat to a 3-panel local IDE Agent with offline Monaco Diff Viewer, sandboxed terminal execution, and instant Git rollback.
+          </p>
+        </div>
+
+        <div class="cards-3" style="margin-bottom: 18px">
+          <article class="card">
+            <span class="badge b-cyan" data-i18n="agt1Badge">Left Panel</span>
+            <h3 data-i18n="agt1Title">Recursive Project Explorer</h3>
+            <p data-i18n="agt1Desc">
+              Opens any local repository (skipping node_modules, .git, target, dist) and highlights AI-touched files in amber while pending review or green once accepted.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge b-violet" data-i18n="agt2Badge">Center Panel</span>
+            <h3 data-i18n="agt2Title">Offline Monaco &amp; Diff Viewer</h3>
+            <p data-i18n="agt2Desc">
+              Full syntax highlighting and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Rollback Checkpoint actions.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge b-emerald" data-i18n="agt3Badge">Right Panel</span>
+            <h3 data-i18n="agt3Title">Agent Chat &amp; Mini-Terminal</h3>
+            <p data-i18n="agt3Desc">
+              Supports Semi-Auto [Proceed] confirmation or Full Auto mode, slash commands (/read, /run, /undo, /commit, /context), and automatic test error self-repair.
+            </p>
+          </article>
+        </div>
+
+        <div class="cards-2">
+          <article class="card">
+            <span class="badge b-orange" data-i18n="agt4Badge">Rust Security Sandbox</span>
+            <h3 data-i18n="agt4Title">Confined Paths &amp; Command Whitelist</h3>
+            <p data-i18n="agt4Desc">
+              Every read/write/delete is strictly jailed to the opened project folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell using an allowlist (npm, cargo, node, python, pytest, git) while blocking destructive tools.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge b-amber" data-i18n="agt5Badge">Checkpoints &amp; Tier S Scale</span>
+            <h3 data-i18n="agt5Title">Auto Git Commits &amp; P2P Offloading</h3>
+            <p data-i18n="agt5Desc">
+              Creates an automatic Git checkpoint before AI edits so you can revert in one click. Repositories over 4,000 lines or 35 files seamlessly escalate E2E-encrypted planning and patches to live Tier S community peers.
             </p>
           </article>
         </div>
@@ -1105,6 +1161,18 @@
                 <td class="no">No</td>
                 <td class="no">No</td>
               </tr>
+              <tr>
+                <td data-i18n="cmpRow6">Autonomous Filesystem Agent + Git Rollback</td>
+                <td class="yes" data-i18n="cmpYesAgent">Yes (Offline Monaco Diff + Sandbox)</td>
+                <td class="no" data-i18n="cmpCloudAgent">Cloud Agent</td>
+                <td class="no" data-i18n="cmpCloudAgent">Cloud Agent</td>
+              </tr>
+              <tr>
+                <td data-i18n="cmpRow7">Native Installers &amp; 1-Click Auto-Update</td>
+                <td class="yes" data-i18n="cmpYesUpd">Yes (.dmg / .exe / .AppImage / Git)</td>
+                <td class="yes">Yes</td>
+                <td class="yes">IDE Extension</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -1179,7 +1247,7 @@
           <span class="sec-kicker" data-i18n="instKicker">Get Started</span>
           <h2 data-i18n="instTitle">Install Syndicate AI in Minutes</h2>
           <p data-i18n="instSub">
-            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source.
+            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. Standalone .dmg, setup .exe, and .AppImage builds auto-update in-app (Release v0.1.14).
           </p>
         </div>
 
@@ -1251,7 +1319,7 @@
             <p style="margin: 12px 0 0; font-size: 12.5px; color: var(--muted)">
               <span data-i18n="instFullGuide">Need step-by-step system prerequisites (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?</span>
               <a
-                href="https://github.com/willmartAQE/SyndicateAI#detailed-installation-by-operating-system"
+                href="https://github.com/willmartAQE/SyndicateAI#detailed-installation-by-operating-system-build-from-source"
                 target="_blank"
                 rel="noreferrer"
                 style="color: var(--cyan); text-decoration: underline"
@@ -1281,6 +1349,7 @@
         </div>
         <div class="foot-links">
           <a href="https://github.com/willmartAQE/SyndicateAI" target="_blank" rel="noreferrer">GitHub Repo</a>
+          <a href="https://github.com/willmartAQE/SyndicateAI/releases/latest" target="_blank" rel="noreferrer">Releases</a>
           <a href="https://github.com/willmartAQE/SyndicateAI/blob/main/README.md" target="_blank" rel="noreferrer">README</a>
           <a href="./LICENSE.txt" target="_blank" rel="noreferrer">LICENSE</a>
           <a href="./NOTICE.txt" target="_blank" rel="noreferrer">NOTICE</a>
@@ -1303,6 +1372,7 @@
           navManifesto: 'Manifesto',
           navGallery: 'Screenshots',
           navAssembly: 'Assembly Line',
+          navAgent: 'Agent Mode',
           navEngines: 'Engines',
           navCompare: 'Compare',
           navCredits: 'SYND Credits',
@@ -1310,7 +1380,7 @@
           heroPill: 'Local-First · E2E AES-256-GCM · Zero Personal Data',
           heroTitle: 'One Machine is a Tool. The Syndicate is a Weapon.',
           heroSub:
-            'Cross-platform desktop AI coding assistant built with Tauri v2, Rust, and Ollama. Run prompts 100% locally for free or pool idle compute across an encrypted peer assembly line.',
+            'Cross-platform desktop AI coding assistant & autonomous Agent IDE built with Tauri v2, Rust, Monaco, and Ollama. Run prompts 100% locally for free or pool idle compute across an E2E-encrypted peer assembly line.',
           manifestoTag: "The Developers' Syndicate Manifesto",
           manifestoQuote:
             'Cursor and Copilot rent your intelligence to Big Tech, turning your proprietary code into their training data. SYND is the first Developers’ Syndicate: pool your hardware’s idle power with the community, run local and distributed AI with radical privacy, and turn every line into code that is truly yours.',
@@ -1330,6 +1400,30 @@
           asm3Title: 'Local Reassembly on Your Machine',
           asm3Desc:
             'Finished parts return tagged by hash and are stitched together directly on your own computer. No remote worker ever possesses your complete project.',
+          agtKicker: 'Agent Mode IDE',
+          agtTitle: 'Autonomous Filesystem Coding Agent with Git Checkpoints',
+          agtSub:
+            'Switch from Vibe Coding chat to a 3-panel local IDE Agent with offline Monaco Diff Viewer, sandboxed terminal execution, and instant Git rollback.',
+          agt1Badge: 'Left Panel',
+          agt1Title: 'Recursive Project Explorer',
+          agt1Desc:
+            'Opens any local repository (skipping node_modules, .git, target, dist) and highlights AI-touched files in amber while pending review or green once accepted.',
+          agt2Badge: 'Center Panel',
+          agt2Title: 'Offline Monaco & Diff Viewer',
+          agt2Desc:
+            'Full syntax highlighting and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Rollback Checkpoint actions.',
+          agt3Badge: 'Right Panel',
+          agt3Title: 'Agent Chat & Mini-Terminal',
+          agt3Desc:
+            'Supports Semi-Auto [Proceed] confirmation or Full Auto mode, slash commands (/read, /run, /undo, /commit, /context), and automatic test error self-repair.',
+          agt4Badge: 'Rust Security Sandbox',
+          agt4Title: 'Confined Paths & Command Whitelist',
+          agt4Desc:
+            'Every read/write/delete is strictly jailed to the opened project folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell using an allowlist (npm, cargo, node, python, pytest, git) while blocking destructive tools.',
+          agt5Badge: 'Checkpoints & Tier S Scale',
+          agt5Title: 'Auto Git Commits & P2P Offloading',
+          agt5Desc:
+            'Creates an automatic Git checkpoint before AI edits so you can revert in one click. Repositories over 4,000 lines or 35 files seamlessly escalate E2E-encrypted planning and patches to live Tier S community peers.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1357,6 +1451,11 @@
           cmpYesE2E: 'Yes (E2E Encrypted Swarm)',
           cmpRow5: 'Earn Compute Credits When Idle',
           cmpYesTier: 'Yes (0.30 – 3.00 SYND/min)',
+          cmpRow6: 'Autonomous Filesystem Agent + Git Rollback',
+          cmpYesAgent: 'Yes (Offline Monaco Diff + Sandbox)',
+          cmpCloudAgent: 'Cloud Agent',
+          cmpRow7: 'Native Installers & 1-Click Auto-Update',
+          cmpYesUpd: 'Yes (.dmg / .exe / .AppImage / Git)',
           crdKicker: 'Syndicate Economy',
           crdTitle: 'Earn While Idle. Spend Only When You Offload.',
           crdSub:
@@ -1373,7 +1472,7 @@
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub:
-            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source.',
+            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. Standalone .dmg, setup .exe, and .AppImage builds auto-update in-app (Release v0.1.14).',
           instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
           instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
           instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
@@ -1389,6 +1488,7 @@
           navManifesto: 'Manifesto',
           navGallery: 'Screenshot',
           navAssembly: 'Catena di Montaggio',
+          navAgent: 'Agent Mode',
           navEngines: 'Motori AI',
           navCompare: 'Confronto',
           navCredits: 'Crediti SYND',
@@ -1396,7 +1496,7 @@
           heroPill: '100% Locale · E2E AES-256-GCM · Zero Dati Personali',
           heroTitle: 'One Machine is a Tool. The Syndicate is a Weapon.',
           heroSub:
-            'Assistente desktop cross-platform per il Vibe Coding costruito con Tauri v2, Rust e Ollama. Genera codice in locale gratis oppure usa la catena di montaggio distribuita cifrata E2E.',
+            'Assistente desktop cross-platform & Agent IDE autonomo costruito con Tauri v2, Rust, Monaco e Ollama. Genera codice in locale gratis oppure usa la catena di montaggio distribuita cifrata E2E.',
           manifestoTag: 'Il Manifesto del Sindacato',
           manifestoQuote:
             'Cursor e Copilot affittano la tua intelligenza alle Big Tech, trasformando il tuo codice proprietario nel loro addestramento. SYND è il primo Sindacato di sviluppatori: unisci la potenza idle del tuo hardware alla community, esegui AI locale e distribuita a privacy radicale, e trasforma ogni riga in codice davvero tuo.',
@@ -1416,6 +1516,30 @@
           asm3Title: 'Ricomposizione Finale sul Tuo PC',
           asm3Desc:
             'I pezzi completati tornano etichettati con il loro hash e vengono ricomposti direttamente sul tuo computer. Nessun nodo esterno possiede mai il progetto intero.',
+          agtKicker: 'Agent Mode IDE',
+          agtTitle: 'Agente AI Autonomo su Filesystem con Checkpoint Git',
+          agtSub:
+            'Passa dalla chat Vibe Coding a un IDE Agent locale a 3 pannelli con Monaco Diff Viewer offline, terminale in sandbox e rollback Git istantaneo.',
+          agt1Badge: 'Pannello Sinistro',
+          agt1Title: 'Project Explorer Ricorsivo',
+          agt1Desc:
+            'Apre qualsiasi repository locale (escludendo node_modules, .git, target, dist) evidenziando i file toccati dall’AI in giallo se in attesa o in verde se accettati.',
+          agt2Badge: 'Pannello Centrale',
+          agt2Title: 'Monaco Editor & Diff Viewer Offline',
+          agt2Desc:
+            'Syntax highlighting completo e diff rosso/verde affiancati 100% offline dentro Tauri con bottoni Accept, Reject, Edit Manually e Rollback Checkpoint.',
+          agt3Badge: 'Pannello Destro',
+          agt3Title: 'Chat Multi-Step & Mini-Terminale',
+          agt3Desc:
+            'Supporta approvazione a 2 fasi [Proceed] (Semi-Auto) o modalità Full Auto, comandi rapidi (/read, /run, /undo, /commit, /context) e auto-riparazione errori dei test.',
+          agt4Badge: 'Sandbox di Sicurezza Rust',
+          agt4Title: 'Path Confinati & Whitelist Comandi',
+          agt4Desc:
+            'Ogni lettura/scrittura/cancellazione è confinata alla sola cartella aperta (bloccando traversal .. e scritture dirette in .git). I comandi partono senza shell con whitelist (npm, cargo, node, python, pytest, git) bloccando comandi distruttivi.',
+          agt5Badge: 'Checkpoint & Scala Tier S',
+          agt5Title: 'Commit Git Automatici & Offload P2P',
+          agt5Desc:
+            'Crea automaticamente un commit di checkpoint prima delle modifiche per tornare indietro con un clic. Progetti oltre 4.000 righe o 35 file scalano in E2E ai nodi Tier S della rete.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
@@ -1443,6 +1567,11 @@
           cmpYesE2E: 'Sì (Swarm Cifrato E2E)',
           cmpRow5: 'Guadagna Crediti quando sei Idle',
           cmpYesTier: 'Sì (0.30 – 3.00 SYND/min)',
+          cmpRow6: 'Agente Autonomo su Filesystem + Rollback Git',
+          cmpYesAgent: 'Sì (Monaco Diff Offline + Sandbox)',
+          cmpCloudAgent: 'Agente Cloud',
+          cmpRow7: 'Installer Nativi & Auto-Update con 1 Clic',
+          cmpYesUpd: 'Sì (.dmg / .exe / .AppImage / Git)',
           crdKicker: 'Economia del Sindacato',
           crdTitle: 'Guadagna da Fermo. Spendi Solo se Deleghi.',
           crdSub:
@@ -1459,7 +1588,7 @@
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub:
-            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti.',
+            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Le app standalone (.dmg, setup .exe, .AppImage) si aggiornano direttamente in-app (Release v0.1.14).',
           instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
           instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
           instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',

@@ -73,7 +73,22 @@ function updateDocsIndexVersion(relPath, nextVersion) {
     .replace(
       /(Syndicate AI v)\d+\.\d+\.\d+( · Live Desktop Preview)/g,
       `$1${nextVersion}$2`
+    )
+    .replace(
+      /(Release v)\d+\.\d+\.\d+/g,
+      `$1${nextVersion}`
     );
+  fs.writeFileSync(absPath, updated, 'utf8');
+}
+
+function updateReadmeVersion(relPath, nextVersion) {
+  const absPath = path.join(ROOT_DIR, relPath);
+  if (!fs.existsSync(absPath)) return;
+  const raw = fs.readFileSync(absPath, 'utf8');
+  const updated = raw.replace(
+    /(Latest official release:[^\n]*\(current version \*\*`v)\d+\.\d+\.\d+(`\*\*\))/g,
+    `$1${nextVersion}$2`
+  );
   fs.writeFileSync(absPath, updated, 'utf8');
 }
 
@@ -100,9 +115,10 @@ updateJsonVersion('src-tauri/tauri.conf.json', nextVersion);
 updateCargoTomlVersion('src-tauri/Cargo.toml', nextVersion);
 updateDocsIndexVersion('docs/index.html', nextVersion);
 updateSocialPreviewVersion('docs/social-preview-template.html', nextVersion);
+updateReadmeVersion('README.md', nextVersion);
 
 console.log(`[Syndicate AI] Versione aggiornata: ${currentVersion} -> ${nextVersion}`);
 console.log(
-  '[Syndicate AI] File aggiornati: package.json, server/package.json, npm-cli/package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml, docs/index.html, docs/social-preview-template.html'
+  '[Syndicate AI] File aggiornati: package.json, server/package.json, npm-cli/package.json, src-tauri/tauri.conf.json, src-tauri/Cargo.toml, README.md, docs/index.html, docs/social-preview-template.html'
 );
 
