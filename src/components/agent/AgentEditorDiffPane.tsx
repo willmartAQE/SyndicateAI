@@ -2,9 +2,12 @@ import React, { useMemo, useState } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import {
   Check,
+  Copy,
+  Download,
   Edit3,
   FileCode2,
   FilePlus2,
+  FolderOpen,
   GitCommit,
   RotateCcw,
   Save,
@@ -12,8 +15,10 @@ import {
   X,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
+import { saveCodeFile } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
 import { inferMonacoLanguage } from '../../utils/agentActions';
+import { getFilenameForLanguage } from '../../utils/codeExtractor';
 import { ensureMonacoConfigured } from '../../utils/monacoSetup';
 
 ensureMonacoConfigured();
@@ -37,6 +42,12 @@ export const AgentEditorDiffPane: React.FC = () => {
     agentOpenedFile,
     agentPendingChanges,
     agentIsBusy,
+    codeBlocks,
+    activeCodeBlockId,
+    editableCode,
+    isGenerating,
+    streamingContent,
+    openAgentProject,
     selectAgentFile,
     closeAgentTab,
     saveManualAgentFile,
@@ -44,9 +55,12 @@ export const AgentEditorDiffPane: React.FC = () => {
     rejectAgentFileChange,
     acceptAllAgentChanges,
     rollbackAgentCheckpoint,
+    setActiveCodeBlock,
+    setEditableCode,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].agent;
+  const tc = TRANSLATIONS[language].codeViewer;
   const activePath = agentSelectedFilePath;
   const pending = activePath ? agentPendingChanges[activePath] : undefined;
   const pendingCount = Object.values(agentPendingChanges).filter(
@@ -57,6 +71,9 @@ export const AgentEditorDiffPane: React.FC = () => {
   const [manualModesByPath, setManualModesByPath] = useState<Record<string, boolean>>({});
   const [draftsByPath, setDraftsByPath] = useState<Record<string, string>>({});
   const [savedNoticePath, setSavedNoticePath] = useState<string | null>(null);
+  const [scratchCopied, setScratchCopied] = useState(false);
+  const [scratchSavedPath, setScratchSavedPath] = useState<string | null>(null);
+  const [scratchSaveError, setScratchSaveError] = useState<string | null>(null);
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
@@ -70,6 +87,31 @@ export const AgentEditorDiffPane: React.FC = () => {
     }
     return dups;
   }, [agentOpenTabs]);
+
+  const activeScratchBlock = useMemo(
+    () =>
+      codeBlocks.find((b) => b.id === activeCodeBlockId) ||
+      codeBlocks[codeBlocks.length - 1] ||
+      null,
+    [codeBlocks, activeCodeBlockId]
+  );
+
+  const scratchCode = editableCode || activeScratchBlock?.code || '';
+  const scratchLang = activeScratchBlock?.language || 'plaintext';
+  const scratchMonacoLang =
+    scratchLang === 'plaintext' && activeScratchBlock?.filenameHint
+      ? inferMonacoLanguage(activeScratchBlock.filenameHint)
+      : scratchLang === 'ts'
+        ? 'typescript'
+        : scratchLang === 'js'
+          ? 'javascript'
+          : scratchLang === 'py'
+            ? 'python'
+            : scratchLang === 'rs'
+              ? 'rust'
+              : scratchLang;
+  const scratchFilename =
+    activeScratchBlock?.filenameHint || getFilenameForLanguage(scratchLang, 0);
 
   const activeOpened = activePath
     ? agentOpenedFiles[activePath] ?? (agentOpenedFile?.relativePath === activePath ? agentOpenedFile : undefined)
@@ -124,14 +166,160 @@ export const AgentEditorDiffPane: React.FC = () => {
     closeAgentTab(tabPath);
   };
 
+  const handleCopyScratch = async () => {
+    if (!scratchCode) return;
+    try {
+      await navigator.clipboard.writeText(scratchCode);
+      setScratchCopied(true);
+      window.setTimeout(() => setScratchCopied(false), 1800);
+    } catch {
+      // Ignora errori clipboard
+    }
+  };
+
+  const handleSaveScratch = async () => {
+    if (!scratchCode) return;
+    setScratchSaveError(null);
+    try {
+      const saved = await saveCodeFile(scratchCode, scratchFilename);
+      if (saved) {
+        setScratchSavedPath(saved);
+        window.setTimeout(() => setScratchSavedPath(null), 2500);
+      }
+    } catch (err) {
+      setScratchSaveError(err instanceof Error ? err.message : tc.saveError);
+      window.setTimeout(() => setScratchSaveError(null), 3000);
+    }
+  };
+
+  // Modalità Scratchpad unificata quando nessuna cartella progetto è aperta
   if (!agentProjectOverview) {
+    if (codeBlocks.length === 0 && !isGenerating && !streamingContent) {
+      return (
+        <main className="flex h-full flex-col items-center justify-center bg-[#0b0f19] px-6 text-center">
+          <FilePlus2 className="mb-3 h-10 w-10 text-cyan-400/60" />
+          <h3 className="text-sm font-bold text-slate-100">{t.scratchpadEmptyTitle}</h3>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+            {t.scratchpadEmptyDesc}
+          </p>
+          <button
+            type="button"
+            onClick={() => void openAgentProject()}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            {t.openProjectCta}
+          </button>
+        </main>
+      );
+    }
+
     return (
-      <main className="flex h-full flex-col items-center justify-center bg-[#0b0f19] px-6 text-center">
-        <FilePlus2 className="mb-3 h-10 w-10 text-cyan-400/60" />
-        <h3 className="text-sm font-bold text-slate-100">{t.editorEmptyProjectTitle}</h3>
-        <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-          {t.editorEmptyProjectDesc}
-        </p>
+      <main className="flex h-full min-w-0 flex-col bg-[#0b0f19]">
+        {/* Multi-Tab Snippet Bar */}
+        {codeBlocks.length > 0 && (
+          <div className="flex items-center overflow-x-auto border-b border-slate-800/80 bg-[#060911]">
+            {codeBlocks.map((blk, idx) => {
+              const isActive =
+                blk.id === activeScratchBlock?.id ||
+                (!activeScratchBlock && idx === codeBlocks.length - 1);
+              const label = blk.filenameHint || `snippet-${idx + 1}.${blk.language || 'txt'}`;
+              return (
+                <button
+                  key={blk.id}
+                  type="button"
+                  onClick={() => setActiveCodeBlock(blk.id)}
+                  className={`flex max-w-[200px] shrink-0 items-center gap-1.5 border-r border-slate-800/80 px-3 py-1.5 text-[11px] transition ${
+                    isActive
+                      ? 'border-b-2 border-b-cyan-400 bg-[#0b0f19] font-semibold text-slate-100'
+                      : 'text-slate-400 hover:bg-slate-900/70 hover:text-slate-200'
+                  }`}
+                >
+                  <FileCode2
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isActive ? 'text-cyan-400' : 'text-slate-500'
+                    }`}
+                  />
+                  <span className="truncate font-mono">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Header Scratchpad Monaco */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-xs font-semibold text-slate-100">
+              {activeScratchBlock ? scratchFilename : tc.emptyTitle}
+            </span>
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
+              {scratchMonacoLang}
+            </span>
+            {isGenerating && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                {tc.streamingBadge}
+              </span>
+            )}
+            {scratchSavedPath && (
+              <span className="truncate text-[11px] font-semibold text-emerald-300">
+                {scratchSavedPath}
+              </span>
+            )}
+            {scratchSaveError && (
+              <span className="text-[11px] text-rose-300">{scratchSaveError}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyScratch()}
+              disabled={!scratchCode}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+            >
+              {scratchCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  {tc.copied}
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  {tc.copy}
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveScratch()}
+              disabled={!scratchCode}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {tc.save}
+            </button>
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1">
+          <Editor
+            key={`scratch-${activeScratchBlock?.id || 'live'}`}
+            height="100%"
+            theme="vs-dark"
+            language={scratchMonacoLang}
+            value={scratchCode || streamingContent}
+            onChange={(val) => setEditableCode(val ?? '')}
+            options={{
+              minimap: { enabled: false },
+              fontSize: 12,
+              wordWrap: 'on',
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+            }}
+          />
+        </div>
       </main>
     );
   }
@@ -249,7 +437,6 @@ export const AgentEditorDiffPane: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Azioni su singola modifica pendente */}
           {pending && pending.status === 'pending' && !manualMode && (
             <>
               <button
@@ -283,7 +470,6 @@ export const AgentEditorDiffPane: React.FC = () => {
             </>
           )}
 
-          {/* Modifica manuale / Save */}
           {(!pending || pending.status !== 'pending' || manualMode) &&
             pending?.action !== 'delete' && (
               <button
@@ -307,7 +493,6 @@ export const AgentEditorDiffPane: React.FC = () => {
             </button>
           )}
 
-          {/* Azioni globali di commit/rollback */}
           {changesCount > 0 && (
             <>
               <button

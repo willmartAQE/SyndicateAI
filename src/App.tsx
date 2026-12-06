@@ -2,20 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
-  Bot,
-  Code2,
   Cpu,
   Download,
   ExternalLink,
   Globe,
+  Power,
   RefreshCw,
   Settings,
 } from 'lucide-react';
 import { AgentWorkspace } from './components/agent/AgentWorkspace';
-import { ChatInterface } from './components/ChatInterface';
-import { CodeViewer } from './components/CodeViewer';
 import { EngineRecommendationCard } from './components/EngineRecommendationCard';
-import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { TutorialModal } from './components/TutorialModal';
@@ -41,6 +37,7 @@ export const App: React.FC = () => {
     nodeId,
     authToken,
     isSharing,
+    isTogglingShare,
     credits,
     tier,
     setLanguage,
@@ -57,8 +54,6 @@ export const App: React.FC = () => {
     setSettingsOpen,
     engineRecommendation,
     applyEngineInstallProgress,
-    workspaceMode,
-    setWorkspaceMode,
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
@@ -251,38 +246,21 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottone centrale Tutorial & Manifesto + selettore modalità + alert aggiornamento */}
+        {/* Bottone centrale Sharing rapido + Tutorial & Manifesto + alert aggiornamento */}
         <div className="justify-self-center flex items-center gap-2">
-          <div
-            className="inline-flex items-center rounded-full border border-slate-800 bg-slate-900 p-0.5 text-[11px]"
-            role="group"
-            aria-label="Workspace mode switcher"
+          <button
+            type="button"
+            disabled={isTogglingShare}
+            onClick={() => void toggleSharingMode()}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:opacity-60 ${
+              isSharing
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.22)] hover:bg-emerald-500/30'
+                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('vibe')}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold transition ${
-                workspaceMode === 'vibe'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Code2 className="h-3 w-3" />
-              <span>{t.header.vibeModeBtn}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('agent')}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold transition ${
-                workspaceMode === 'agent'
-                  ? 'bg-violet-500 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Bot className="h-3 w-3" />
-              <span>{t.header.agentModeBtn}</span>
-            </button>
-          </div>
+            <Power className="h-3 w-3" />
+            <span>{isSharing ? t.agent.headerShareOn : t.agent.headerShareOff}</span>
+          </button>
 
           <button
             type="button"
@@ -448,22 +426,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Workspace a 3 colonne: Vibe Coding classico oppure Agent Mode su filesystem */}
-      {workspaceMode === 'agent' ? (
-        <AgentWorkspace />
-      ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_1fr_310px] xl:grid-cols-[380px_1fr_340px]">
-          <div className="min-h-0 overflow-hidden">
-            <ChatInterface />
-          </div>
-          <div className="min-h-0 overflow-hidden">
-            <CodeViewer />
-          </div>
-          <div className="hidden min-h-0 overflow-hidden lg:block">
-            <NetworkPanel />
-          </div>
-        </div>
-      )}
+      {/* Workspace Unificato Agent-First a 3 colonne (Chat + Scratchpad + Explorer/Diff/Terminale/Rete SYND) */}
+      <AgentWorkspace />
 
       {/* Modale Impostazioni */}
       <SettingsModal />

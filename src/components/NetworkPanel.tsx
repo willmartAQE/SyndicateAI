@@ -35,7 +35,7 @@ function formatSettlementCredits(amount: number): string {
   return amount >= 0.01 ? amount.toFixed(2) : amount.toFixed(4);
 }
 
-export const NetworkPanel: React.FC = () => {
+export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const {
     language,
     nodeId,
@@ -63,32 +63,38 @@ export const NetworkPanel: React.FC = () => {
   const liveLeaderboard = leaderboard.filter((entry) => entry.isOnline);
 
   return (
-    <aside className="flex h-full flex-col border-l border-slate-800/80 bg-slate-900/60">
-      {/* Header stato rete */}
-      <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
-            <Share2 className="h-4 w-4" />
+    <aside
+      className={`flex h-full flex-col ${
+        compact ? 'bg-[#050811]' : 'border-l border-slate-800/80 bg-slate-900/60'
+      }`}
+    >
+      {/* Header stato rete (nascosto in vista tab compatta dentro Agent Mode) */}
+      {!compact && (
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <Share2 className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
+              <p className="text-[11px] text-slate-400">
+                {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
-            <p className="text-[11px] text-slate-400">
-              {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
-            </p>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => void refreshLeaderboard()}
+            title={t.refreshTooltip}
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          onClick={() => void refreshLeaderboard()}
-          title={t.refreshTooltip}
-          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
-      </div>
-
-      <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+      <div className={`flex-1 space-y-3 overflow-y-auto ${compact ? 'p-2.5' : 'p-4'}`}>
         {/* Card Crediti SYND in tempo reale */}
         <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-900 to-cyan-500/10 p-4">
           <div className="flex items-center justify-between">

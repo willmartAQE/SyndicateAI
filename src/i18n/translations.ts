@@ -317,6 +317,15 @@ export interface TranslationDict {
     closeTabTooltip: string;
     terminalErrorsHeader: string;
     fixErrorWithAi: string;
+    scratchpadSnippetsTitle: string;
+    openProjectCta: string;
+    scratchpadEmptyTitle: string;
+    scratchpadEmptyDesc: string;
+    chatScratchpadModeBadge: string;
+    terminalTab: string;
+    networkTab: string;
+    headerShareOn: string;
+    headerShareOff: string;
   };
 }
 
@@ -721,6 +730,16 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       closeTabTooltip: 'Chiudi tab',
       terminalErrorsHeader: 'Errori rilevati (clicca per inviare all’Agent AI):',
       fixErrorWithAi: 'Risolvi con AI →',
+      scratchpadSnippetsTitle: 'Snippet Chat Live',
+      openProjectCta: 'Apri Cartella Progetto',
+      scratchpadEmptyTitle: 'Chat libera o Progetto Locale — tutto in Agent Mode',
+      scratchpadEmptyDesc:
+        'Scrivi subito un prompt nella chat a destra per generare codice nel Monaco Editor (anche via Deep Loop & Swarm) oppure apri una cartella progetto per modifiche autonome con diff e checkpoint Git.',
+      chatScratchpadModeBadge: 'Chat / Scratchpad',
+      terminalTab: 'Terminale',
+      networkTab: 'Rete SYND',
+      headerShareOn: 'Condivisione Attiva',
+      headerShareOff: 'Condividi GPU',
     },
   },
   en: {
@@ -1123,6 +1142,16 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       closeTabTooltip: 'Close tab',
       terminalErrorsHeader: 'Detected errors (click to send to AI Agent):',
       fixErrorWithAi: 'Fix with AI →',
+      scratchpadSnippetsTitle: 'Live Chat Snippets',
+      openProjectCta: 'Open Project Folder',
+      scratchpadEmptyTitle: 'Quick Chat or Local Project — Unified Agent Mode',
+      scratchpadEmptyDesc:
+        'Start typing a prompt in the chat on the right to stream code into Monaco (including Deep Loop & Swarm), or open a project folder for autonomous filesystem edits, diffs, and Git checkpoints.',
+      chatScratchpadModeBadge: 'Chat / Scratchpad',
+      terminalTab: 'Terminal',
+      networkTab: 'SYND Network',
+      headerShareOn: 'Sharing ON',
+      headerShareOff: 'Share GPU',
     },
   },
 };

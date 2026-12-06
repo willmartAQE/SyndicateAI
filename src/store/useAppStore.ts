@@ -451,7 +451,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   isSettingsOpen: false,
   networkError: null,
 
-  workspaceMode: 'vibe',
+  workspaceMode: 'agent',
   agentPermissionMode: 'semi-auto',
   agentProjectOverview: null,
   agentProjectContext: null,
@@ -492,7 +492,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setActiveWorkerJobs: (count: number) => set({ activeWorkerJobs: count }),
 
   stopGeneration: async () => {
-    set({ isCancelled: true });
+    set({
+      isCancelled: true,
+      agentIsBusy: false,
+      agentStatusText: null,
+      agentStreamingText: '',
+    });
     await Promise.all([
       cancelGeneration(),
       syndNetworkClient.cancelActiveRemoteTask(),
@@ -2261,7 +2266,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   sendAgentPrompt: async (prompt: string) => {
     const trimmed = prompt.trim();
-    if (!trimmed || get().agentIsBusy) return;
+    if (!trimmed || get().agentIsBusy || get().isGenerating) return;
 
     const {
       language,
@@ -2277,6 +2282,44 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       agentPermissionMode,
     } = get();
 
+    // Supporta `/open` anche senza progetto aperto
+    if (trimmed.toLowerCase().startsWith('/open')) {
+      const targetArg = trimmed.slice(5).trim() || undefined;
+      await get().openAgentProject(targetArg);
+      return;
+    }
+
+    // Modalita' Chat / Scratchpad libera quando nessun progetto e' ancora aperto:
+    // usa l'intero engine chat + Deep Loop + Distributed Swarm + Monaco live nel pannello centrale.
+    if (!agentProjectOverview) {
+      if (/^\/(read|run|undo|commit|context)\b/i.test(trimmed)) {
+        set((state) => ({
+          messages: [
+            ...state.messages,
+            {
+              id: `u-${Date.now()}`,
+              role: 'user',
+              content: trimmed,
+              timestamp: Date.now(),
+            },
+            {
+              id: `sys-${Date.now() + 1}`,
+              role: 'assistant',
+              content:
+                language === 'en'
+                  ? 'Open a project folder first (**Open Project** or `/open`) to use filesystem/Git slash commands.'
+                  : 'Apri prima una cartella di progetto (**Apri Progetto** oppure `/open`) per usare i comandi filesystem/Git.',
+              timestamp: Date.now(),
+              isError: true,
+            },
+          ],
+        }));
+        return;
+      }
+      await get().sendPrompt(trimmed);
+      return;
+    }
+
     const userMsg: AgentChatMessage = {
       id: `agent-u-${Date.now()}`,
       role: 'user',
@@ -2284,25 +2327,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       timestamp: Date.now(),
     };
     set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
-
-    if (!agentProjectOverview) {
-      set((state) => ({
-        agentMessages: [
-          ...state.agentMessages,
-          {
-            id: `agent-err-${Date.now()}`,
-            role: 'assistant',
-            content:
-              language === 'en'
-                ? 'Open a project folder first using the **Open Project** button on the left panel.'
-                : 'Apri prima una cartella di progetto usando il pulsante **Apri Progetto** nel pannello sinistro.',
-            timestamp: Date.now(),
-            isError: true,
-          },
-        ],
-      }));
-      return;
-    }
 
     // Gestione Slash Commands rapidi (/read, /run, /undo, /commit, /context)
     if (trimmed.startsWith('/')) {

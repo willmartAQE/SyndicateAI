@@ -118,9 +118,12 @@ export const AgentFileExplorer: React.FC = () => {
     agentPendingChanges,
     agentIsBusy,
     agentIsRefreshing,
+    codeBlocks,
+    activeCodeBlockId,
     openAgentProject,
     refreshAgentProjectTree,
     selectAgentFile,
+    setActiveCodeBlock,
     acceptAllAgentChanges,
     rollbackAgentCheckpoint,
   } = useAppStore();
@@ -226,23 +229,59 @@ export const AgentFileExplorer: React.FC = () => {
         </div>
       )}
 
-      {/* Albero file o stato vuoto */}
+      {/* Albero file, snippet Scratchpad o stato vuoto */}
       <div className="flex-1 overflow-y-auto px-1.5 py-2">
         {!agentProjectOverview ? (
-          <div className="flex h-full flex-col items-center justify-center px-4 text-center">
-            <FolderOpen className="mb-2 h-8 w-8 text-cyan-400/70" />
-            <p className="text-xs font-semibold text-slate-200">{t.emptyExplorerTitle}</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-              {t.emptyExplorerDesc}
-            </p>
-            <button
-              type="button"
-              onClick={() => void openAgentProject()}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              {t.openProject}
-            </button>
+          <div className="flex h-full flex-col">
+            {codeBlocks.length > 0 && (
+              <div className="mb-3 space-y-1 border-b border-slate-800/80 pb-3">
+                <p className="px-2 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                  {t.scratchpadSnippetsTitle} ({codeBlocks.length})
+                </p>
+                {codeBlocks.map((blk, idx) => {
+                  const isActive =
+                    blk.id === activeCodeBlockId ||
+                    (!activeCodeBlockId && idx === codeBlocks.length - 1);
+                  const label = blk.filenameHint || `snippet-${idx + 1}.${blk.language || 'txt'}`;
+                  return (
+                    <button
+                      key={blk.id}
+                      type="button"
+                      onClick={() => setActiveCodeBlock(blk.id)}
+                      className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs transition ${
+                        isActive
+                          ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-500/40'
+                          : 'text-slate-300 hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                        <span className="truncate font-mono">{label}</span>
+                      </span>
+                      <span className="shrink-0 rounded bg-slate-800 px-1 text-[9px] uppercase text-slate-400">
+                        {blk.language}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+              <FolderOpen className="mb-2 h-8 w-8 text-cyan-400/70" />
+              <p className="text-xs font-semibold text-slate-200">{t.emptyExplorerTitle}</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                {t.emptyExplorerDesc}
+              </p>
+              <button
+                type="button"
+                onClick={() => void openAgentProject()}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {t.openProject}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-0.5">

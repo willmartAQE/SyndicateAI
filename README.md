@@ -137,13 +137,13 @@ User Prompt
 6. **Automatic Hardware Tiering (S / A / B / C) & Node Profile**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network, with your hardware summary and node profile available under **Settings → Profile**.
 7. **Sharing Mode & Tiered "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **3.00 (Tier S) / 1.80 (Tier A) / 0.60 (Tier B) / 0.30 (Tier C) SYND Credits per minute** (`60 × TF`) persisted in SQLite.
 8. **Live-Only Leaderboard**: Real-time anonymous online node rankings synchronized over WebSocket and HTTP.
-9. **Autonomous Filesystem Agent Mode**: Switch from Vibe Coding to a full 3-panel IDE Agent with recursive Project Explorer, offline Monaco Editor + red/green Diff Viewer, integrated sandboxed Mini-Terminal, automatic Git checkpoints/rollback, slash commands (`/read`, `/run`, `/undo`, `/commit`, `/context`), and P2P Tier S offloading.
+9. **Unified Agent-First IDE (Scratchpad Chat + Autonomous Filesystem Agent)**: Start chatting immediately without opening a folder (with live Monaco code tabs, Deep Loop, and Distributed Assembly-Line Swarm) or open any project directory for a 3-panel IDE with recursive Project Explorer, offline Monaco Editor + red/green Diff Viewer, integrated sandboxed Mini-Terminal with clickable error-to-AI autofix, embedded `SYND Network` drawer, automatic Git checkpoints/rollback, slash commands (`/open`, `/read`, `/run`, `/undo`, `/commit`, `/context`), and P2P Tier S offloading.
 
 ---
 
 ## Agent Mode (Autonomous Filesystem Coding Agent)
 
-Toggle **Agent Mode** in the top bar to work directly on any local project repository in full safety:
+Syndicate AI launches directly into the unified **3-Panel Agent Workspace** — ready for instant Scratchpad coding prompts even before opening a folder, and seamlessly switching to full repository editing once a project is opened:
 
 ### 3-Panel Agent Workspace
 - **Left Panel — Project Explorer**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), and highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**).
@@ -190,7 +190,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.16`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.18`**).
 
 ### Download Prebuilt Installers
 
@@ -656,20 +656,19 @@ SyndicateAI/
 │   │   ├── monacoSetup.ts                 # Offline Monaco Web Workers setup for Tauri WebView
 │   │   ├── agentPrompt.ts                 # Agent Mode System Prompt & plan/execution prompt builders
 │   │   ├── agentActions.ts                # Deterministic tool-call & plan parser + language inference
+│   │   ├── terminalErrors.ts              # Sandbox terminal error extractor for click-to-AI fixing
 │   │   ├── nodeIdentity.ts                # Local ECDSA P-256 identity & request signing
 │   │   ├── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
 │   │   └── taskAssemblyLine.ts            # SHA-256 task hashing, Foreman blueprint & local reassembly
 │   └── components/
-│       ├── agent/                         # 3-panel Autonomous Filesystem Agent Mode UI
+│       ├── agent/                         # Unified 3-panel Agent Mode + Scratchpad + Network UI
 │       │   ├── AgentWorkspace.tsx
 │       │   ├── AgentFileExplorer.tsx
 │       │   ├── AgentEditorDiffPane.tsx
 │       │   └── AgentChatTerminalPane.tsx
 │       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
 │       ├── EngineRecommendationCard.tsx   # Tech-Noir hardware-matched engine advisor & streaming installer
-│       ├── ChatInterface.tsx              # Left sidebar: prompts, Deep Loop, routing & Swarm controls
-│       ├── CodeViewer.tsx                 # Center panel: syntax highlighting, live edit & native Save dialog
-│       ├── NetworkPanel.tsx               # Right sidebar: SYND Credits, Live Power & Leaderboard
+│       ├── NetworkPanel.tsx               # Embedded SYND Credits, Live Power & Leaderboard panel
 │       └── SettingsModal.tsx              # Settings modal (Language, Ollama, Server URL, Sharing, Profile)
 ├── src-tauri/                             # Native Rust backend (Tauri v2)
 │   ├── Cargo.toml
