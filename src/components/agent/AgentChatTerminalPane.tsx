@@ -12,7 +12,6 @@ import {
   Play,
   Repeat,
   Send,
-  Share2,
   Shield,
   Square,
   Terminal,
@@ -30,7 +29,6 @@ import {
   formatModelOptionLabel,
 } from '../../utils/modelAvailability';
 import { extractTerminalErrors, TerminalErrorItem } from '../../utils/terminalErrors';
-import { NetworkPanel } from '../NetworkPanel';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -64,7 +62,6 @@ export const AgentChatTerminalPane: React.FC = () => {
     leaderboard,
     nodeId,
     isSharing,
-    credits,
     ollamaStatus,
     routingMode,
     deepLoopLevel,
@@ -98,32 +95,12 @@ export const AgentChatTerminalPane: React.FC = () => {
 
   const [chatInput, setChatInput] = useState('');
   const [cmdInput, setCmdInput] = useState('');
-  const [bottomTab, setBottomTab] = useState<'terminal' | 'network'>(
-    agentProjectOverview ? 'terminal' : 'network'
-  );
   const chatEndRef = useRef<HTMLDivElement>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const lastModelRefreshRef = useRef<number>(0);
-  const prevTerminalCountRef = useRef<number>(agentTerminalHistory.length);
-  const prevProjectRootRef = useRef<string | null>(agentProjectOverview?.projectRoot ?? null);
 
   const isBusy = agentIsBusy || isGenerating;
   const hasProject = Boolean(agentProjectOverview);
-
-  useEffect(() => {
-    const currentRoot = agentProjectOverview?.projectRoot ?? null;
-    if (currentRoot && currentRoot !== prevProjectRootRef.current) {
-      setBottomTab('terminal');
-    }
-    prevProjectRootRef.current = currentRoot;
-  }, [agentProjectOverview]);
-
-  useEffect(() => {
-    if (agentTerminalHistory.length > prevTerminalCountRef.current) {
-      setBottomTab('terminal');
-    }
-    prevTerminalCountRef.current = agentTerminalHistory.length;
-  }, [agentTerminalHistory.length]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -137,10 +114,8 @@ export const AgentChatTerminalPane: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (bottomTab === 'terminal') {
-      terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [agentTerminalHistory, bottomTab]);
+    terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [agentTerminalHistory]);
 
   const totalTerminalErrors = useMemo(
     () =>
@@ -763,58 +738,25 @@ export const AgentChatTerminalPane: React.FC = () => {
         </div>
       </form>
 
-      {/* Tray Inferiore Integrata: [ Mini-Terminale | Rete SYND & Sharing ] */}
+      {/* Mini-Terminale Sandbox (Whitelist) */}
       <div className="flex min-h-0 flex-[2] flex-col border-t border-slate-800 bg-[#050811]">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-2.5 py-1">
-          <div className="inline-flex items-center gap-1 rounded bg-slate-900 p-0.5">
-            <button
-              type="button"
-              onClick={() => setBottomTab('terminal')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition ${
-                bottomTab === 'terminal'
-                  ? 'bg-slate-800 text-emerald-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Terminal className="h-3 w-3" />
-              <span>{t.terminalTab}</span>
-              {totalTerminalErrors > 0 && (
-                <span className="rounded bg-rose-500/25 px-1 text-[9px] font-bold text-rose-300">
-                  {totalTerminalErrors}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setBottomTab('network')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold transition ${
-                bottomTab === 'network'
-                  ? 'bg-slate-800 text-cyan-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Share2 className="h-3 w-3" />
-              <span>{t.networkTab}</span>
-              {isSharing && (
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-              )}
-            </button>
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-2.5 py-1.5">
+          <div className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
+            <Terminal className="h-3 w-3" />
+            <span>{t.terminalTitle}</span>
+            {totalTerminalErrors > 0 && (
+              <span className="rounded bg-rose-500/25 px-1 text-[9px] font-bold text-rose-300">
+                {totalTerminalErrors}
+              </span>
+            )}
           </div>
 
           <span className="truncate font-mono text-[9px] text-slate-500">
-            {bottomTab === 'terminal'
-              ? t.terminalWhitelistNote
-              : `${credits.toFixed(4)} SYND`}
+            {t.terminalWhitelistNote}
           </span>
         </div>
 
-        {bottomTab === 'network' ? (
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <NetworkPanel compact />
-          </div>
-        ) : (
-          <>
-            <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5 font-mono text-[11px]">
+        <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5 font-mono text-[11px]">
               {agentTerminalHistory.length === 0 ? (
                 <p className="text-slate-500">{t.terminalEmpty}</p>
               ) : (
@@ -908,8 +850,6 @@ export const AgentChatTerminalPane: React.FC = () => {
                 Run
               </button>
             </form>
-          </>
-        )}
       </div>
     </aside>
   );
