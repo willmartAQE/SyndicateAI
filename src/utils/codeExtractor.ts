@@ -63,6 +63,8 @@ export function extractCodeBlocks(markdown: string, messageId = 'stream'): CodeB
   while ((match = closedRegex.exec(markdown)) !== null) {
     const language = normalizeLanguage(match[1]);
     const code = match[2].replace(/\n$/, '');
+    lastMatchedEnd = match.index + match[0].length;
+    if (!code.trim()) continue;
     const index = blocks.length;
 
     blocks.push({
@@ -71,14 +73,12 @@ export function extractCodeBlocks(markdown: string, messageId = 'stream'): CodeB
       code,
       filenameHint: getFilenameForLanguage(language, index),
     });
-
-    lastMatchedEnd = match.index + match[0].length;
   }
 
   // Controlla se esiste un blocco di codice attualmente aperto in streaming
   const remainder = markdown.slice(lastMatchedEnd);
   const openMatch = remainder.match(/```([a-zA-Z0-9_+-]*)\n([\s\S]*)$/);
-  if (openMatch) {
+  if (openMatch && openMatch[2].trim()) {
     const language = normalizeLanguage(openMatch[1]);
     const code = openMatch[2];
     const index = blocks.length;
@@ -92,6 +92,19 @@ export function extractCodeBlocks(markdown: string, messageId = 'stream'): CodeB
   }
 
   return blocks;
+}
+
+/**
+ * Ritorna true solo se il testo contiene codice o prose non vuoti
+ * (scarta output composti esclusivamente da blocchi ``` vuoti).
+ */
+export function hasUsableCodeOrText(markdown: string): boolean {
+  if (!markdown) return false;
+  const cleaned = markdown
+    .replace(/```[a-zA-Z0-9_+-]*\s*```/g, '')
+    .replace(/```[a-zA-Z0-9_+-]*\s*$/g, '')
+    .trim();
+  return cleaned.length > 0;
 }
 
 /**

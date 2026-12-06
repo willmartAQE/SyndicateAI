@@ -17,7 +17,7 @@ import {
   SharingStatus,
   TaskSettlement,
 } from '../types';
-import { calculateLocalTier } from '../utils/codeExtractor';
+import { calculateLocalTier, hasUsableCodeOrText } from '../utils/codeExtractor';
 
 // Verifica se l'app e' eseguita dentro il runtime nativo Tauri v2 o nel browser
 export function isTauriRuntime(): boolean {
@@ -339,7 +339,7 @@ export async function executeWorkerTask(
     browserWorkerAbortControllers.delete(jobId);
   }
 
-  if (!fullResponse.trim()) {
+  if (!hasUsableCodeOrText(fullResponse)) {
     throw new Error(
       `Il modello '${targetModel}' non ha prodotto alcuna risposta visibile.`
     );
@@ -535,7 +535,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     browserAbortController = null;
   }
 
-  if (!fullResponse.trim()) {
+  if (!hasUsableCodeOrText(fullResponse)) {
     throw new Error(`Il modello '${targetModel}' non ha prodotto alcuna risposta visibile.`);
   }
 

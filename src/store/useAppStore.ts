@@ -80,7 +80,11 @@ import {
   parseAgentPlanResponse,
   parseAgentToolActions,
 } from '../utils/agentActions';
-import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
+import {
+  calculateLocalTier,
+  extractCodeBlocks,
+  hasUsableCodeOrText,
+} from '../utils/codeExtractor';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
@@ -1060,7 +1064,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           canRunLocalOllama &&
           (remoteWorkerCount === 0 ||
             bestFastRemoteSpeed === 0 ||
-            localEffectiveSpeed >= bestFastRemoteSpeed / 8);
+            localEffectiveSpeed >= Math.max(3.0, bestFastRemoteSpeed / 25));
+
+        const viableFastRemoteCount = canRunLocalOllama
+          ? fastRemoteWorkers.filter(
+              (w) => getEffectiveWorkerSpeed(w) >= Math.max(3.0, localEffectiveSpeed * 0.85)
+            ).length
+          : fastRemoteWorkerCount;
 
         const preferFastRemotePlanner =
           remoteWorkerCount > 0 &&
@@ -1133,7 +1143,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 maxTokens: 1536,
                 numCtx: 2048,
                 phase: 'draft',
-                hasAlternativeWorker: remoteWorkerCount > 1,
+                hasAlternativeWorker: canRunLocalOllama
+                  ? viableFastRemoteCount > 1
+                  : remoteWorkerCount > 1,
                 modelStrategy: 'best-fit',
                 emitStream: true,
               onAssigned: (info) => {
@@ -1162,7 +1174,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
             directText = directRes.fullResponse;
-            if (!directText.trim()) {
+            if (!hasUsableCodeOrText(directText)) {
               throw new Error('Il nodo remoto ha restituito una risposta vuota.');
             }
             if (directRes.settlement) {
@@ -1273,7 +1285,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: 520,
               numCtx: 2048,
               phase: 'planning' as unknown as 'draft',
-              hasAlternativeWorker: remoteWorkerCount > 1,
+              hasAlternativeWorker: canRunLocalOllama
+                ? viableFastRemoteCount > 1
+                : remoteWorkerCount > 1,
               modelStrategy: 'best-fit',
               emitStream: false,
               onAssigned: (info) => {
@@ -1834,7 +1848,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: 1536,
               numCtx: synthCtx,
               phase: 'synthesize',
-              hasAlternativeWorker: remoteWorkerCount > 1,
+              hasAlternativeWorker: canRunLocalOllama
+                ? viableFastRemoteCount > 1
+                : remoteWorkerCount > 1,
               modelStrategy: 'best-fit',
               emitStream: true,
               onAssigned: (info) => {
@@ -2044,7 +2060,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           }
 
-          if (!remoteRes.fullResponse.trim()) {
+          if (!hasUsableCodeOrText(remoteRes.fullResponse)) {
             throw new Error('Il nodo remoto ha restituito una risposta vuota.');
           }
 
@@ -2057,9 +2073,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             models.length > 0
           ) {
             usedLocal = true;
-            const fallbackLocalModel = localModelAvailable
-              ? selectedModel
-              : models[0]?.name || selectedModel;
+            const fallbackLocalModel =
+              resolveBestFitModelForHardware({
+                installedModels: models.map((m) => m.name),
+                gpuVramGb: get().hardwareSpecs?.gpuVramGb || 0,
+                preferredModel: selectedModel,
+              }) ||
+              (localModelAvailable
+                ? selectedModel
+                : models[0]?.name || selectedModel);
             resolvedModelName = fallbackLocalModel;
             return generateCode({
               prompt: opts.passPrompt,

@@ -21,6 +21,7 @@ import {
   executeWorkerTask,
   WorkerJobChunkPayload,
 } from './tauriBridge';
+import { hasUsableCodeOrText } from '../utils/codeExtractor';
 
 export interface WorkerCapabilities {
   nodeId: string | null;
@@ -834,7 +835,7 @@ class SyndNetworkClient {
         fullResponse = decrypted.fullResponse || '';
       }
 
-      if (!fullResponse.trim()) {
+      if (!hasUsableCodeOrText(fullResponse)) {
         throw new Error('Il nodo remoto ha restituito una risposta vuota.');
       }
 
@@ -1238,7 +1239,10 @@ class SyndNetworkClient {
         });
       }
 
-      if (finalResults.length > 0 && finalResults.every((r) => !r.fullResponse.trim())) {
+      if (
+        finalResults.length > 0 &&
+        finalResults.every((r) => !hasUsableCodeOrText(r.fullResponse))
+      ) {
         throw new Error('Tutti i branch dello Swarm hanno restituito risposte vuote.');
       }
 

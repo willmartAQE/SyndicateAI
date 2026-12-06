@@ -478,10 +478,31 @@ fn build_ollama_generate_body(
     })
 }
 
+/// Ritorna true solo se il testo contiene codice o testo utile fuori da semplici recinzioni ``` vuote.
+fn has_visible_content(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(after_fence) = trimmed.strip_prefix("```") {
+            let tag = after_fence.trim();
+            if tag.is_empty()
+                || tag
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+            {
+                return false;
+            }
+        }
+        true
+    })
+}
+
 /// Se un modello reasoning produce solo campo `thinking` lasciando `response` vuoto,
-/// recupera eventuali blocchi markdown ```...``` emessi durante il ragionamento.
+/// recupera eventuali blocchi markdown ```...``` non vuoti emessi durante il ragionamento.
 fn recover_code_from_thinking(full_response: &str, thinking_buffer: &str) -> String {
-    if !full_response.trim().is_empty() {
+    if has_visible_content(full_response) {
         return full_response.to_string();
     }
     let trimmed_thinking = thinking_buffer.trim();
@@ -494,7 +515,10 @@ fn recover_code_from_thinking(full_response: &str, thinking_buffer: &str) -> Str
         let after_open = &rest[start + 3..];
         if let Some(end_rel) = after_open.find("```") {
             let block_end = start + 3 + end_rel + 3;
-            blocks.push(rest[start..block_end].trim().to_string());
+            let candidate = rest[start..block_end].trim();
+            if has_visible_content(candidate) {
+                blocks.push(candidate.to_string());
+            }
             rest = &rest[block_end..];
         } else {
             break;
@@ -1141,9 +1165,9 @@ async fn generate_code(
         }
     }
 
-    if !state.cancel_generation.load(Ordering::SeqCst) && full_response.trim().is_empty() {
+    if !state.cancel_generation.load(Ordering::SeqCst) && !has_visible_content(&full_response) {
         let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
-        if !recovered.trim().is_empty() {
+        if has_visible_content(&recovered) {
             full_response = recovered;
             if should_emit {
                 let _ = app.emit(
@@ -1374,9 +1398,9 @@ async fn execute_worker_task(
         return Err("Job annullato dal nodo richiedente.".to_string());
     }
 
-    if full_response.trim().is_empty() {
+    if !has_visible_content(&full_response) {
         let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
-        if !recovered.trim().is_empty() {
+        if has_visible_content(&recovered) {
             full_response = recovered;
             let _ = app.emit(
                 "worker-job-chunk",
@@ -3691,6 +3715,8 @@ mod tests {
         );
         assert_eq!(recovered, "```rust\nfn sum_csv() {}\n```");
         assert_eq!(recover_code_from_thinking("", "Solo testo interno"), "");
+        assert!(!has_visible_content("```\n\n```\n```rust\n   \n```"));
+        assert!(has_visible_content("```rust\nfn main() {}\n```"));
     }
 }
 
