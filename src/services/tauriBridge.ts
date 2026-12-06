@@ -1136,13 +1136,16 @@ export async function buildProjectContext(): Promise<import('../types').ProjectC
 
 /**
  * Sincronizza l'authToken corrente con il backend Rust così il loop heartbeat usa sempre il token aggiornato.
+ * Propaga eventuali errori IPC in modo che il chiamante possa invalidare lo stato locale.
  */
 export async function syncAuthTokenToBackend(authToken: string | null): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
     await invoke('sync_auth_token', { authToken });
-  } catch {
-    // Non bloccante
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error('[Syndicate AI] Errore sync_auth_token verso backend Rust:', detail);
+    throw new Error(`Sincronizzazione token di autenticazione fallita: ${detail}`);
   }
 }
 

@@ -1394,11 +1394,19 @@ async fn stop_sharing_mode(
     })
 }
 
-/// Aggiorna l'authToken live in AppState senza interrompere il loop di heartbeat.
+/// Aggiorna l'authToken live in AppState; se revocato (`None`), ferma subito il loop heartbeat.
 #[tauri::command]
 fn sync_auth_token(state: State<'_, AppState>, auth_token: Option<String>) -> Result<(), String> {
-    let mut tok = state.auth_token.lock().map_err(|e| e.to_string())?;
-    *tok = auth_token.filter(|s| !s.trim().is_empty());
+    let cleaned = auth_token.filter(|s| !s.trim().is_empty());
+    let revoked = cleaned.is_none();
+    {
+        let mut tok = state.auth_token.lock().map_err(|e| e.to_string())?;
+        *tok = cleaned;
+    }
+    if revoked {
+        state.is_sharing.store(false, Ordering::SeqCst);
+        state.sharing_task_id.fetch_add(1, Ordering::SeqCst);
+    }
     Ok(())
 }
 

@@ -618,13 +618,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         signedAuth
       );
       writeStorage(STORAGE_KEYS.nodeId, reg.nodeId);
+      const nextToken = reg.authToken ?? get().authToken ?? null;
       if (reg.authToken) {
         writeStorage(STORAGE_KEYS.authToken, reg.authToken);
-        void syncAuthTokenToBackend(reg.authToken);
+      }
+      if (nextToken) {
+        try {
+          await syncAuthTokenToBackend(nextToken);
+        } catch (syncErr) {
+          const syncMsg = extractErrorMessage(
+            syncErr,
+            'Errore sincronizzazione token con il backend Rust.'
+          );
+          writeStorage(STORAGE_KEYS.authToken, null);
+          set({
+            nodeId: reg.nodeId,
+            authToken: null,
+            verifiedIdentity: false,
+            isSharing: false,
+            serverConnected: false,
+            networkError: syncMsg,
+          });
+          throw syncErr;
+        }
       }
       set({
         nodeId: reg.nodeId,
-        authToken: reg.authToken ?? get().authToken,
+        authToken: nextToken,
         verifiedIdentity: Boolean(reg.verifiedIdentity),
         nodeName: reg.name,
         tier: reg.tier,
@@ -637,20 +657,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       await registerWithId(nodeId);
-    } catch {
+    } catch (err) {
       // Se il vecchio nodeId apparteneva a un altro server o non e' piu' valido, ritenta come nuovo nodo
       if (nodeId) {
         try {
           writeStorage(STORAGE_KEYS.nodeId, null);
           writeStorage(STORAGE_KEYS.authToken, null);
-          set({ nodeId: null, authToken: null, verifiedIdentity: false });
+          await syncAuthTokenToBackend(null).catch(() => {});
+          set({ nodeId: null, authToken: null, verifiedIdentity: false, isSharing: false });
           await registerWithId(null);
           return;
         } catch {
           // Cade sul fallback serverConnected: false
         }
       }
-      set({ serverConnected: false });
+      const errMsg = extractErrorMessage(err, '');
+      set({
+        serverConnected: false,
+        ...(errMsg ? { networkError: errMsg } : {}),
+      });
     }
   },
 
@@ -1756,6 +1781,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           if (state.nodeId && (firstMsg.includes('401') || firstMsg.includes('Firma'))) {
             writeStorage(STORAGE_KEYS.nodeId, null);
             writeStorage(STORAGE_KEYS.authToken, null);
+            await syncAuthTokenToBackend(null).catch(() => {});
             res = await startWithId(null, null);
           } else {
             throw firstErr;
@@ -1765,14 +1791,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (res.nodeId) {
           writeStorage(STORAGE_KEYS.nodeId, res.nodeId);
         }
+        const resolvedToken = res.authToken ?? state.authToken ?? null;
         if (res.authToken) {
           writeStorage(STORAGE_KEYS.authToken, res.authToken);
+        }
+        try {
+          await syncAuthTokenToBackend(resolvedToken);
+        } catch (syncErr) {
+          await stopSharingMode(state.serverUrl, res.nodeId || state.nodeId, resolvedToken).catch(
+            () => {}
+          );
+          writeStorage(STORAGE_KEYS.authToken, null);
+          set({
+            isSharing: false,
+            authToken: null,
+            verifiedIdentity: false,
+          });
+          throw syncErr;
         }
 
         set({
           isSharing: true,
           nodeId: res.nodeId || state.nodeId,
-          authToken: res.authToken ?? state.authToken,
+          authToken: resolvedToken,
           tier: res.tier || state.tier,
           credits: res.credits,
           serverConnected: true,
@@ -1907,6 +1948,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (serverChanged) {
       writeStorage(STORAGE_KEYS.nodeId, null);
       writeStorage(STORAGE_KEYS.authToken, null);
+      try {
+        await syncAuthTokenToBackend(null);
+      } catch (syncErr) {
+        const msg = extractErrorMessage(
+          syncErr,
+          'Impossibile revocare il token precedente nel backend Rust.'
+        );
+        set({
+          nodeId: null,
+          authToken: null,
+          verifiedIdentity: false,
+          isSharing: false,
+          serverConnected: false,
+          networkError: msg,
+        });
+      }
     }
 
     set((state) => ({
