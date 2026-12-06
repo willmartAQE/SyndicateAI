@@ -65,6 +65,7 @@ export interface DispatchRemoteTaskOptions {
   numCtx?: number;
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   excludeNodeIds?: string[];
+  modelStrategy?: 'exact' | 'best-fit';
   emitStream: boolean;
   onAssigned?: (info: RemoteTaskAssignedInfo) => void;
   onChunk?: (token: string) => void;
@@ -87,6 +88,7 @@ export interface SwarmSubtaskInput {
   maxTokens?: number;
   numCtx?: number;
   phase?: string;
+  weight?: 'heavy' | 'medium' | 'light';
 }
 
 export interface SwarmAssignmentInfo {
@@ -151,8 +153,11 @@ export interface DispatchSwarmTaskOptions {
   autoTrimToWorkers?: boolean;
   allowReassign?: boolean;
   maxTflopsGap?: number;
+  modelStrategy?: 'exact' | 'best-fit';
+  dynamicQueue?: boolean;
   subtasks: SwarmSubtaskInput[];
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskAssigned?: (assignment: SwarmAssignmentInfo) => void;
   onSubtaskReassigned?: (info: SwarmReassignmentInfo) => void;
   onSubtaskChunk?: (subtaskId: string, token: string) => void;
   onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
@@ -193,6 +198,7 @@ interface PendingSwarmRequest {
   e2eEncrypted: boolean;
   decryptedSubtasks: Map<string, SwarmSubtaskResult>;
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
+  onSubtaskAssigned?: (assignment: SwarmAssignmentInfo) => void;
   onSubtaskReassigned?: (info: SwarmReassignmentInfo) => void;
   onSubtaskChunk?: (subtaskId: string, token: string) => void;
   onSubtaskComplete?: (result: SwarmSubtaskResult) => void;
@@ -461,6 +467,7 @@ class SyndNetworkClient {
               language: options.language,
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
+              ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
               e2e: true,
               requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
             }
@@ -479,6 +486,7 @@ class SyndNetworkClient {
               numCtx: options.numCtx,
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
+              ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
             }
       );
 
@@ -517,6 +525,7 @@ class SyndNetworkClient {
           ? {
               subtaskId: sub.subtaskId,
               ...(sub.microtaskHash ? { microtaskHash: sub.microtaskHash } : {}),
+              ...(sub.weight ? { weight: sub.weight } : {}),
               label: sub.label,
               phase: sub.phase,
               requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
@@ -536,6 +545,7 @@ class SyndNetworkClient {
         e2eEncrypted: false,
         decryptedSubtasks: new Map(),
         onAssigned: options.onAssigned,
+        onSubtaskAssigned: options.onSubtaskAssigned,
         onSubtaskReassigned: options.onSubtaskReassigned,
         onSubtaskChunk: options.onSubtaskChunk,
         onSubtaskComplete: options.onSubtaskComplete,
@@ -558,6 +568,8 @@ class SyndNetworkClient {
         ...(typeof options.maxTflopsGap === 'number' && options.maxTflopsGap > 0
           ? { maxTflopsGap: options.maxTflopsGap }
           : {}),
+        ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
+        ...(options.dynamicQueue ? { dynamicQueue: true } : {}),
         ...(useE2e ? { e2e: true } : {}),
         subtasks: wireSubtasks,
       });
@@ -631,6 +643,11 @@ class SyndNetworkClient {
 
     if (type === 'swarm-assigned') {
       void this.handleSwarmAssigned(msg);
+      return;
+    }
+
+    if (type === 'swarm-subtask-assigned') {
+      void this.handleSwarmDynamicSubtaskAssigned(msg);
       return;
     }
 
@@ -915,6 +932,75 @@ class SyndNetworkClient {
         e2eEncrypted: isE2e,
       }))
     );
+  }
+
+  private async handleSwarmDynamicSubtaskAssigned(msg: Record<string, unknown>) {
+    const swarmId = String(msg.swarmId || '');
+    const pending = this.pendingSwarms.get(swarmId);
+    const raw = msg.assignment as
+      | (SwarmAssignmentInfo & { workerE2ePublicKey?: string })
+      | undefined;
+    if (!pending || !raw || !raw.subtaskId || !raw.jobId) return;
+
+    const isE2e = msg.e2e === true && typeof raw.workerE2ePublicKey === 'string';
+    const entry = pending.subtaskMap.get(raw.subtaskId);
+    if (!entry) return;
+
+    entry.jobId = raw.jobId;
+    pending.assignedJobIds.push(raw.jobId);
+
+    if (isE2e) {
+      try {
+        const keyPair = entry.e2eKeyPair || (await generateEphemeralE2eKeyPair());
+        entry.e2eKeyPair = keyPair;
+        const aesKey = await deriveJobAesKey(
+          keyPair.privateKey,
+          raw.workerE2ePublicKey!,
+          raw.jobId
+        );
+        this.requesterJobKeys.set(raw.jobId, aesKey);
+        this.requesterDecryptQueues.set(raw.jobId, Promise.resolve());
+
+        const encryptedPayload = await encryptJsonPayload<SealedTaskPayload>(
+          aesKey,
+          raw.jobId,
+          {
+            prompt: entry.input.prompt,
+            language: pending.language,
+            systemOverride: entry.input.systemOverride,
+            temperature: entry.input.temperature,
+            maxTokens: entry.input.maxTokens,
+            numCtx: entry.input.numCtx,
+          }
+        );
+
+        this.sendJson({
+          type: 'swarm-payload',
+          swarmId,
+          payloads: [
+            {
+              subtaskId: raw.subtaskId,
+              jobId: raw.jobId,
+              requesterE2ePublicKey: keyPair.publicKeyB64,
+              encryptedPayload,
+            },
+          ],
+        });
+      } catch (err) {
+        pending.onSubtaskError?.(
+          raw.subtaskId,
+          err instanceof Error
+            ? err.message
+            : 'Errore cifratura E2E micro-task accodato.'
+        );
+        return;
+      }
+    }
+
+    pending.onSubtaskAssigned?.({
+      ...raw,
+      e2eEncrypted: isE2e || pending.e2eEncrypted,
+    });
   }
 
   private async handleSwarmSubtaskReassigned(msg: Record<string, unknown>) {

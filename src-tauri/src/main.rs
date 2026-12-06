@@ -39,6 +39,17 @@ struct AppState {
     pub(crate) agent: agent::AgentState,
 }
 
+/// Stato VRAM/CPU di un modello attualmente caricato in Ollama (/api/ps).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaLoadedModelInfo {
+    name: String,
+    size_bytes: u64,
+    vram_bytes: u64,
+    vram_percent: u8,
+    context_length: Option<u32>,
+}
+
 /// Stato di raggiungibilita' del servizio locale Ollama.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +58,8 @@ struct OllamaStatus {
     version: Option<String>,
     endpoint: String,
     error: Option<String>,
+    loaded_models: Vec<OllamaLoadedModelInfo>,
+    cpu_offload_active: bool,
 }
 
 /// Metadati di un modello installato in Ollama.
@@ -222,6 +235,12 @@ struct ServerHeartbeatResponse {
     node_id: String,
     tier: String,
     credits: f64,
+    #[serde(default)]
+    credits_time_for_compute: f64,
+    #[serde(default)]
+    credits_earned_from_compute: f64,
+    #[serde(default)]
+    credits_spent_on_compute: f64,
     earned_this_tick: f64,
     is_sharing: bool,
     online_nodes: u64,
@@ -256,6 +275,9 @@ struct HeartbeatEventPayload {
     node_id: String,
     tier: String,
     credits: f64,
+    credits_time_for_compute: f64,
+    credits_earned_from_compute: f64,
+    credits_spent_on_compute: f64,
     earned_this_tick: f64,
     is_sharing: bool,
     online_nodes: u64,
@@ -690,6 +712,63 @@ fn collect_hardware_specs() -> HardwareSpecs {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct OllamaPsModelItem {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    size_vram: u64,
+    context_length: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaPsResponse {
+    #[serde(default)]
+    models: Vec<OllamaPsModelItem>,
+}
+
+async fn fetch_ollama_ps_info(
+    client: &reqwest::Client,
+    endpoint: &str,
+) -> (Vec<OllamaLoadedModelInfo>, bool) {
+    let ps_url = format!("{}/api/ps", endpoint);
+    let Ok(resp) = client
+        .get(&ps_url)
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await
+    else {
+        return (Vec::new(), false);
+    };
+    if !resp.status().is_success() {
+        return (Vec::new(), false);
+    }
+    let Ok(parsed) = resp.json::<OllamaPsResponse>().await else {
+        return (Vec::new(), false);
+    };
+    let loaded: Vec<OllamaLoadedModelInfo> = parsed
+        .models
+        .into_iter()
+        .map(|m| {
+            let vram_pct = if m.size > 0 {
+                ((m.size_vram.min(m.size) as f64 / m.size as f64) * 100.0).round() as u8
+            } else {
+                0
+            };
+            OllamaLoadedModelInfo {
+                name: m.name,
+                size_bytes: m.size,
+                vram_bytes: m.size_vram,
+                vram_percent: vram_pct,
+                context_length: m.context_length,
+            }
+        })
+        .collect();
+    let cpu_offload = loaded.iter().any(|m| m.size_bytes > 0 && m.vram_percent < 90);
+    (loaded, cpu_offload)
+}
+
 /// Verifica se il demone locale di Ollama risponde e ritorna la versione installata.
 #[tauri::command]
 async fn check_ollama_status(
@@ -708,11 +787,15 @@ async fn check_ollama_status(
     {
         Ok(resp) if resp.status().is_success() => {
             let parsed = resp.json::<OllamaVersionResponse>().await.ok();
+            let (loaded_models, cpu_offload_active) =
+                fetch_ollama_ps_info(&state.http_client, &endpoint).await;
             Ok(OllamaStatus {
                 running: true,
                 version: parsed.map(|v| v.version),
                 endpoint,
                 error: None,
+                loaded_models,
+                cpu_offload_active,
             })
         }
         Ok(resp) => {
@@ -726,11 +809,15 @@ async fn check_ollama_status(
                 .await
             {
                 if tags_resp.status().is_success() {
+                    let (loaded_models, cpu_offload_active) =
+                        fetch_ollama_ps_info(&state.http_client, &endpoint).await;
                     return Ok(OllamaStatus {
                         running: true,
                         version: None,
                         endpoint,
                         error: None,
+                        loaded_models,
+                        cpu_offload_active,
                     });
                 }
             }
@@ -740,6 +827,8 @@ async fn check_ollama_status(
                 version: None,
                 endpoint,
                 error: Some(format!("Ollama ha risposto con stato HTTP {}", resp.status())),
+                loaded_models: Vec::new(),
+                cpu_offload_active: false,
             })
         }
         Err(_) => Ok(OllamaStatus {
@@ -750,6 +839,8 @@ async fn check_ollama_status(
                 "Ollama non rilevato in locale. Assicurati che sia installato e avviato."
                     .to_string(),
             ),
+            loaded_models: Vec::new(),
+            cpu_offload_active: false,
         }),
     }
 }
@@ -1339,6 +1430,9 @@ async fn start_sharing_mode(
                     node_id: parsed_hb.node_id,
                     tier: parsed_hb.tier,
                     credits: parsed_hb.credits,
+                    credits_time_for_compute: parsed_hb.credits_time_for_compute,
+                    credits_earned_from_compute: parsed_hb.credits_earned_from_compute,
+                    credits_spent_on_compute: parsed_hb.credits_spent_on_compute,
                     earned_this_tick: parsed_hb.earned_this_tick,
                     is_sharing: parsed_hb.is_sharing,
                     online_nodes: parsed_hb.online_nodes,
@@ -1405,6 +1499,9 @@ async fn start_sharing_mode(
                                 node_id: parsed.node_id,
                                 tier: parsed.tier,
                                 credits: parsed.credits,
+                                credits_time_for_compute: parsed.credits_time_for_compute,
+                                credits_earned_from_compute: parsed.credits_earned_from_compute,
+                                credits_spent_on_compute: parsed.credits_spent_on_compute,
                                 earned_this_tick: parsed.earned_this_tick,
                                 is_sharing: parsed.is_sharing,
                                 online_nodes: parsed.online_nodes,
@@ -1507,6 +1604,9 @@ async fn stop_sharing_mode(
                         node_id: parsed.node_id,
                         tier: parsed.tier,
                         credits: parsed.credits,
+                        credits_time_for_compute: parsed.credits_time_for_compute,
+                        credits_earned_from_compute: parsed.credits_earned_from_compute,
+                        credits_spent_on_compute: parsed.credits_spent_on_compute,
                         earned_this_tick: parsed.earned_this_tick,
                         is_sharing: false,
                         online_nodes: parsed.online_nodes,

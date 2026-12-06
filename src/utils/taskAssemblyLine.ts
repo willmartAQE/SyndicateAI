@@ -1,5 +1,7 @@
 import { Language, NodeTier } from '../types';
 
+export type MicrotaskWeight = 'heavy' | 'medium' | 'light';
+
 export interface MicrotaskSpec {
   subtaskId: string;
   index: number;
@@ -7,6 +9,7 @@ export interface MicrotaskSpec {
   title: string;
   scope: string;
   deliverable: string;
+  weight?: MicrotaskWeight;
 }
 
 export interface TaskBlueprint {
@@ -159,6 +162,7 @@ export function buildForemanPrompt(
     '  "microtasks": [',
     '    {',
     '      "title": "Short 2-4 word module title",',
+    '      "weight": "heavy" | "medium" | "light",',
     '      "scope": "Self-contained instructions for this piece only",',
     '      "deliverable": "Exact code artifact to output"',
     '    }',
@@ -252,10 +256,36 @@ function buildFallbackBlueprint(
       title: item.title,
       scope: item.scope,
       deliverable: item.deliverable,
+      weight: idx === 0 ? 'heavy' : idx === chosen.length - 1 ? 'light' : 'medium',
     })),
     fromFallback: true,
   };
 }
+
+function normalizeMicrotaskWeight(
+  rawWeight: unknown,
+  title: string,
+  scope: string,
+  idx: number,
+  total: number
+): MicrotaskWeight {
+  if (rawWeight === 'heavy' || rawWeight === 'medium' || rawWeight === 'light') {
+    return rawWeight;
+  }
+  const text = `${title} ${scope}`.toLowerCase();
+  if (/\b(test|example|esempio|doc|type|schema|config|validation)\b/.test(text)) {
+    return 'light';
+  }
+  if (scope.length >= 220 || idx === 0) return 'heavy';
+  if (idx === total - 1) return 'light';
+  return 'medium';
+}
+
+const WEIGHT_PRIORITY: Record<MicrotaskWeight, number> = {
+  heavy: 3,
+  medium: 2,
+  light: 1,
+};
 
 /**
  * Estrae e valida il blueprint JSON del Capofficina con fallback deterministico garantito.
@@ -293,6 +323,7 @@ export function parseForemanBlueprint(
         title?: unknown;
         scope?: unknown;
         deliverable?: unknown;
+        weight?: unknown;
       }>;
     };
 
@@ -306,6 +337,7 @@ export function parseForemanBlueprint(
         scope: typeof item?.scope === 'string' ? item.scope.trim() : '',
         deliverable:
           typeof item?.deliverable === 'string' ? item.deliverable.trim() : '',
+        weight: item?.weight,
       }))
       .filter((item) => item.title.length > 0 && item.scope.length > 0)
       .slice(0, count);
@@ -328,19 +360,30 @@ export function parseForemanBlueprint(
           ? 'Keep exported symbols, types, and error formats consistent across modules.'
           : 'Mantieni coerenti simboli esportati, tipi e gestione errori tra tutti i moduli.';
 
-    return {
-      taskHash,
-      fullHash,
-      summary,
-      sharedContract,
-      microtasks: validItems.map((item, idx) => ({
+    const weighted = validItems
+      .map((item, idx) => ({
         subtaskId: `mt-${idx + 1}`,
         index: idx,
         microtaskHash: buildMicrotaskHash(taskHash, idx),
         title: item.title.slice(0, 64),
         scope: item.scope,
         deliverable: item.deliverable || item.title,
-      })),
+        weight: normalizeMicrotaskWeight(
+          item.weight,
+          item.title,
+          item.scope,
+          idx,
+          validItems.length
+        ),
+      }))
+      .sort((a, b) => WEIGHT_PRIORITY[b.weight] - WEIGHT_PRIORITY[a.weight]);
+
+    return {
+      taskHash,
+      fullHash,
+      summary,
+      sharedContract,
+      microtasks: weighted,
       fromFallback: false,
     };
   } catch {

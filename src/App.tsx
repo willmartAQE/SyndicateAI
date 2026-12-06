@@ -358,6 +358,18 @@ export const App: React.FC = () => {
             {ollamaStatus.running
               ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : t.header.ollamaActive}`
               : t.header.ollamaOffline}
+            {ollamaStatus.running && ollamaStatus.cpuOffloadActive && (
+              <span
+                title={
+                  language === 'en'
+                    ? 'Ollama /api/ps reports a loaded model spilling to CPU (<90% in VRAM). Consider a smaller 3B/4B model or Q8 KV cache.'
+                    : 'Ollama /api/ps rileva un modello caricato parzialmente/interamente su CPU (<90% in VRAM). Consigliato modello 3B/4B o KV cache Q8.'
+                }
+                className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-amber-300"
+              >
+                CPU Offload
+              </span>
+            )}
           </div>
 
           <button

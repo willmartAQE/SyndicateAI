@@ -57,11 +57,47 @@ export async function checkOllamaStatus(ollamaUrl: string): Promise<OllamaStatus
     const res = await fetch(`${endpoint}/api/version`);
     if (res.ok) {
       const data = (await res.json()) as { version?: string };
+      let loadedModels: OllamaStatus['loadedModels'] = [];
+      let cpuOffloadActive = false;
+      try {
+        const psController = new AbortController();
+        const psTimer = window.setTimeout(() => psController.abort(), 1500);
+        const psRes = await fetch(`${endpoint}/api/ps`, { signal: psController.signal });
+        window.clearTimeout(psTimer);
+        if (psRes.ok) {
+          const psData = (await psRes.json()) as {
+            models?: Array<{
+              name: string;
+              size?: number;
+              size_vram?: number;
+              context_length?: number;
+            }>;
+          };
+          loadedModels = (psData.models || []).map((m) => {
+            const sizeBytes = Number(m.size) || 0;
+            const vramBytes = Number(m.size_vram) || 0;
+            const vramPercent =
+              sizeBytes > 0 ? Math.round((Math.min(vramBytes, sizeBytes) / sizeBytes) * 100) : 0;
+            return {
+              name: m.name,
+              sizeBytes,
+              vramBytes,
+              vramPercent,
+              contextLength: m.context_length,
+            };
+          });
+          cpuOffloadActive = loadedModels.some((m) => m.sizeBytes > 0 && m.vramPercent < 90);
+        }
+      } catch {
+        // Ignora errori secondari su /api/ps
+      }
       return {
         running: true,
         version: data.version || null,
         endpoint,
         error: null,
+        loadedModels,
+        cpuOffloadActive,
       };
     }
     return {

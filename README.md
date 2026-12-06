@@ -163,8 +163,12 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 
 ---
 
-## What's New (`v0.1.15` – `v0.1.26`)
+## What's New (`v0.1.15` – `v0.1.27`)
 
+- **`v0.1.27` — Best-Fit Per-Node Swarm, Measured `tok/s` Dynamic Queue & Credit Breakdown**:
+  - **Best-Fit coding model per node (`resolveWorkerModel` / `resolveBestFitModelForHardware`)**: heterogeneous workers pick the strongest coding model fitting their real VRAM/RAM without CPU offload (`8 GB` GPU avoids `12B` spill, `<= 4 GB` runs compact `3B/4B`), eliminating cross-node tag mismatches;
+  - **Measured `tok/s` EMA routing + Dynamic Work-Stealing Queue**: coordinator tracks live `measuredTokPerSec` (`eval_count / duration`) across settlements, assigns weighted `heavy`/`medium`/`light` micro-tasks, and dynamically feeds newly freed workers (`swarm-subtask-assigned` with E2E AES-GCM);
+  - **Hybrid Local+Remote Swarm, `/api/ps` Offload Badge & Credit Ledger**: local Ollama runs light branches alongside remote GPUs when competitive, Ollama `/api/ps` detects CPU offload in header, and the Network Credits card tracks `Time-for-Compute`, `From Peers`, and `Spent` totals.
 - **`v0.1.26` — Fast-Node-First Swarm Routing, Code-Only Chat & Expanded Terminal**:
   - **TFLOPS-aware Swarm scheduling (`filterFastWorkerPool` / `filterFastSwarmWorkers`)**: prioritizes the fastest GPU peers first and holds slow CPU-only nodes solely as fallback instead of creating multi-minute straggler stalls;
   - **Atomic single-task bypass & fast Pass 1/3**: routes concise/single-function prompts directly to the fastest peer without Foreman/Synthesis overhead, and offloads multi-stage Foreman/Synthesis to the GPU peer when far faster than local CPU;
@@ -214,7 +218,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.26`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.27`**).
 
 ### Download Prebuilt Installers
 

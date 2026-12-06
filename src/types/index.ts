@@ -6,11 +6,21 @@ export type NodeTier = 'S' | 'A' | 'B' | 'C';
 
 export type RoutingMode = 'local' | 'auto' | 'network' | 'swarm';
 
+export interface OllamaLoadedModelInfo {
+  name: string;
+  sizeBytes: number;
+  vramBytes: number;
+  vramPercent: number;
+  contextLength?: number;
+}
+
 export interface OllamaStatus {
   running: boolean;
   version: string | null;
   endpoint: string;
   error: string | null;
+  loadedModels?: OllamaLoadedModelInfo[];
+  cpuOffloadActive?: boolean;
 }
 
 export interface OllamaModel {
@@ -84,6 +94,9 @@ export interface HeartbeatPayload {
   nodeId: string;
   tier: NodeTier;
   credits: number;
+  creditsTimeForCompute?: number;
+  creditsEarnedFromCompute?: number;
+  creditsSpentOnCompute?: number;
   earnedThisTick: number;
   isSharing: boolean;
   onlineNodes: number;
@@ -152,8 +165,12 @@ export interface LeaderboardEntry {
   gpuVramGb: number;
   measuredCpuGflops: number;
   estimatedTflops: number;
+  measuredTokPerSec?: number;
   tier: NodeTier;
   credits: number;
+  creditsTimeForCompute?: number;
+  creditsEarnedFromCompute?: number;
+  creditsSpentOnCompute?: number;
   isSharing: boolean;
   isOnline: boolean;
   verifiedIdentity?: boolean;
@@ -204,6 +221,8 @@ export interface SwarmBranchProgress {
   workerName: string;
   workerTier: NodeTier;
   workerTflops: number;
+  model?: string;
+  weight?: 'heavy' | 'medium' | 'light';
   status: 'pending' | 'running' | 'reassigned' | 'done' | 'error';
   tokensCount: number;
   reassignedCount?: number;

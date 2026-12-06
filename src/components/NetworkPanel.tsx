@@ -52,6 +52,9 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
     nodeId,
     tier,
     credits,
+    creditsTimeForCompute,
+    creditsEarnedFromCompute,
+    creditsSpentOnCompute,
     isSharing,
     isTogglingShare,
     serverConnected,
@@ -118,6 +121,33 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
               {t.rateUnit(getTierCreditsPerMinute(tier), tier)}
             </strong>
           </p>
+
+          <div className="mt-3 grid grid-cols-3 gap-1.5 text-center">
+            <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2 py-1.5">
+              <p className="truncate text-[9px] font-medium text-slate-400">
+                {t.creditsTimeForComputeLabel}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] font-semibold text-cyan-300">
+                +{creditsTimeForCompute.toFixed(4)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2 py-1.5">
+              <p className="truncate text-[9px] font-medium text-slate-400">
+                {t.creditsFromPeersLabel}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+                +{creditsEarnedFromCompute.toFixed(4)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2 py-1.5">
+              <p className="truncate text-[9px] font-medium text-slate-400">
+                {t.creditsSpentLabel}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] font-semibold text-amber-300">
+                -{creditsSpentOnCompute.toFixed(4)}
+              </p>
+            </div>
+          </div>
 
           <button
             type="button"

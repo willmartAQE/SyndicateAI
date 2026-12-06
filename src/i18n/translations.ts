@@ -117,6 +117,9 @@ export interface TranslationDict {
     coordinatorOffline: string;
     refreshTooltip: string;
     creditsTitle: string;
+    creditsTimeForComputeLabel: string;
+    creditsFromPeersLabel: string;
+    creditsSpentLabel: string;
     sharingActive: string;
     paused: string;
     ratePrefix: string;
@@ -483,6 +486,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       coordinatorOffline: 'Coordinatore offline',
       refreshTooltip: 'Aggiorna classifica e potenza live',
       creditsTitle: 'Crediti SYND',
+      creditsTimeForComputeLabel: 'Time-for-Compute',
+      creditsFromPeersLabel: 'Da altri nodi',
+      creditsSpentLabel: 'Spesi',
       sharingActive: 'Sharing Attivo',
       paused: 'In Pausa',
       ratePrefix: 'Tariffa Time-for-Compute:',
@@ -917,6 +923,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       coordinatorOffline: 'Coordinator offline',
       refreshTooltip: 'Refresh leaderboard and live compute power',
       creditsTitle: 'SYND Credits',
+      creditsTimeForComputeLabel: 'Time-for-Compute',
+      creditsFromPeersLabel: 'From Peers',
+      creditsSpentLabel: 'Spent',
       sharingActive: 'Sharing Active',
       paused: 'Paused',
       ratePrefix: 'Time-for-Compute rate:',

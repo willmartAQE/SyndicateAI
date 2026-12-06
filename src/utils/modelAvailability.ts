@@ -165,22 +165,102 @@ const COMPACT_SWARM_PRIORITY = [
 ];
 
 /**
- * Filtra i worker più veloci entro un divario massimo di TFLOPS rispetto al nodo migliore,
+ * Velocità effettiva del nodo (tok/s misurati reali se presenti, altrimenti stima proporzionale ai TFLOPS).
+ */
+export function getEffectiveWorkerSpeed(worker: LeaderboardEntry): number {
+  if (worker.measuredTokPerSec && worker.measuredTokPerSec > 0) {
+    return worker.measuredTokPerSec;
+  }
+  return Math.max(0.5, (worker.estimatedTflops || 0) * 6);
+}
+
+/**
+ * Estrae i miliardi di parametri (es. 7b -> 7, 3.5:4b -> 4) dal nome modello.
+ */
+export function extractModelParamBillions(modelName: string): number {
+  const lower = modelName.trim().toLowerCase();
+  const match = lower.match(/(?::|-)(\d+(?:\.\d+)?)b\b/);
+  if (match) return Number(match[1]) || 7;
+  if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
+  if (lower.includes('codestral')) return 22;
+  return 7;
+}
+
+function scoreCodingFamily(modelName: string): number {
+  const lower = modelName.trim().toLowerCase();
+  let score = 50;
+  if (lower.includes('qwen2.5-coder') || lower.includes('qwen3-coder')) score = 100;
+  else if (lower.includes('deepseek-coder') || lower.includes('codestral')) score = 92;
+  else if (lower.includes('qwen3.5') || lower.includes('qwen3')) score = 86;
+  else if (lower.includes('codellama')) score = 82;
+  else if (lower.includes('starcoder2')) score = 78;
+  else if (lower.includes('qwen')) score = 75;
+  else if (lower.includes('gemma') || lower.includes('llama') || lower.includes('mistral')) score = 62;
+  if (/(q3_k_m|q4_k_m)/.test(lower)) score += 2;
+  return score;
+}
+
+/**
+ * Seleziona il modello coding migliore che entra nelle risorse VRAM/RAM locali senza offload pesante.
+ */
+export function resolveBestFitModelForHardware(params: {
+  installedModels: string[];
+  gpuVramGb: number;
+  preferredModel?: string;
+}): string | null {
+  const { installedModels, gpuVramGb, preferredModel } = params;
+  const unique = Array.from(new Set(installedModels.map((m) => m.trim()).filter(Boolean)));
+  if (unique.length === 0) return null;
+
+  const maxSafeParams =
+    gpuVramGb >= 20
+      ? 34
+      : gpuVramGb >= 12
+        ? 16
+        : gpuVramGb >= 6.5
+          ? 8.5
+          : gpuVramGb >= 3.5
+            ? 4.5
+            : 4.2;
+
+  if (preferredModel) {
+    const exact = unique.find((m) => modelNameMatches(m, preferredModel));
+    if (exact && extractModelParamBillions(exact) <= maxSafeParams) {
+      return exact;
+    }
+  }
+
+  const fitsSafe = unique.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
+  const pool = fitsSafe.length > 0 ? fitsSafe : unique;
+
+  return (
+    [...pool].sort((a, b) => {
+      const famDiff = scoreCodingFamily(b) - scoreCodingFamily(a);
+      if (famDiff !== 0) return famDiff;
+      const pa = extractModelParamBillions(a);
+      const pb = extractModelParamBillions(b);
+      return fitsSafe.length > 0 ? pb - pa : pa - pb;
+    })[0] || null
+  );
+}
+
+/**
+ * Filtra i worker più veloci entro un divario massimo di velocità reale (tok/s o TFLOPS),
  * evitando che nodi CPU-only estremamente lenti rallentino uno Swarm o forzino un downgrade del modello.
  */
 export function filterFastSwarmWorkers(
   workers: LeaderboardEntry[],
-  maxTflopsGap = 8
+  maxSpeedGap = 8
 ): LeaderboardEntry[] {
   if (workers.length === 0) return [];
   const sorted = [...workers].sort(
-    (a, b) => (b.estimatedTflops || 0) - (a.estimatedTflops || 0)
+    (a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a)
   );
-  const topTflops = sorted[0]?.estimatedTflops || 0;
-  if (topTflops < 1.5) return sorted;
+  const topSpeed = getEffectiveWorkerSpeed(sorted[0]);
+  if (topSpeed < 9.0) return sorted;
 
-  const minFastTflops = Math.max(0.5, topTflops / maxTflopsGap);
-  const fast = sorted.filter((w) => (w.estimatedTflops || 0) >= minFastTflops);
+  const minFastSpeed = Math.max(3.0, topSpeed / maxSpeedGap);
+  const fast = sorted.filter((w) => getEffectiveWorkerSpeed(w) >= minFastSpeed);
   return fast.length > 0 ? fast : sorted;
 }
 
@@ -323,12 +403,18 @@ export function selectAgentP2pRoute(params: {
   }
 
   if (isLargeProject) {
+    const localSelf = leaderboard.find((w) => w.nodeId === requesterNodeId);
+    const localSpeed = localSelf
+      ? getEffectiveWorkerSpeed(localSelf)
+      : Math.max(0.5, localTflops * 6);
     const minOffloadTflops = Math.max(localTflops * 1.5, 1.5);
+    const minOffloadSpeed = Math.max(localSpeed * 1.5, 10);
     const fasterTierWorkers = matchingWorkers.filter(
       (w) =>
-        w.tier === 'S' ||
-        w.tier === 'A' ||
-        (w.estimatedTflops >= minOffloadTflops && (w.gpuVramGb || 0) >= 6.0)
+        (w.tier === 'S' ||
+          w.tier === 'A' ||
+          (w.estimatedTflops >= minOffloadTflops && (w.gpuVramGb || 0) >= 6.0)) &&
+        getEffectiveWorkerSpeed(w) >= minOffloadSpeed
     );
     return {
       routeViaP2P: fasterTierWorkers.length > 0,

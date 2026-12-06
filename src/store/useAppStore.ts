@@ -67,6 +67,8 @@ import {
 } from '../services/tauriBridge';
 import {
   filterFastSwarmWorkers,
+  getEffectiveWorkerSpeed,
+  resolveBestFitModelForHardware,
   selectAgentP2pRoute,
   selectSwarmDispatchModel,
 } from '../utils/modelAvailability';
@@ -177,6 +179,9 @@ interface AppStoreState {
   nodeName: string;
   tier: NodeTier;
   credits: number;
+  creditsTimeForCompute: number;
+  creditsEarnedFromCompute: number;
+  creditsSpentOnCompute: number;
   isSharing: boolean;
   isTogglingShare: boolean;
   serverUrl: string;
@@ -337,6 +342,7 @@ async function dispatchRemoteWithRetry(params: {
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   initialExcludeIds?: string[];
   hasAlternativeWorker: boolean;
+  modelStrategy?: 'exact' | 'best-fit';
   emitStream: boolean;
   onAssigned?: (info: {
     workerNodeId: string;
@@ -365,6 +371,7 @@ async function dispatchRemoteWithRetry(params: {
       numCtx: params.numCtx,
       phase: params.phase,
       excludeNodeIds: excludeIds,
+      modelStrategy: params.modelStrategy,
       emitStream: params.emitStream,
       onAssigned: (info) => {
         assignedWorkerId = info.workerNodeId;
@@ -392,6 +399,7 @@ async function dispatchRemoteWithRetry(params: {
       numCtx: params.numCtx,
       phase: params.phase,
       excludeNodeIds: excludeIds,
+      modelStrategy: params.modelStrategy,
       emitStream: params.emitStream,
       onAssigned: params.onAssigned,
       onChunk: params.onChunk,
@@ -522,6 +530,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   nodeName: readStorage(STORAGE_KEYS.nodeName, ''),
   tier: 'C',
   credits: 0,
+  creditsTimeForCompute: 0,
+  creditsEarnedFromCompute: 0,
+  creditsSpentOnCompute: 0,
   isSharing: false,
   isTogglingShare: false,
   serverUrl: readStorage(STORAGE_KEYS.serverUrl, DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL),
@@ -881,6 +892,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         serverConnected: true,
         networkError: null,
         credits: selfEntry ? selfEntry.credits : state.credits,
+        creditsTimeForCompute:
+          selfEntry?.creditsTimeForCompute ?? state.creditsTimeForCompute,
+        creditsEarnedFromCompute:
+          selfEntry?.creditsEarnedFromCompute ?? state.creditsEarnedFromCompute,
+        creditsSpentOnCompute:
+          selfEntry?.creditsSpentOnCompute ?? state.creditsSpentOnCompute,
         tier: selfEntry ? selfEntry.tier : state.tier,
       }));
     } catch {
@@ -977,25 +994,34 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           leaderboard,
           requesterNodeId: nodeId,
         });
-        const swarmModel = swarmChoice.model;
-        if (swarmChoice.switchedToCompact) {
-          resolvedModelName = swarmModel;
-        }
-        const readyRemoteWorkers = leaderboard.filter(
-          (entry) =>
-            entry.nodeId !== nodeId &&
-            entry.isOnline &&
-            entry.isSharing &&
-            entry.workerReady &&
-            workerMatchesModel(entry.models, swarmModel)
-        );
+        const swarmModel = swarmChoice.model || selectedModel;
+        // Con Best-Fit per nodo tutti i worker pronti con almeno un modello partecipano allo Swarm
+        const readyRemoteWorkers = leaderboard
+          .filter(
+            (entry) =>
+              entry.nodeId !== nodeId &&
+              entry.isOnline &&
+              entry.isSharing &&
+              entry.workerReady &&
+              (entry.models || []).length > 0
+          )
+          .sort((a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a));
         const remoteWorkerCount = readyRemoteWorkers.length;
         const canRunLocalOllama = ollamaStatus.running && models.length > 0;
-        const localPlannerModel = localModelAvailable
-          ? selectedModel
-          : hasLocalModelInstalled(models, swarmModel)
-            ? swarmModel
-            : models[0]?.name || selectedModel;
+        const localVramGb = hardwareSpecs?.gpuVramGb || 0;
+        const localInstalledNames = models.map((m) => m.name);
+        const localBestFitModel =
+          resolveBestFitModelForHardware({
+            installedModels: localInstalledNames,
+            gpuVramGb: localVramGb,
+            preferredModel: selectedModel,
+          }) ||
+          (localModelAvailable
+            ? selectedModel
+            : hasLocalModelInstalled(models, swarmModel)
+              ? swarmModel
+              : models[0]?.name || selectedModel);
+        const localPlannerModel = localBestFitModel;
 
         if (remoteWorkerCount === 0 && !canRunLocalOllama) {
           throw new Error(
@@ -1020,18 +1046,41 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         const fastRemoteWorkers = filterFastSwarmWorkers(readyRemoteWorkers);
         const fastRemoteWorkerCount = fastRemoteWorkers.length;
-        const bestFastRemoteTflops = fastRemoteWorkers[0]?.estimatedTflops || 0;
+        const bestFastRemoteSpeed = fastRemoteWorkers[0]
+          ? getEffectiveWorkerSpeed(fastRemoteWorkers[0])
+          : 0;
+        const selfEntry = nodeId
+          ? leaderboard.find((entry) => entry.nodeId === nodeId)
+          : undefined;
         const localTflops = hardwareSpecs?.estimatedTotalTflops || 0;
+        const rawLocalSpeed = selfEntry
+          ? getEffectiveWorkerSpeed(selfEntry)
+          : Math.max(0.5, localTflops * 6);
+        const localEffectiveSpeed = ollamaStatus.cpuOffloadActive
+          ? Math.max(0.5, rawLocalSpeed * 0.5)
+          : rawLocalSpeed;
+
+        const localCompetitiveForSwarm =
+          canRunLocalOllama &&
+          (remoteWorkerCount === 0 ||
+            bestFastRemoteSpeed === 0 ||
+            localEffectiveSpeed >= bestFastRemoteSpeed / 8);
+
         const preferFastRemotePlanner =
           remoteWorkerCount > 0 &&
           Boolean(nodeId) &&
-          (!canRunLocalOllama ||
-            bestFastRemoteTflops >= Math.max(localTflops * 2.5, 2.0));
+          (!canRunLocalOllama || bestFastRemoteSpeed >= Math.max(localEffectiveSpeed * 2.2, 12));
+
+        const totalFastCapacity =
+          fastRemoteWorkerCount + (localCompetitiveForSwarm ? 1 : 0);
 
         const targetMicrotasks = isTrivialPrompt(trimmed)
           ? 1
-          : fastRemoteWorkerCount >= 2
-            ? Math.min(fastRemoteWorkerCount, deepLoopLevel === 'max' ? 5 : 4)
+          : totalFastCapacity >= 2
+            ? Math.min(
+                Math.max(2, totalFastCapacity + (fastRemoteWorkerCount >= 2 ? 1 : 0)),
+                deepLoopLevel === 'max' ? 5 : 4
+              )
             : remoteWorkerCount > 0
               ? 1
               : deepLoopLevel === 'max'
@@ -1052,20 +1101,45 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
 
           let directText = '';
-          try {
-            const directRes = await dispatchRemoteWithRetry({
-              sessionId,
-              requesterNodeId: nodeId,
-              authToken,
+          const shouldRunAtomicLocalInstead =
+            canRunLocalOllama &&
+            bestFastRemoteSpeed > 0 &&
+            localEffectiveSpeed >= bestFastRemoteSpeed * 1.2;
+
+          if (shouldRunAtomicLocalInstead) {
+            usedLocal = true;
+            resolvedModelName = localBestFitModel;
+            directText = await generateCode({
               prompt: trimmed,
-              model: swarmModel,
+              model: localBestFitModel,
+              ollamaUrl,
               language,
               temperature: 0.2,
               maxTokens: 1536,
               numCtx: 2048,
-              phase: 'draft',
-              hasAlternativeWorker: remoteWorkerCount > 1,
               emitStream: true,
+              onBrowserChunk: (chunk) => {
+                if (!isTauriRuntime() && chunk.token) {
+                  get().appendStreamToken(chunk.token);
+                }
+              },
+            });
+          } else {
+            try {
+              const directRes = await dispatchRemoteWithRetry({
+                sessionId,
+                requesterNodeId: nodeId,
+                authToken,
+                prompt: trimmed,
+                model: swarmModel,
+                language,
+                temperature: 0.2,
+                maxTokens: 1536,
+                numCtx: 2048,
+                phase: 'draft',
+                hasAlternativeWorker: remoteWorkerCount > 1,
+                modelStrategy: 'best-fit',
+                emitStream: true,
               onAssigned: (info) => {
                 if (info.e2eEncrypted) usedE2e = true;
                 resolvedModelName = info.model || resolvedModelName;
@@ -1103,10 +1177,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               throw remoteErr;
             }
             usedLocal = true;
+            resolvedModelName = localBestFitModel;
             set({ streamingContent: '' });
             directText = await generateCode({
               prompt: trimmed,
-              model: localPlannerModel,
+              model: localBestFitModel,
               ollamaUrl,
               language,
               temperature: 0.2,
@@ -1119,6 +1194,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 }
               },
             });
+          }
           }
 
           const msgId = `ai-${Date.now()}`;
@@ -1199,6 +1275,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               numCtx: 2048,
               phase: 'planning' as unknown as 'draft',
               hasAlternativeWorker: remoteWorkerCount > 1,
+              modelStrategy: 'best-fit',
               emitStream: false,
               onAssigned: (info) => {
                 if (info.e2eEncrypted) usedE2e = true;
@@ -1278,7 +1355,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const completedParts: CompletedMicrotask[] = [];
 
         if (remoteWorkerCount > 0 && nodeId) {
-          const microSubtasks = blueprint.microtasks.map((mt) => {
+          // Swarm ibrido: se il nodo locale è competitivo, prende il micro-task più leggero (`light`) in parallelo ai remoti
+          const canHybridLocal =
+            localCompetitiveForSwarm && blueprint.microtasks.length >= 2;
+          const localMicrotask = canHybridLocal
+            ? blueprint.microtasks[blueprint.microtasks.length - 1]
+            : null;
+          const remoteSpecs = localMicrotask
+            ? blueprint.microtasks.slice(0, -1)
+            : blueprint.microtasks;
+
+          const microSubtasks = remoteSpecs.map((mt) => {
             const built = buildMicrotaskPrompt(blueprint, mt, language);
             return {
               subtaskId: mt.subtaskId,
@@ -1290,10 +1377,42 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: 1024,
               numCtx: built.numCtx,
               phase: `mt-${mt.microtaskHash}`,
+              weight: mt.weight || 'medium',
             };
           });
 
-          const swarmRes = await syndNetworkClient.dispatchSwarmTask({
+          const localWorkerName = language === 'en' ? 'Local (Hybrid)' : 'Locale (Ibrido)';
+          const buildLocalHybridBranch = (): SwarmBranchProgress | null =>
+            localMicrotask
+              ? {
+                  subtaskId: localMicrotask.subtaskId,
+                  microtaskHash: localMicrotask.microtaskHash,
+                  label: localMicrotask.title,
+                  scopeSummary: localMicrotask.scope,
+                  workerNodeId: nodeId || 'local',
+                  workerName: localWorkerName,
+                  workerTier: localTier,
+                  workerTflops: localTflops,
+                  model: localBestFitModel,
+                  weight: localMicrotask.weight || 'light',
+                  status: 'running',
+                  tokensCount: 0,
+                  reassignedCount: 0,
+                }
+              : null;
+
+          const mergeHybridBranches = (
+            remoteBranches: SwarmBranchProgress[],
+            localOverride?: SwarmBranchProgress | null
+          ): SwarmBranchProgress[] => {
+            const existingLocal =
+              localOverride ??
+              liveBranches.find((b) => localMicrotask && b.subtaskId === localMicrotask.subtaskId) ??
+              buildLocalHybridBranch();
+            return existingLocal ? [...remoteBranches, existingLocal] : remoteBranches;
+          };
+
+          const remotePromise = syndNetworkClient.dispatchSwarmTask({
             sessionId,
             taskHash,
             requesterNodeId: nodeId,
@@ -1303,9 +1422,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             autoTrimToWorkers: false,
             allowReassign: true,
             maxTflopsGap: 8,
+            modelStrategy: 'best-fit',
+            dynamicQueue: true,
             subtasks: microSubtasks,
             onAssigned: (assignments) => {
-              liveBranches = assignments.map((a) => {
+              const mappedRemote: SwarmBranchProgress[] = assignments.map((a) => {
                 const spec = blueprint.microtasks.find((m) => m.subtaskId === a.subtaskId);
                 return {
                   subtaskId: a.subtaskId,
@@ -1316,11 +1437,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   workerName: a.workerName,
                   workerTier: a.workerTier,
                   workerTflops: a.workerTflops,
+                  model: a.model,
+                  weight: spec?.weight,
                   status: 'running',
                   tokensCount: 0,
                   reassignedCount: 0,
                 };
               });
+              liveBranches = mergeHybridBranches(mappedRemote);
               if (assignments[0]?.model) {
                 resolvedModelName = assignments[0].model;
               }
@@ -1341,6 +1465,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   swarmBranches: liveBranches,
                 },
               });
+            },
+            onSubtaskAssigned: (a) => {
+              const spec = blueprint.microtasks.find((m) => m.subtaskId === a.subtaskId);
+              const nextBranch: SwarmBranchProgress = {
+                subtaskId: a.subtaskId,
+                microtaskHash: a.microtaskHash || spec?.microtaskHash,
+                label: a.label,
+                scopeSummary: spec?.scope,
+                workerNodeId: a.workerNodeId,
+                workerName: a.workerName,
+                workerTier: a.workerTier,
+                workerTflops: a.workerTflops,
+                model: a.model,
+                weight: spec?.weight,
+                status: 'running',
+                tokensCount: 0,
+                reassignedCount: 0,
+              };
+              const exists = liveBranches.some((b) => b.subtaskId === a.subtaskId);
+              liveBranches = exists
+                ? liveBranches.map((b) => (b.subtaskId === a.subtaskId ? nextBranch : b))
+                : [...liveBranches, nextBranch];
+              set((state) => ({
+                loopProgress: state.loopProgress
+                  ? { ...state.loopProgress, swarmBranches: liveBranches }
+                  : null,
+              }));
             },
             onSubtaskReassigned: (info) => {
               totalReassigned += 1;
@@ -1412,6 +1563,59 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }));
             },
           });
+
+          const runLocalHybridBranch = async (): Promise<CompletedMicrotask | null> => {
+            if (!localMicrotask) return null;
+            usedLocal = true;
+            const partStart = performance.now();
+            const built = buildMicrotaskPrompt(blueprint, localMicrotask, language);
+            const partResp = await generateCode({
+              prompt: built.prompt,
+              model: localBestFitModel,
+              ollamaUrl,
+              language,
+              systemOverride: built.systemOverride,
+              temperature: 0.2,
+              maxTokens: 1024,
+              numCtx: built.numCtx,
+              emitStream: false,
+            });
+            const partDuration = Number(
+              ((performance.now() - partStart) / 1000).toFixed(1)
+            );
+            liveBranches = liveBranches.map((b) =>
+              b.subtaskId === localMicrotask.subtaskId
+                ? {
+                    ...b,
+                    status: 'done',
+                    durationSec: partDuration,
+                    tokensCount: Math.max(1, Math.round(partResp.length / 4)),
+                  }
+                : b
+            );
+            set((state) => ({
+              loopProgress: state.loopProgress
+                ? { ...state.loopProgress, swarmBranches: liveBranches }
+                : null,
+            }));
+            return {
+              subtaskId: localMicrotask.subtaskId,
+              microtaskHash: localMicrotask.microtaskHash,
+              title: localMicrotask.title,
+              workerName: localWorkerName,
+              workerTier: localTier,
+              response: partResp,
+            };
+          };
+
+          const [swarmRes, localHybridPart] = await Promise.all([
+            remotePromise,
+            runLocalHybridBranch().catch(() => null),
+          ]);
+
+          if (localHybridPart && localHybridPart.response.trim()) {
+            completedParts.push(localHybridPart);
+          }
 
           for (const r of swarmRes.results) {
             if (r.settlement) {
@@ -1632,6 +1836,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               numCtx: synthCtx,
               phase: 'synthesize',
               hasAlternativeWorker: remoteWorkerCount > 1,
+              modelStrategy: 'best-fit',
               emitStream: true,
               onAssigned: (info) => {
                 resolvedModelName = info.model || resolvedModelName;
@@ -1778,6 +1983,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             w.workerReady &&
             workerMatchesModel(w.models, selectedModel)
         ).length;
+        const anyReadyCount = get().leaderboard.filter(
+          (w) =>
+            w.nodeId !== nodeId &&
+            w.isOnline &&
+            w.isSharing &&
+            w.workerReady &&
+            (w.models || []).length > 0
+        ).length;
 
         try {
           const remoteRes = await dispatchRemoteWithRetry({
@@ -1793,7 +2006,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             numCtx: opts.numCtx,
             phase: opts.phase,
             initialExcludeIds: usedRemoteWorkers,
-            hasAlternativeWorker: readyCount > 1,
+            hasAlternativeWorker: anyReadyCount > 1,
+            modelStrategy:
+              routingMode === 'auto' || readyCount === 0 ? 'best-fit' : 'exact',
             emitStream: opts.emitStream,
             onAssigned: (info) => {
               if (!usedRemoteWorkers.includes(info.workerNodeId)) {
@@ -2198,35 +2413,41 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   applyHeartbeatPayload: (payload: HeartbeatPayload) => {
-    set({
+    set((state) => ({
       nodeId: payload.nodeId,
       tier: payload.tier,
       credits: payload.credits,
+      creditsTimeForCompute:
+        payload.creditsTimeForCompute ?? state.creditsTimeForCompute,
+      creditsEarnedFromCompute:
+        payload.creditsEarnedFromCompute ?? state.creditsEarnedFromCompute,
+      creditsSpentOnCompute:
+        payload.creditsSpentOnCompute ?? state.creditsSpentOnCompute,
       lastEarnedTick: payload.earnedThisTick,
       isSharing: payload.isSharing,
       lastHeartbeat: payload.lastHeartbeat,
       serverConnected: true,
       networkError: null,
       networkStats: {
-        ...get().networkStats,
+        ...state.networkStats,
         onlineNodes: payload.onlineNodes,
         sharingNodes: payload.sharingNodes,
-        liveCpuCores: payload.liveCpuCores ?? get().networkStats.liveCpuCores,
-        liveRamGb: payload.liveRamGb ?? get().networkStats.liveRamGb,
-        liveVramGb: payload.liveVramGb ?? get().networkStats.liveVramGb,
+        liveCpuCores: payload.liveCpuCores ?? state.networkStats.liveCpuCores,
+        liveRamGb: payload.liveRamGb ?? state.networkStats.liveRamGb,
+        liveVramGb: payload.liveVramGb ?? state.networkStats.liveVramGb,
         liveMeasuredCpuGflops:
-          payload.liveMeasuredCpuGflops ?? get().networkStats.liveMeasuredCpuGflops,
+          payload.liveMeasuredCpuGflops ?? state.networkStats.liveMeasuredCpuGflops,
         liveEstimatedTflops:
-          payload.liveEstimatedTflops ?? get().networkStats.liveEstimatedTflops,
-        sharingCpuCores: payload.sharingCpuCores ?? get().networkStats.sharingCpuCores,
-        sharingRamGb: payload.sharingRamGb ?? get().networkStats.sharingRamGb,
-        sharingVramGb: payload.sharingVramGb ?? get().networkStats.sharingVramGb,
+          payload.liveEstimatedTflops ?? state.networkStats.liveEstimatedTflops,
+        sharingCpuCores: payload.sharingCpuCores ?? state.networkStats.sharingCpuCores,
+        sharingRamGb: payload.sharingRamGb ?? state.networkStats.sharingRamGb,
+        sharingVramGb: payload.sharingVramGb ?? state.networkStats.sharingVramGb,
         sharingMeasuredCpuGflops:
-          payload.sharingMeasuredCpuGflops ?? get().networkStats.sharingMeasuredCpuGflops,
+          payload.sharingMeasuredCpuGflops ?? state.networkStats.sharingMeasuredCpuGflops,
         sharingEstimatedTflops:
-          payload.sharingEstimatedTflops ?? get().networkStats.sharingEstimatedTflops,
+          payload.sharingEstimatedTflops ?? state.networkStats.sharingEstimatedTflops,
       },
-    });
+    }));
   },
 
   recoverSharingAuth: async () => {

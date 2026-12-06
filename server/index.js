@@ -110,6 +110,12 @@ if (!existingColumns.has('public_key')) {
 if (!existingColumns.has('auth_token_hash')) {
   db.exec('ALTER TABLE nodes ADD COLUMN auth_token_hash TEXT;');
 }
+if (!existingColumns.has('measured_tok_s')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN measured_tok_s REAL NOT NULL DEFAULT 0;');
+}
+if (!existingColumns.has('time_for_compute_credits')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN time_for_compute_credits REAL NOT NULL DEFAULT 0;');
+}
 
 const settlementColumns = new Set(
   db.prepare('PRAGMA table_info(task_settlements)').all().map((c) => c.name)
@@ -353,6 +359,7 @@ const stmtUpdateNodeAuth = db.prepare(`
 const stmtUpdateHeartbeat = db.prepare(`
   UPDATE nodes SET
     credits = @credits,
+    time_for_compute_credits = @time_for_compute_credits,
     is_sharing = @is_sharing,
     last_heartbeat = @last_heartbeat,
     last_credit_at = @last_credit_at
@@ -372,6 +379,8 @@ const stmtLeaderboard = db.prepare(`
     gpu_vram_gb,
     measured_cpu_gflops,
     estimated_tflops,
+    measured_tok_s,
+    time_for_compute_credits,
     tier,
     credits,
     is_sharing,
@@ -484,6 +493,62 @@ const stmtDeductCredits = db.prepare(
 const stmtAddCredits = db.prepare(
   'UPDATE nodes SET credits = ROUND(credits + @amount, 6) WHERE id = @id'
 );
+const stmtUpdateNodeTokPerSec = db.prepare(
+  'UPDATE nodes SET measured_tok_s = @measured_tok_s WHERE id = @id'
+);
+const stmtUpdateNodeTimeForCompute = db.prepare(
+  'UPDATE nodes SET time_for_compute_credits = @time_for_compute_credits WHERE id = @id'
+);
+
+// Backfill Time-for-Compute storico per nodi esistenti con saldo > welcome bonus
+const tfcBackfillRows = db
+  .prepare('SELECT id, credits, time_for_compute_credits FROM nodes WHERE time_for_compute_credits = 0 AND credits > @welcome')
+  .all({ welcome: WELCOME_BONUS_CREDITS });
+if (tfcBackfillRows.length > 0) {
+  const backfillTfcTx = db.transaction((rows) => {
+    for (const r of rows) {
+      const s = stmtNodeSettlementSummary.get({ nodeId: r.id });
+      const earnedCompute = Number(s?.creditsEarnedFromCompute || 0);
+      const spentCompute = Number(s?.creditsSpentOnCompute || 0);
+      const derivedTfc = Math.max(
+        0,
+        Number((Number(r.credits || 0) - WELCOME_BONUS_CREDITS - earnedCompute + spentCompute).toFixed(6))
+      );
+      if (derivedTfc > 0) {
+        stmtUpdateNodeTimeForCompute.run({
+          id: r.id,
+          time_for_compute_credits: derivedTfc,
+        });
+      }
+    }
+  });
+  backfillTfcTx(tfcBackfillRows);
+}
+
+// Backfill iniziale media tok/s reali dai settlement recenti per i nodi con measured_tok_s = 0
+const tokBackfillRows = db
+  .prepare(`
+    SELECT worker_node_id AS nodeId,
+           AVG(MIN(250.0, MAX(0.05, CAST(tokens_generated AS REAL) / MAX(duration_sec, 0.2)))) AS avgTokS
+    FROM task_settlements
+    WHERE tokens_generated >= 5 AND duration_sec >= 0.2
+    GROUP BY worker_node_id
+  `)
+  .all();
+if (tokBackfillRows.length > 0) {
+  const backfillTokTx = db.transaction((rows) => {
+    for (const r of rows) {
+      const node = db.prepare('SELECT measured_tok_s FROM nodes WHERE id = ?').get(r.nodeId);
+      if (node && (!node.measured_tok_s || node.measured_tok_s <= 0)) {
+        stmtUpdateNodeTokPerSec.run({
+          id: r.nodeId,
+          measured_tok_s: Number(Number(r.avgTokS || 0).toFixed(2)),
+        });
+      }
+    }
+  });
+  backfillTokTx(tokBackfillRows);
+}
 
 // Registri in memoria per worker WebSocket attivi, job distribuiti e swarm paralleli
 const activeWorkers = new Map(); // nodeId -> { ws, nodeId, isSharing, ollamaRunning, models, busyJobs: Set<string>, updatedAt }
@@ -544,6 +609,89 @@ function matchWorkerModel(workerModels, requestedModel) {
 }
 
 /**
+ * Estrae i miliardi di parametri (es. 7b -> 7, 3.5:4b -> 4) dal nome modello Ollama.
+ */
+function extractModelParamB(modelName) {
+  const lower = String(modelName || '').toLowerCase();
+  const match = lower.match(/(?::|-)(\d+(?:\.\d+)?)b\b/);
+  if (match) return Number(match[1]) || 7;
+  if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
+  if (lower.includes('codestral')) return 22;
+  return 7;
+}
+
+/**
+ * Punteggio affinita' coding del modello per selezionare il miglior modello disponibile per nodo.
+ */
+function scoreCodingModelFamily(modelName) {
+  const lower = String(modelName || '').toLowerCase();
+  let score = 50;
+  if (lower.includes('qwen2.5-coder') || lower.includes('qwen3-coder')) score = 100;
+  else if (lower.includes('deepseek-coder') || lower.includes('codestral')) score = 92;
+  else if (lower.includes('qwen3.5') || lower.includes('qwen3')) score = 86;
+  else if (lower.includes('codellama')) score = 82;
+  else if (lower.includes('starcoder2')) score = 78;
+  else if (lower.includes('qwen')) score = 75;
+  else if (lower.includes('gemma') || lower.includes('llama') || lower.includes('mistral')) score = 62;
+  if (lower.includes(':latest')) score -= 1;
+  if (/(q3_k_m|q4_k_m)/.test(lower)) score += 2;
+  return score;
+}
+
+/**
+ * Limite massimo sicuro di parametri (in miliardi) che il nodo puo' reggere senza offload CPU pesante.
+ */
+function getMaxSafeParamsForNode(row) {
+  const vram = Number(row?.gpu_vram_gb) || 0;
+  if (vram >= 20) return 34;
+  if (vram >= 12) return 16;
+  if (vram >= 6.5) return 8.5;
+  if (vram >= 3.5) return 4.5;
+  return 4.2;
+}
+
+/**
+ * Risolve il modello eseguibile su un worker: in modalita' `exact` richiede il match esatto;
+ * in modalita' `best-fit` sceglie il modello richiesto se regge in VRAM/CPU del nodo,
+ * altrimenti il miglior modello coding compatibile con le risorse hardware del nodo.
+ */
+function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = 'exact') {
+  if (!Array.isArray(workerModels) || workerModels.length === 0) return null;
+  const exact = matchWorkerModel(workerModels, requestedModel);
+  if (modelStrategy !== 'best-fit') {
+    return exact;
+  }
+
+  const maxSafeParams = getMaxSafeParamsForNode(row);
+  if (exact && extractModelParamB(exact) <= maxSafeParams) {
+    return exact;
+  }
+
+  const fitsSafe = workerModels.filter((m) => extractModelParamB(m) <= maxSafeParams);
+  const pool = fitsSafe.length > 0 ? fitsSafe : workerModels;
+
+  const ranked = [...pool].sort((a, b) => {
+    const famDiff = scoreCodingModelFamily(b) - scoreCodingModelFamily(a);
+    if (famDiff !== 0) return famDiff;
+    const pa = extractModelParamB(a);
+    const pb = extractModelParamB(b);
+    return fitsSafe.length > 0 ? pb - pa : pa - pb;
+  });
+
+  return ranked[0] || exact || null;
+}
+
+/**
+ * Velocita' effettiva del nodo usata dal routing: usa `measured_tok_s` reale se disponibile,
+ * altrimenti fallback proporzionale ai TFLOPS stimati (TFLOPS * 6).
+ */
+function getEffectiveNodeSpeed(row, tflops) {
+  const tokS = Number(row?.measured_tok_s) || 0;
+  if (tokS > 0) return tokS;
+  return Math.max(0.5, (Number(tflops) || MIN_NODE_TFLOPS) * 6);
+}
+
+/**
  * Aggrega i modelli esposti dai worker attualmente pronti sulla rete SYND.
  */
 function getNetworkModels(excludeNodeId = null) {
@@ -598,16 +746,18 @@ function getNetworkModels(excludeNodeId = null) {
  * Seleziona il miglior worker live disponibile per un modello e un richiedente.
  */
 /**
- * Filtra gli straggler troppo lenti rispetto al worker migliore (evita che un nodo CPU 0.1 TFLOPS
- * blocchi uno Swarm o batta una GPU occupata solo perche' busyCount=0), mantenendo il pool completo come fallback.
+ * Filtra gli straggler troppo lenti rispetto al worker migliore (usando tok/s misurati reali o TFLOPS),
+ * mantenendo il pool completo come fallback.
  */
-function filterFastWorkerPool(candidates, maxTflopsGap = 8, maxBusyJobsPerFastNode = Infinity) {
+function filterFastWorkerPool(candidates, maxSpeedGap = 8, maxBusyJobsPerFastNode = Infinity) {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
-  const topTflops = candidates.reduce((best, c) => Math.max(best, c.tflops || 0), 0);
-  if (topTflops < 1.5) return candidates;
-  const minFastTflops = Math.max(0.5, topTflops / maxTflopsGap);
+  const topSpeed = candidates.reduce((best, c) => Math.max(best, c.effectiveSpeed || 0), 0);
+  if (topSpeed < 9.0) return candidates;
+  const minFastSpeed = Math.max(3.0, topSpeed / maxSpeedGap);
   const fast = candidates.filter(
-    (c) => (c.tflops || 0) >= minFastTflops && (c.busyCount || 0) < maxBusyJobsPerFastNode
+    (c) =>
+      (c.effectiveSpeed || 0) >= minFastSpeed &&
+      (c.busyCount || 0) < maxBusyJobsPerFastNode
   );
   return fast.length > 0 ? fast : candidates;
 }
@@ -617,6 +767,7 @@ function selectBestWorker({
   requestedModel,
   excludeNodeIds = [],
   requireE2e = false,
+  modelStrategy = 'exact',
 }) {
   const excludedSet = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds : []);
   const allCandidates = [];
@@ -638,22 +789,29 @@ function selectBestWorker({
       continue;
     }
 
-    const matchedModel = matchWorkerModel(worker.models, requestedModel);
-    if (!matchedModel) {
-      continue;
-    }
-
     const row = stmtFindNodeById.get(worker.nodeId);
     if (!row || !row.is_sharing) {
       continue;
     }
 
+    const matchedModel = resolveWorkerModel(
+      worker.models,
+      row,
+      requestedModel,
+      modelStrategy
+    );
+    if (!matchedModel) {
+      continue;
+    }
+
+    const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
     const candidate = {
       worker,
       row,
       matchedModel,
       busyCount: worker.busyJobs.size,
-      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tflops,
+      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
       tierRank: TIER_RANK[row.tier] || 0,
     };
 
@@ -670,6 +828,7 @@ function selectBestWorker({
   pool.sort(
     (a, b) =>
       a.busyCount - b.busyCount ||
+      b.effectiveSpeed - a.effectiveSpeed ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank
   );
@@ -687,6 +846,7 @@ function selectDistinctWorkers({
   autoTrimToWorkers = true,
   requireE2e = false,
   maxTflopsGap = 0,
+  modelStrategy = 'exact',
 }) {
   const candidates = [];
 
@@ -706,22 +866,29 @@ function selectDistinctWorkers({
       continue;
     }
 
-    const matchedModel = matchWorkerModel(worker.models, requestedModel);
-    if (!matchedModel) {
-      continue;
-    }
-
     const row = stmtFindNodeById.get(worker.nodeId);
     if (!row || !row.is_sharing) {
       continue;
     }
 
+    const matchedModel = resolveWorkerModel(
+      worker.models,
+      row,
+      requestedModel,
+      modelStrategy
+    );
+    if (!matchedModel) {
+      continue;
+    }
+
+    const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
     candidates.push({
       worker,
       row,
       matchedModel,
       busyCount: worker.busyJobs.size,
-      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tflops,
+      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
       tierRank: TIER_RANK[row.tier] || 0,
     });
   }
@@ -734,6 +901,7 @@ function selectDistinctWorkers({
   pool.sort(
     (a, b) =>
       a.busyCount - b.busyCount ||
+      b.effectiveSpeed - a.effectiveSpeed ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank
   );
@@ -779,23 +947,30 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
       continue;
     }
 
-    const matchedModel = matchWorkerModel(worker.models, swarm.requestedModel);
-    if (!matchedModel) {
-      continue;
-    }
-
     const row = stmtFindNodeById.get(worker.nodeId);
     if (!row || !row.is_sharing) {
       continue;
     }
 
+    const matchedModel = resolveWorkerModel(
+      worker.models,
+      row,
+      swarm.requestedModel,
+      swarm.modelStrategy || 'exact'
+    );
+    if (!matchedModel) {
+      continue;
+    }
+
+    const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
     candidates.push({
       worker,
       row,
       matchedModel,
       alreadyInSwarm: activeSwarmWorkerIds.has(worker.nodeId) ? 1 : 0,
       busyCount: worker.busyJobs.size,
-      tflops: Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS),
+      tflops,
+      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
       tierRank: TIER_RANK[row.tier] || 0,
     });
   }
@@ -806,6 +981,7 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
     (a, b) =>
       a.alreadyInSwarm - b.alreadyInSwarm ||
       a.busyCount - b.busyCount ||
+      b.effectiveSpeed - a.effectiveSpeed ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank
   );
@@ -852,6 +1028,16 @@ const settleTaskCreditsTx = db.transaction((params) => {
 
   const updatedRequester = stmtFindNodeById.get(requesterNodeId);
   const updatedWorker = stmtFindNodeById.get(workerNodeId);
+
+  const validTokens = Math.max(0, Math.floor(Number(tokensGenerated) || 0));
+  if (validTokens >= 5 && safeDuration >= 0.2) {
+    const instantTokPerSec = Math.min(250, Math.max(0.05, validTokens / safeDuration));
+    const prevTokPerSec = Math.max(0, Number(worker.measured_tok_s) || 0);
+    const nextTokPerSec = Number(
+      (prevTokPerSec > 0 ? prevTokPerSec * 0.6 + instantTokPerSec * 0.4 : instantTokPerSec).toFixed(2)
+    );
+    stmtUpdateNodeTokPerSec.run({ id: workerNodeId, measured_tok_s: nextTokPerSec });
+  }
 
   stmtInsertSettlement.run({
     id: jobId,
@@ -1002,6 +1188,15 @@ function getNetworkStats(now = Date.now()) {
   };
 }
 
+function getNodeCreditBreakdown(nodeRow) {
+  const summary = stmtNodeSettlementSummary.get({ nodeId: nodeRow.id });
+  return {
+    creditsTimeForCompute: Number(Number(nodeRow.time_for_compute_credits || 0).toFixed(6)),
+    creditsEarnedFromCompute: Number(Number(summary?.creditsEarnedFromCompute || 0).toFixed(6)),
+    creditsSpentOnCompute: Number(Number(summary?.creditsSpentOnCompute || 0).toFixed(6)),
+  };
+}
+
 /**
  * Formatta un record DB nel payload JSON esposto al client.
  */
@@ -1016,6 +1211,7 @@ function serializeNode(row, now = Date.now()) {
       liveWorker.ollamaRunning &&
       liveWorker.models.length > 0
   );
+  const breakdown = getNodeCreditBreakdown(row);
 
   return {
     nodeId: row.id,
@@ -1027,8 +1223,12 @@ function serializeNode(row, now = Date.now()) {
     gpuVramGb: row.gpu_vram_gb,
     measuredCpuGflops: Number(Number(row.measured_cpu_gflops || 0).toFixed(1)),
     estimatedTflops: Number(Number(row.estimated_tflops || 0).toFixed(2)),
+    measuredTokPerSec: Number(Number(row.measured_tok_s || 0).toFixed(2)),
     tier: row.tier,
     credits: Number(Number(row.credits).toFixed(6)),
+    creditsTimeForCompute: breakdown.creditsTimeForCompute,
+    creditsEarnedFromCompute: breakdown.creditsEarnedFromCompute,
+    creditsSpentOnCompute: breakdown.creditsSpentOnCompute,
     isSharing: Boolean(row.is_sharing),
     isOnline,
     verifiedIdentity: Boolean(row.public_key),
@@ -1117,6 +1317,188 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
       client.send(payload);
     }
   }
+}
+
+/**
+ * Helper condiviso per allocare un micro-task dello Swarm su uno specifico worker e armare timeout/E2E.
+ */
+function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
+  const subtaskId =
+    typeof sub.subtaskId === 'string' && sub.subtaskId.trim()
+      ? sub.subtaskId.trim()
+      : `branch-${defaultIndex + 1}`;
+  const subtaskLabel =
+    typeof sub.label === 'string' && sub.label.trim() ? sub.label.trim() : subtaskId;
+  const microtaskHash =
+    typeof sub.microtaskHash === 'string' && sub.microtaskHash.trim()
+      ? sub.microtaskHash.trim().slice(0, 64)
+      : null;
+  const subtaskPhase =
+    typeof sub.phase === 'string' ? sub.phase : `swarm-${subtaskId}`;
+
+  swarm.subtaskMeta.set(subtaskId, {
+    sub,
+    label: subtaskLabel,
+    microtaskHash,
+    phase: subtaskPhase,
+    failedWorkerIds: new Set(),
+    retries: 0,
+  });
+
+  const jobId = crypto.randomUUID();
+  const startedAt = Date.now();
+  const isE2e = swarm.e2e === true;
+
+  selected.worker.busyJobs.add(jobId);
+  swarm.jobIds.add(jobId);
+
+  const swarmJob = {
+    jobId,
+    requestId: null,
+    swarmId: swarm.swarmId,
+    taskHash: swarm.taskHash || null,
+    subtaskId,
+    microtaskHash,
+    subtaskLabel,
+    sessionId: swarm.sessionId,
+    requesterWs: swarm.requesterWs,
+    requesterNodeId: swarm.requesterNodeId,
+    workerWs: selected.worker.ws,
+    workerNodeId: selected.worker.nodeId,
+    model: selected.matchedModel,
+    phase: subtaskPhase,
+    e2e: isE2e,
+    state: isE2e ? 'awaiting-payload' : 'running',
+    requesterE2ePublicKey:
+      typeof sub.requesterE2ePublicKey === 'string'
+        ? sub.requesterE2ePublicKey.trim()
+        : null,
+    startedAt,
+    timeoutHandle: null,
+    onTimeout: null,
+  };
+  activeJobs.set(jobId, swarmJob);
+
+  const onSwarmTimeout = (timedOut) => {
+    if (timedOut.state === 'running') {
+      sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+    }
+    handleSwarmSubtaskFailure(
+      timedOut,
+      timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+      timedOut.state === 'awaiting-payload'
+        ? 'Timeout invio payload cifrato E2E.'
+        : 'Timeout esecuzione subtask nello Swarm.'
+    );
+    broadcastNetworkUpdate('network-update');
+  };
+
+  if (isE2e) {
+    swarmJob.onTimeout = onSwarmTimeout;
+    swarmJob.timeoutHandle = setTimeout(() => {
+      const timedOut = releaseActiveJob(jobId);
+      if (timedOut) onSwarmTimeout(timedOut);
+    }, PAYLOAD_TIMEOUT_MS);
+  } else {
+    armRunningJobTimeout(swarmJob, onSwarmTimeout);
+  }
+
+  const workerTflops = Math.max(Number(selected.row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+
+  const assignment = {
+    subtaskId,
+    ...(microtaskHash ? { microtaskHash } : {}),
+    label: subtaskLabel,
+    jobId,
+    workerNodeId: selected.row.id,
+    workerName: selected.row.name,
+    workerTier: selected.row.tier,
+    workerTflops: Number(workerTflops.toFixed(2)),
+    model: selected.matchedModel,
+    ...(isE2e ? { workerE2ePublicKey: selected.worker.e2ePublicKey } : {}),
+  };
+
+  const dispatchPayload = isE2e
+    ? null
+    : {
+        workerWs: selected.worker.ws,
+        payload: {
+          type: 'worker-task-assign',
+          jobId,
+          model: selected.matchedModel,
+          prompt: String(sub.prompt || ''),
+          language: swarm.language,
+          systemOverride:
+            typeof sub.systemOverride === 'string' ? sub.systemOverride : undefined,
+          temperature: typeof sub.temperature === 'number' ? sub.temperature : undefined,
+          maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
+          numCtx: typeof sub.numCtx === 'number' ? sub.numCtx : undefined,
+        },
+      };
+
+  return { assignment, dispatchPayload };
+}
+
+/**
+ * Estrae il prossimo micro-task dalla coda dinamica dello Swarm e lo assegna al worker appena liberato.
+ */
+function dispatchNextQueuedSwarmSubtask(swarm, preferredWorkerNodeId = null) {
+  if (!swarm || !Array.isArray(swarm.pendingQueue) || swarm.pendingQueue.length === 0) {
+    return false;
+  }
+
+  let selected = null;
+  if (preferredWorkerNodeId) {
+    const worker = activeWorkers.get(preferredWorkerNodeId);
+    const row = worker ? stmtFindNodeById.get(preferredWorkerNodeId) : null;
+    if (
+      worker &&
+      worker.ws &&
+      worker.ws.readyState === 1 &&
+      worker.isSharing &&
+      worker.ollamaRunning &&
+      (!swarm.e2e || worker.e2ePublicKey) &&
+      row &&
+      row.is_sharing
+    ) {
+      const matchedModel = resolveWorkerModel(
+        worker.models,
+        row,
+        swarm.requestedModel,
+        swarm.modelStrategy || 'exact'
+      );
+      if (matchedModel) {
+        selected = { worker, row, matchedModel };
+      }
+    }
+  }
+
+  if (!selected) {
+    selected = selectFallbackWorkerForSwarm(swarm, new Set());
+  }
+  if (!selected) return false;
+
+  const nextSub = swarm.pendingQueue.shift();
+  const nextIndex = (swarm.dispatchedCount = (swarm.dispatchedCount || 0) + 1);
+  const { assignment, dispatchPayload } = createAndArmSwarmJob(
+    swarm,
+    nextSub,
+    selected,
+    nextIndex
+  );
+
+  sendWsJson(swarm.requesterWs, {
+    type: 'swarm-subtask-assigned',
+    swarmId: swarm.swarmId,
+    ...(swarm.taskHash ? { taskHash: swarm.taskHash } : {}),
+    ...(swarm.e2e ? { e2e: true } : {}),
+    assignment,
+  });
+
+  if (dispatchPayload) {
+    sendWsJson(dispatchPayload.workerWs, dispatchPayload.payload);
+  }
+  return true;
 }
 
 /**
@@ -1304,6 +1686,7 @@ function handleSwarmSubtaskFailure(job, code, error) {
     code,
     error,
   });
+  dispatchNextQueuedSwarmSubtask(swarm);
   finalizeSwarmIfDone(job.swarmId);
 }
 
@@ -1516,6 +1899,7 @@ wss.on('connection', (ws) => {
         requestedModel,
         excludeNodeIds: msg.excludeNodeIds,
         requireE2e: isE2e,
+        modelStrategy: msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact',
       });
 
       if (!selected) {
@@ -1743,14 +2127,23 @@ wss.on('connection', (ws) => {
       }
 
       const autoTrim = msg.autoTrimToWorkers !== false;
+      const dynamicQueue = msg.dynamicQueue === true;
       const maxTflopsGap = Number(msg.maxTflopsGap) > 0 ? Number(msg.maxTflopsGap) : 0;
+      const modelStrategy = msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact';
+
+      const weightRank = { heavy: 3, medium: 2, light: 1 };
+      const orderedSubtasks = [...rawSubtasks].sort(
+        (a, b) => (weightRank[b?.weight] || 2) - (weightRank[a?.weight] || 2)
+      );
+
       const selectedWorkers = selectDistinctWorkers({
         requesterNodeId,
         requestedModel,
-        count: rawSubtasks.length,
-        autoTrimToWorkers: autoTrim,
+        count: orderedSubtasks.length,
+        autoTrimToWorkers: dynamicQueue ? true : autoTrim,
         requireE2e: isE2e,
         maxTflopsGap,
+        modelStrategy,
       });
 
       if (selectedWorkers.length === 0) {
@@ -1759,17 +2152,21 @@ wss.on('connection', (ws) => {
           swarmId,
           code: isE2e ? 'NO_E2E_WORKERS_AVAILABLE' : 'NO_WORKERS_AVAILABLE',
           error: isE2e
-            ? `Nessun nodo worker E2E in Sharing Mode ha il modello '${requestedModel}' disponibile per lo Swarm.`
-            : `Nessun nodo worker in Sharing Mode ha il modello '${requestedModel}' disponibile per lo Swarm.`,
+            ? `Nessun nodo worker E2E in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`
+            : `Nessun nodo worker in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`,
         });
         return;
       }
 
-      const activeSubtasks = rawSubtasks.slice(0, selectedWorkers.length);
+      const activeSubtasks = orderedSubtasks.slice(0, selectedWorkers.length);
+      const pendingQueue = dynamicQueue
+        ? orderedSubtasks.slice(selectedWorkers.length)
+        : [];
       const swarmState = {
         swarmId,
         taskHash,
         requestedModel,
+        modelStrategy,
         language: msg.language === 'en' ? 'en' : 'it',
         allowReassign,
         maxRetriesPerSubtask: 2,
@@ -1779,7 +2176,9 @@ wss.on('connection', (ws) => {
         e2e: isE2e,
         jobIds: new Set(),
         subtaskMeta: new Map(),
-        totalSubtasks: activeSubtasks.length,
+        pendingQueue,
+        dispatchedCount: activeSubtasks.length,
+        totalSubtasks: activeSubtasks.length + pendingQueue.length,
         results: [],
         errors: [],
       };
@@ -1791,118 +2190,15 @@ wss.on('connection', (ws) => {
       for (let i = 0; i < activeSubtasks.length; i += 1) {
         const sub = activeSubtasks[i] || {};
         const selected = selectedWorkers[i];
-        const subtaskId =
-          typeof sub.subtaskId === 'string' && sub.subtaskId.trim()
-            ? sub.subtaskId.trim()
-            : `branch-${i + 1}`;
-        const subtaskLabel =
-          typeof sub.label === 'string' && sub.label.trim()
-            ? sub.label.trim()
-            : subtaskId;
-        const microtaskHash =
-          typeof sub.microtaskHash === 'string' && sub.microtaskHash.trim()
-            ? sub.microtaskHash.trim().slice(0, 64)
-            : null;
-        const subtaskPhase =
-          typeof sub.phase === 'string' ? sub.phase : `swarm-${subtaskId}`;
-        swarmState.subtaskMeta.set(subtaskId, {
+        const { assignment, dispatchPayload } = createAndArmSwarmJob(
+          swarmState,
           sub,
-          label: subtaskLabel,
-          microtaskHash,
-          phase: subtaskPhase,
-          failedWorkerIds: new Set(),
-          retries: 0,
-        });
-        const jobId = crypto.randomUUID();
-        const startedAt = Date.now();
-
-        selected.worker.busyJobs.add(jobId);
-        swarmState.jobIds.add(jobId);
-        const swarmJob = {
-          jobId,
-          requestId: null,
-          swarmId,
-          taskHash,
-          subtaskId,
-          microtaskHash,
-          subtaskLabel,
-          sessionId: swarmState.sessionId,
-          requesterWs: ws,
-          requesterNodeId,
-          workerWs: selected.worker.ws,
-          workerNodeId: selected.worker.nodeId,
-          model: selected.matchedModel,
-          phase: subtaskPhase,
-          e2e: isE2e,
-          state: isE2e ? 'awaiting-payload' : 'running',
-          requesterE2ePublicKey:
-            typeof sub.requesterE2ePublicKey === 'string'
-              ? sub.requesterE2ePublicKey.trim()
-              : null,
-          startedAt,
-          timeoutHandle: null,
-          onTimeout: null,
-        };
-        activeJobs.set(jobId, swarmJob);
-
-        const onInitialSwarmTimeout = (timedOut) => {
-          if (timedOut.state === 'running') {
-            sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
-          }
-          handleSwarmSubtaskFailure(
-            timedOut,
-            timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
-            timedOut.state === 'awaiting-payload'
-              ? 'Timeout invio payload cifrato E2E.'
-              : 'Timeout esecuzione subtask nello Swarm.'
-          );
-          broadcastNetworkUpdate('network-update');
-        };
-        if (isE2e) {
-          swarmJob.onTimeout = onInitialSwarmTimeout;
-          swarmJob.timeoutHandle = setTimeout(() => {
-            const timedOut = releaseActiveJob(jobId);
-            if (timedOut) onInitialSwarmTimeout(timedOut);
-          }, PAYLOAD_TIMEOUT_MS);
-        } else {
-          armRunningJobTimeout(swarmJob, onInitialSwarmTimeout);
-        }
-
-        const workerTflops = Math.max(
-          Number(selected.row.estimated_tflops) || 0,
-          MIN_NODE_TFLOPS
+          selected,
+          i
         );
-
-        assignments.push({
-          subtaskId,
-          ...(microtaskHash ? { microtaskHash } : {}),
-          label: subtaskLabel,
-          jobId,
-          workerNodeId: selected.row.id,
-          workerName: selected.row.name,
-          workerTier: selected.row.tier,
-          workerTflops: Number(workerTflops.toFixed(2)),
-          model: selected.matchedModel,
-          ...(isE2e ? { workerE2ePublicKey: selected.worker.e2ePublicKey } : {}),
-        });
-
-        if (!isE2e) {
-          dispatchPayloads.push({
-            workerWs: selected.worker.ws,
-            payload: {
-              type: 'worker-task-assign',
-              jobId,
-              model: selected.matchedModel,
-              prompt: String(sub.prompt || ''),
-              language: msg.language === 'en' ? 'en' : 'it',
-              systemOverride:
-                typeof sub.systemOverride === 'string' ? sub.systemOverride : undefined,
-              temperature:
-                typeof sub.temperature === 'number' ? sub.temperature : undefined,
-              maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
-              numCtx: typeof sub.numCtx === 'number' ? sub.numCtx : undefined,
-            },
-          });
+        assignments.push(assignment);
+        if (dispatchPayload) {
+          dispatchPayloads.push(dispatchPayload);
         }
       }
 
@@ -2133,6 +2429,7 @@ wss.on('connection', (ws) => {
               model: settlement.model,
               settlement,
             });
+            dispatchNextQueuedSwarmSubtask(swarm, job.workerNodeId);
             finalizeSwarmIfDone(job.swarmId);
           }
         } else {
@@ -2493,10 +2790,14 @@ app.post('/heartbeat', (req, res) => {
     }
 
     const roundedCredits = Number(updatedCredits.toFixed(6));
+    const updatedTfcCredits = Number(
+      ((Number(node.time_for_compute_credits) || 0) + earnedThisTick).toFixed(6)
+    );
 
     stmtUpdateHeartbeat.run({
       id: node.id,
       credits: roundedCredits,
+      time_for_compute_credits: updatedTfcCredits,
       is_sharing: isSharingNow ? 1 : 0,
       last_heartbeat: now,
       last_credit_at: nextCreditAt,
@@ -2510,12 +2811,20 @@ app.post('/heartbeat', (req, res) => {
     }
 
     const stats = getNetworkStats(now);
+    const settlementSummary = stmtNodeSettlementSummary.get({ nodeId: node.id });
     broadcastNetworkUpdate('heartbeat');
 
     return res.json({
       nodeId: node.id,
       tier: node.tier,
       credits: roundedCredits,
+      creditsTimeForCompute: updatedTfcCredits,
+      creditsEarnedFromCompute: Number(
+        Number(settlementSummary?.creditsEarnedFromCompute || 0).toFixed(6)
+      ),
+      creditsSpentOnCompute: Number(
+        Number(settlementSummary?.creditsSpentOnCompute || 0).toFixed(6)
+      ),
       earnedThisTick: Number(earnedThisTick.toFixed(6)),
       creditsPerMinute,
       isSharing: isSharingNow,
