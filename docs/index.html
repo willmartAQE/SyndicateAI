@@ -5,14 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google-site-verification" content="vxYO8frZ2Kzt5HQ6m2HVu5emRQYW7woz8bQYKMTzjA8" />
     <meta name="google-site-verification" content="V42BpsYgGWEDOrgXlrgh3HSSQ58yIohbXJ8Cu6VpxTA" />
-    <title>Syndicate AI — Decentralized Vibe Coding | Free Privacy-First Cursor Alternative</title>
+    <title>Syndicate AI — Unified Agent IDE &amp; Decentralized Vibe Coding | Free Privacy-First Cursor Alternative</title>
     <meta
       name="description"
-      content="Syndicate AI is a free, local-first AI coding desktop app (macOS, Windows, Linux) built with Tauri, Rust & Ollama. Pool idle compute, run E2E encrypted micro-task assembly lines, and keep 100% ownership of your code."
+      content="Syndicate AI is a free, local-first Agent Coding IDE &amp; Vibe Coding desktop app (macOS, Windows, Linux) built with Tauri v2, Rust, Monaco &amp; Ollama. Pool idle compute, run E2E encrypted micro-task assembly lines, inspect live diffs, and debug via Cmd+Shift+D."
     />
     <meta
       name="keywords"
-      content="Syndicate AI, local AI coding assistant, Cursor alternative, GitHub Copilot alternative, Ollama coding app, Tauri Rust AI, decentralized vibe coding, E2E encrypted AI, privacy-first developer tool"
+      content="Syndicate AI, local AI coding agent, Agent IDE, Cursor alternative, GitHub Copilot alternative, Ollama coding app, Tauri Rust AI, decentralized vibe coding, Monaco diff viewer, Cmd+Shift+D debug console, E2E encrypted AI, privacy-first developer tool"
     />
     <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://willmartaqe.github.io/SyndicateAI/" />
@@ -32,10 +32,10 @@
 
     <!-- Twitter / X Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Syndicate AI — Decentralized Vibe Coding" />
+    <meta name="twitter:title" content="Syndicate AI — Unified Agent IDE &amp; Decentralized Vibe Coding" />
     <meta
       name="twitter:description"
-      content="Local-first AI coding desktop app with Ollama, E2E encrypted micro-task assembly line, and zero personal data tracking."
+      content="Local-first 3-panel Agent IDE with offline Monaco Diffs, E2E encrypted micro-task Swarm, Cmd+Shift+D Debug Console, and zero personal data tracking."
     />
     <meta name="twitter:image" content="https://willmartaqe.github.io/SyndicateAI/social-preview.png" />
 
@@ -896,14 +896,14 @@
       <section id="manifesto" class="hero" style="border-top: 0">
         <div class="status-pill">
           <span class="pulse-dot"></span>
-          <span data-i18n="heroPill">Local-First · E2E AES-256-GCM · Zero Personal Data</span>
+          <span data-i18n="heroPill">Unified Agent IDE · E2E AES-256-GCM · Zero Personal Data</span>
         </div>
 
-        <img class="hero-logo" src="./logo.png" alt="Syndicate AI — Decentralized Vibe Coding" />
+        <img class="hero-logo" src="./logo.png" alt="Syndicate AI — Unified Agent IDE &amp; Decentralized Vibe Coding" />
 
         <h1 data-i18n="heroTitle">One Machine is a Tool. The Syndicate is a Weapon.</h1>
         <p class="hero-sub" data-i18n="heroSub">
-          Cross-platform desktop AI coding assistant &amp; autonomous Agent IDE built with Tauri v2, Rust, Monaco, and Ollama. Run prompts 100% locally for free or pool idle compute across an E2E-encrypted peer assembly line.
+          Cross-platform unified Agent IDE &amp; AI coding assistant built with Tauri v2, Rust, offline Monaco Editor, and Ollama. Start in Scratchpad Chat or open any repo, run 100% locally for free, or split tasks across an E2E-encrypted assembly line.
         </p>
 
         <div class="manifesto-box">
@@ -1041,22 +1041,43 @@
           </article>
         </div>
 
-        <div class="cards-2">
+        <div class="cards-2" style="margin-bottom: 18px">
           <article class="card">
-            <span class="badge b-orange" data-i18n="agt4Badge">Rust Security Sandbox</span>
-            <h3 data-i18n="agt4Title">Confined Paths &amp; Command Whitelist</h3>
+            <span class="badge b-orange" data-i18n="agt4Badge">Rust Sandbox &amp; Fail-Closed Auth</span>
+            <h3 data-i18n="agt4Title">Confined Paths, Command Whitelist &amp; Revocation Guard</h3>
             <p data-i18n="agt4Desc">
-              Every read/write/delete is strictly jailed to the opened project folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell using an allowlist (npm, cargo, node, python, pytest, git) while blocking destructive tools.
+              Every read/write/delete is jailed to the opened folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell via allowlist, while IPC auth sync explicitly halts background heartbeats upon token revocation.
             </p>
           </article>
 
           <article class="card">
-            <span class="badge b-amber" data-i18n="agt5Badge">Git, Tier S &amp; Debug Console</span>
-            <h3 data-i18n="agt5Title">Auto Checkpoints, P2P Offload &amp; Cmd+Shift+D</h3>
+            <span class="badge b-amber" data-i18n="agt5Badge">Git, Debug &amp; WebKit Compat</span>
+            <h3 data-i18n="agt5Title">Auto Checkpoints, Cmd+Shift+D Console &amp; macOS Monterey+</h3>
             <p data-i18n="agt5Desc">
-              Creates Git checkpoints automatically before edits, escalates huge repos (&gt;4,000 lines / &gt;35 files) to E2E Tier S peers, and provides a Cmd+Shift+D Debug Console capturing runtime, IPC, network, and terminal errors.
+              Creates Git checkpoints before edits, escalates huge repos (&gt;4,000 lines / &gt;35 files) to E2E Tier S peers, includes a Cmd+Shift+D Debug Console (/debug, JSON export, 1-click AI fix), and ships Vite-transformed Monaco workers compatible with macOS Monterey WebKit.
             </p>
           </article>
+        </div>
+
+        <div class="card" style="border-color: rgba(34, 211, 238, 0.28); background: linear-gradient(135deg, rgba(11, 18, 36, 0.96), rgba(8, 13, 26, 0.96))">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px">
+            <span class="badge b-cyan" data-i18n="relBadge">Release Highlights · v0.1.15 – v0.1.20</span>
+            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Latest: v0.1.20</span>
+          </div>
+          <div class="cards-3" style="gap: 14px">
+            <div>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Unified Agent IDE + Scratchpad (v0.1.18)</h3>
+              <p style="font-size:12.5px" data-i18n="rel1Desc">Consolidated Vibe Chat, Swarm, Deep Loop, and SYND Network drawer into one seamless 3-panel Agent workspace.</p>
+            </div>
+            <div>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Multi-Tab Monaco &amp; Debug Console (v0.1.15–19)</h3>
+              <p style="font-size:12.5px" data-i18n="rel2Desc">Closeable tabs, working Accept All, clickable terminal error badges, fail-closed token sync, and Cmd+Shift+D Debug Console.</p>
+            </div>
+            <div>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">macOS Monterey WebKit Fix (v0.1.20)</h3>
+              <p style="font-size:12.5px" data-i18n="rel3Desc">Build-time Vite transform rewrites unsafe Monaco 0.58 lookbehind RegExps so Workers run cleanly on older Apple WKWebView.</p>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1168,7 +1189,13 @@
                 <td class="no" data-i18n="cmpCloudAgent">Cloud Agent</td>
               </tr>
               <tr>
-                <td data-i18n="cmpRow7">Native Installers &amp; 1-Click Auto-Update</td>
+                <td data-i18n="cmpRow7">Built-in Debug Console &amp; Terminal Error Autofix</td>
+                <td class="yes" data-i18n="cmpYesDebug">Yes (Cmd+Shift+D · JSON Export · 1-Click AI Fix)</td>
+                <td class="no" data-i18n="cmpNoPartial">Partial / Telemetry</td>
+                <td class="no" data-i18n="cmpNoDebug">IDE Console Only</td>
+              </tr>
+              <tr>
+                <td data-i18n="cmpRow8">Native Installers &amp; 1-Click Auto-Update</td>
                 <td class="yes" data-i18n="cmpYesUpd">Yes (.dmg / .exe / .AppImage / Git)</td>
                 <td class="yes">Yes</td>
                 <td class="yes">IDE Extension</td>
@@ -1377,10 +1404,10 @@
           navCompare: 'Compare',
           navCredits: 'SYND Credits',
           navInstall: 'Install',
-          heroPill: 'Local-First · E2E AES-256-GCM · Zero Personal Data',
+          heroPill: 'Unified Agent IDE · E2E AES-256-GCM · Zero Personal Data',
           heroTitle: 'One Machine is a Tool. The Syndicate is a Weapon.',
           heroSub:
-            'Cross-platform desktop AI coding assistant & autonomous Agent IDE built with Tauri v2, Rust, Monaco, and Ollama. Run prompts 100% locally for free or pool idle compute across an E2E-encrypted peer assembly line.',
+            'Cross-platform unified Agent IDE & AI coding assistant built with Tauri v2, Rust, offline Monaco Editor, and Ollama. Start in Scratchpad Chat or open any repo, run 100% locally for free, or split tasks across an E2E-encrypted assembly line.',
           manifestoTag: "The Developers' Syndicate Manifesto",
           manifestoQuote:
             'Cursor and Copilot rent your intelligence to Big Tech, turning your proprietary code into their training data. SYND is the first Developers’ Syndicate: pool your hardware’s idle power with the community, run local and distributed AI with radical privacy, and turn every line into code that is truly yours.',
@@ -1416,14 +1443,25 @@
           agt3Title: 'Agent Chat, Terminal & SYND Tab',
           agt3Desc:
             'Supports Swarm, Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), clickable terminal errors sent directly to AI, and embedded SYND Network panel.',
-          agt4Badge: 'Rust Security Sandbox',
-          agt4Title: 'Confined Paths & Command Whitelist',
+          agt4Badge: 'Rust Sandbox & Fail-Closed Auth',
+          agt4Title: 'Confined Paths, Command Whitelist & Revocation Guard',
           agt4Desc:
-            'Every read/write/delete is strictly jailed to the opened project folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell using an allowlist (npm, cargo, node, python, pytest, git) while blocking destructive tools.',
-          agt5Badge: 'Git, Tier S & Debug Console',
-          agt5Title: 'Auto Checkpoints, P2P Offload & Cmd+Shift+D',
+            'Every read/write/delete is jailed to the opened folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell via allowlist, while IPC auth sync explicitly halts background heartbeats upon token revocation.',
+          agt5Badge: 'Git, Debug & WebKit Compat',
+          agt5Title: 'Auto Checkpoints, Cmd+Shift+D Console & macOS Monterey+',
           agt5Desc:
-            'Creates Git checkpoints automatically before edits, escalates huge repos (>4,000 lines / >35 files) to E2E Tier S peers, and provides a Cmd+Shift+D Debug Console capturing runtime, IPC, network, and terminal errors.',
+            'Creates Git checkpoints before edits, escalates huge repos (>4,000 lines / >35 files) to E2E Tier S peers, includes a Cmd+Shift+D Debug Console (/debug, JSON export, 1-click AI fix), and ships Vite-transformed Monaco workers compatible with macOS Monterey WebKit.',
+          relBadge: 'Release Highlights · v0.1.15 – v0.1.20',
+          relLatest: 'Latest: v0.1.20',
+          rel1Title: 'Unified Agent IDE + Scratchpad (v0.1.18)',
+          rel1Desc:
+            'Consolidated Vibe Chat, Swarm, Deep Loop, and SYND Network drawer into one seamless 3-panel Agent workspace.',
+          rel2Title: 'Multi-Tab Monaco & Debug Console (v0.1.15–19)',
+          rel2Desc:
+            'Closeable tabs, working Accept All, clickable terminal error badges, fail-closed token sync, and Cmd+Shift+D Debug Console.',
+          rel3Title: 'macOS Monterey WebKit Fix (v0.1.20)',
+          rel3Desc:
+            'Build-time Vite transform rewrites unsafe Monaco 0.58 lookbehind RegExps so Workers run cleanly on older Apple WKWebView.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1454,7 +1492,11 @@
           cmpRow6: 'Autonomous Filesystem Agent + Git Rollback',
           cmpYesAgent: 'Yes (Offline Monaco Diff + Sandbox)',
           cmpCloudAgent: 'Cloud Agent',
-          cmpRow7: 'Native Installers & 1-Click Auto-Update',
+          cmpRow7: 'Built-in Debug Console & Terminal Error Autofix',
+          cmpYesDebug: 'Yes (Cmd+Shift+D · JSON Export · 1-Click AI Fix)',
+          cmpNoPartial: 'Partial / Telemetry',
+          cmpNoDebug: 'IDE Console Only',
+          cmpRow8: 'Native Installers & 1-Click Auto-Update',
           cmpYesUpd: 'Yes (.dmg / .exe / .AppImage / Git)',
           crdKicker: 'Syndicate Economy',
           crdTitle: 'Earn While Idle. Spend Only When You Offload.',
@@ -1493,10 +1535,10 @@
           navCompare: 'Confronto',
           navCredits: 'Crediti SYND',
           navInstall: 'Installa',
-          heroPill: '100% Locale · E2E AES-256-GCM · Zero Dati Personali',
+          heroPill: 'Agent IDE Unificato · E2E AES-256-GCM · Zero Dati Personali',
           heroTitle: 'One Machine is a Tool. The Syndicate is a Weapon.',
           heroSub:
-            'Assistente desktop cross-platform & Agent IDE autonomo costruito con Tauri v2, Rust, Monaco e Ollama. Genera codice in locale gratis oppure usa la catena di montaggio distribuita cifrata E2E.',
+            'Agent IDE & assistente desktop unificato costruito con Tauri v2, Rust, Monaco Editor offline e Ollama. Usa subito la Chat Scratchpad o apri un repository, lavora gratis in locale oppure sfrutta la catena di montaggio cifrata E2E.',
           manifestoTag: 'Il Manifesto del Sindacato',
           manifestoQuote:
             'Cursor e Copilot affittano la tua intelligenza alle Big Tech, trasformando il tuo codice proprietario nel loro addestramento. SYND è il primo Sindacato di sviluppatori: unisci la potenza idle del tuo hardware alla community, esegui AI locale e distribuita a privacy radicale, e trasforma ogni riga in codice davvero tuo.',
@@ -1532,14 +1574,25 @@
           agt3Title: 'Chat, Terminale & Tab Rete SYND',
           agt3Desc:
             'Supporta Swarm, Deep Loop, Semi-Auto [Proceed] o Full Auto, comandi rapidi (/open, /read, /run, /undo, /commit, /context, /debug), errori del terminale cliccabili per invio automatico all’AI e tab Rete SYND.',
-          agt4Badge: 'Sandbox di Sicurezza Rust',
-          agt4Title: 'Path Confinati & Whitelist Comandi',
+          agt4Badge: 'Sandbox Rust & Auth Fail-Closed',
+          agt4Title: 'Path Confinati, Whitelist Comandi & Guardia Token',
           agt4Desc:
-            'Ogni lettura/scrittura/cancellazione è confinata alla sola cartella aperta (bloccando traversal .. e scritture dirette in .git). I comandi partono senza shell con whitelist (npm, cargo, node, python, pytest, git) bloccando comandi distruttivi.',
-          agt5Badge: 'Checkpoint, Tier S & Console Debug',
-          agt5Title: 'Commit Git, Offload P2P & Cmd+Shift+D',
+            'Ogni lettura/scrittura/cancellazione è confinata alla cartella aperta (bloccando traversal .. e scritture in .git). I comandi partono senza shell con whitelist e la sincronizzazione token IPC ferma subito gli heartbeat in caso di revoca.',
+          agt5Badge: 'Git, Console Debug & Compatibilità WebKit',
+          agt5Title: 'Checkpoint Git, Console Cmd+Shift+D & macOS Monterey+',
           agt5Desc:
-            'Crea checkpoint Git prima delle modifiche, scala i progetti grandi (>4.000 righe / >35 file) su nodi Tier S cifrati E2E e integra la finestra Debug Cmd+Shift+D per errori runtime, IPC, rete e terminale.',
+            'Crea checkpoint Git prima delle modifiche, scala i repo grandi (>4.000 righe / >35 file) su nodi Tier S cifrati E2E, integra la Console Debug Cmd+Shift+D (/debug, export JSON, fix AI in 1 clic) e trasforma i worker Monaco per WebKit su macOS Monterey.',
+          relBadge: 'Novità delle Ultime Release · v0.1.15 – v0.1.20',
+          relLatest: 'Ultima: v0.1.20',
+          rel1Title: 'Agent IDE Unificato + Scratchpad (v0.1.18)',
+          rel1Desc:
+            'Vibe Chat, Swarm, Deep Loop e pannello Rete SYND riuniti in un unico workspace Agent a 3 pannelli.',
+          rel2Title: 'Monaco Multi-Tab & Console Debug (v0.1.15–19)',
+          rel2Desc:
+            'Tab chiudibili, Accept All affidabile, errori terminale cliccabili, sync token fail-closed e Console Cmd+Shift+D.',
+          rel3Title: 'Fix WebKit macOS Monterey (v0.1.20)',
+          rel3Desc:
+            'Plugin Vite pre-build che riscrive le RegExp lookbehind di Monaco 0.58 garantendo Worker stabili su WKWebView meno recenti.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
@@ -1570,7 +1623,11 @@
           cmpRow6: 'Agente Autonomo su Filesystem + Rollback Git',
           cmpYesAgent: 'Sì (Monaco Diff Offline + Sandbox)',
           cmpCloudAgent: 'Agente Cloud',
-          cmpRow7: 'Installer Nativi & Auto-Update con 1 Clic',
+          cmpRow7: 'Console Debug Integrata & Autofix Errori Terminale',
+          cmpYesDebug: 'Sì (Cmd+Shift+D · Export JSON · Fix AI 1-Clic)',
+          cmpNoPartial: 'Parziale / Telemetria',
+          cmpNoDebug: 'Solo Console IDE',
+          cmpRow8: 'Installer Nativi & Auto-Update con 1 Clic',
           cmpYesUpd: 'Sì (.dmg / .exe / .AppImage / Git)',
           crdKicker: 'Economia del Sindacato',
           crdTitle: 'Guadagna da Fermo. Spendi Solo se Deleghi.',

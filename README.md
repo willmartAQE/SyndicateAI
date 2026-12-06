@@ -2,7 +2,7 @@
   <img src="./logo.png" alt="Syndicate AI Logo" width="260" />
 </p>
 
-<h1 align="center">Syndicate AI — Decentralized Vibe Coding</h1>
+<h1 align="center">Syndicate AI — Unified Agent IDE &amp; Decentralized Vibe Coding</h1>
 
 <p align="center">
   <em>SYND: The Alliance They Can’t Control. One Machine is a Tool. The Syndicate is a Weapon.</em>
@@ -10,7 +10,7 @@
 
 ---
 
-**Syndicate AI** is a cross-platform desktop application (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React 18**, **Rust**, **Node.js**, and **Ollama** that lets developers write prompts to generate code locally while sharing strictly anonymous idle compute capacity with the network in exchange for **SYND Credits**.
+**Syndicate AI** (`v0.1.20`) is a cross-platform desktop application (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React 18**, **Rust**, **Monaco Editor**, **Node.js**, and **Ollama** that unifies an autonomous **3-Panel Agent Coding IDE**, instant **Scratchpad Vibe Coding**, a **Distributed Micro-Task Assembly Line**, and a **`Cmd+Shift+D` Debug & Error Console** — while letting idle machines earn **SYND Credits** with zero personal data.
 
 ---
 
@@ -22,8 +22,9 @@
   - [What Syndicate AI NEVER Collects, Reads, or Stores](#what-syndicate-ai-never-collects-reads-or-stores)
   - [Exact Anonymous Payload Shared with the Coordinator](#exact-anonymous-payload-shared-with-the-coordinator)
 - [How the Distributed Assembly Line Works (Dynamic Swarm)](#how-the-distributed-assembly-line-works-dynamic-swarm)
-- [Agent Mode (Autonomous Filesystem Coding Agent)](#agent-mode-autonomous-filesystem-coding-agent)
 - [Key Features](#key-features)
+- [Agent Mode (Unified Agent-First Coding IDE)](#agent-mode-unified-agent-first-coding-ide)
+- [What's New (`v0.1.15` – `v0.1.20`)](#whats-new-v0115--v0120)
 - [System Requirements Overview](#system-requirements-overview)
   - [Intelligent Engine Suggestion (Hardware-to-Model Table)](#intelligent-engine-suggestion-hardware-to-model-table)
 - [Releases & Versioning](#releases--versioning)
@@ -129,29 +130,28 @@ User Prompt
 
 ## Key Features
 
-1. **Streaming Vibe Coding Chat + Deep Loop + Distributed Assembly-Line Swarm**: Write coding prompts and stream code from your local Ollama model (`qwen2.5-coder:3b`, `qwen2.5-coder:latest`, `codellama:7b`, or any locally installed model), route single tasks across live SYND Network nodes (`Local` / `Auto` / `Net`), or launch **Dynamic Assembly-Line Swarm (`Swarm`)** to hash the task, plan a Foreman **Shared Contract**, fan out isolated E2E micro-tasks across multiple live nodes with automatic failover reassignment, and reassemble everything locally. Toggle **Deep Loop** (`Off` / `2× Eco` / `3× Max`) for Inkling-inspired *Draft → Silent Micro-Audit (max 220 tokens) → Surgical Refine* with smart **Early-Exit (`PASS_OK`)**, `keep_alive` RAM caching, anti-repetition loop guard, and instant **Stop**.
-2. **Tier-Weighted P2P Settlement & Signed Anonymous Identity**: First-time node registrations receive **2.0 SYND starter credits** to test distributed execution immediately. When routing tasks or Swarm branches across live worker nodes in Sharing Mode, the coordinator measures server-side execution duration and transfers **SYND Credits** directly from requester to the executing worker via **`Credits = Executing Worker Tier Factor (TF) × seconds`** (`0.05` Tier S, `0.03` Tier A, `0.01` Tier B, `0.005` Tier C SYND/s; minimum `0.0001 SYND` per remote task). Each node generates a local anonymous **ECDSA P-256** keypair (`X-Synd-Token` session authentication) to prevent node spoofing without any personal data. Local execution always consumes **0 SYND Credits**.
-3. **Interactive Code Viewer**: Automatic fenced code block extraction with syntax highlighting (`highlight.js`), line numbers, live edit mode, one-click copy, and native OS Save File dialog (`tauri-plugin-dialog`).
-4. **Bilingual Interface (IT / EN) & Splash Screen**: Instant Italian/English language switcher in the top bar and settings modal, plus a centered 5-second startup splash screen with the Zero Personal Data pledge.
-5. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
-6. **Automatic Hardware Tiering (S / A / B / C) & Node Profile**: Native Rust detection of CPU, RAM, and GPU VRAM to classify your node on the network, with your hardware summary and node profile available under **Settings → Profile**.
-7. **Sharing Mode & Tiered "Time-for-Compute" SYND Credits**: Toggle resource sharing when your machine is idle; the client sends a heartbeat every 5 seconds to the coordination server, earning **3.00 (Tier S) / 1.80 (Tier A) / 0.60 (Tier B) / 0.30 (Tier C) SYND Credits per minute** (`60 × TF`) persisted in SQLite.
-8. **Live-Only Leaderboard**: Real-time anonymous online node rankings synchronized over WebSocket and HTTP.
-9. **Unified Agent-First IDE (Scratchpad Chat + Autonomous Filesystem Agent)**: Start chatting immediately without opening a folder (with live Monaco code tabs, Deep Loop, and Distributed Assembly-Line Swarm) or open any project directory for a 3-panel IDE with recursive Project Explorer, offline Monaco Editor + red/green Diff Viewer, integrated sandboxed Mini-Terminal with clickable error-to-AI autofix, embedded `SYND Network` drawer, automatic Git checkpoints/rollback, slash commands (`/open`, `/read`, `/run`, `/undo`, `/commit`, `/context`), and P2P Tier S offloading.
+1. **Unified Agent-First IDE & Scratchpad Vibe Coding (`Local` / `Auto` / `Net` / `Swarm` + `Deep Loop`)**: Launches directly into a single cohesive 3-panel workspace (`AgentWorkspace.tsx`). Start coding immediately without opening a folder (**Scratchpad** mode) or open any repository for full autonomous editing. Stream tokens from local Ollama (`qwen2.5-coder:3b`, `qwen2.5-coder:7b`, `deepseek-coder-v2:16b`, etc.), route across live SYND Network nodes, or launch **Dynamic Assembly-Line Swarm** with **Deep Loop** (`Off` / `2× Eco` / `3× Max`, *Draft → Silent Micro-Audit → Surgical Refine* with smart `PASS_OK` early exit, `keep_alive` RAM caching, and instant **Stop**).
+2. **Tier-Weighted P2P Settlement & Fail-Closed Anonymous Identity**: First-time node registrations receive **2.0 SYND starter credits** to test distributed execution immediately. Remote tasks settle directly from requester to executing worker via **`Credits = Executing Worker Tier Factor (TF) × seconds`** (`0.05` Tier S, `0.03` Tier A, `0.01` Tier B, `0.005` Tier C SYND/s; minimum `0.0001 SYND`). Each node generates a local anonymous **ECDSA P-256** identity (`X-Synd-Token` session header) with explicit fail-closed IPC error propagation (`syncAuthTokenToBackend`) that halts background heartbeats immediately upon token revocation. Local execution always costs **0 SYND**.
+3. **Multi-Tab Offline Monaco Editor & GitHub-Style Diff Viewer**: Bundled completely offline inside Tauri with Web Workers (`monaco-editor@0.58.0`) plus a build-time Vite transform (`monacoWebkitRegexCompat`) rewriting unguarded RegExp lookbehinds so Monaco Workers run reliably even on macOS Monterey WKWebView (10.15+). Features closeable file tabs (`×`), Scratchpad Copy / native Save File tabs (`tauri-plugin-dialog`), side-by-side red/green diffs, live manual editing, **`[Accept Change]`**, **`[Reject Change]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
+4. **Global Debug & Error Console (`Cmd+Shift+D` / `Ctrl+Shift+D` / `/debug`)**: Real-time diagnostic modal capturing `window.error`, `unhandledrejection`, `console.error`/`warn`, Tauri IPC failures, Ollama/coordinator errors, and terminal failures (250-entry ring buffer). Includes severity filtering, search, full JSON diagnostic report export (`appVersion`, `nodeId`, `tier`, `ollama`, `coordinator`, `projectRoot`), and one-click **"Resolve with AI"** dispatch.
+5. **Bilingual Interface (IT / EN) & Startup Diagnostics**: Instant Italian/English language switcher in the top bar and settings modal, centered 5-second startup splash screen with the Zero Personal Data pledge, and a header Debug badge tracking captured error count.
+6. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
+7. **Automatic Hardware Tiering (S / A / B / C) & Engine Advisor**: Native Rust detection (`recommend_engine`) classifies your hardware and suggests the optimal local coding model with a streaming one-click Ollama installer showing MB/s progress.
+8. **Sharing Mode, Embedded `SYND Network` Drawer & Live Leaderboard**: Toggle idle compute sharing inside the right-pane `SYND Network` tab (`POST /heartbeat` every 5 seconds) to earn **3.00 (Tier S) / 1.80 (Tier A) / 0.60 (Tier B) / 0.30 (Tier C) SYND Credits per minute** (`60 × TF`), persisted in SQLite with real-time WebSocket rankings.
 
 ---
 
-## Agent Mode (Autonomous Filesystem Coding Agent)
+## Agent Mode (Unified Agent-First Coding IDE)
 
-Syndicate AI launches directly into the unified **3-Panel Agent Workspace** — ready for instant Scratchpad coding prompts even before opening a folder, and seamlessly switching to full repository editing once a project is opened:
+Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`AgentWorkspace.tsx`) — removing any split between separate chat and IDE screens. You can run Scratchpad prompts immediately before opening a folder, or open any repository for full autonomous editing:
 
 ### 3-Panel Agent Workspace
-- **Left Panel — Project Explorer & Scratchpad Snippets**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**), and shows generated chat snippets even before opening a folder.
-- **Center Panel — Multi-Tab Monaco Editor & GitHub-Style Diff Viewer**: Renders code offline via `monaco-editor` with closeable file tabs (`×`), Scratchpad Copy/Save tabs, and side-by-side/inline `<DiffEditor />` (red removed / green added) with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
-- **Right Panel — Unified Agent Chat, Sandboxed Mini-Terminal & `SYND Network` Drawer**:
-  - **Scratchpad & Multi-Step Agent Flow**: Chat immediately without opening a folder (`Local` / `Auto` / `Net` / `Swarm` + `Deep Loop`), or work on an opened repo in **Semi-Auto** (`[Proceed]` confirmation) or **Full Auto** mode.
+- **Left Panel — Project Explorer & Scratchpad Snippets (`AgentFileExplorer.tsx`)**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**), and indexes Scratchpad code blocks when no repo is opened.
+- **Center Panel — Multi-Tab Monaco Editor & GitHub-Style Diff Viewer (`AgentEditorDiffPane.tsx`)**: Offline `monaco-editor` with closeable file tabs (`×`), Scratchpad Copy/Save tabs, and side-by-side red/green `<DiffEditor />` with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
+- **Right Panel — Unified Agent Chat, Sandboxed Mini-Terminal & `SYND Network` Tab (`AgentChatTerminalPane.tsx`)**:
+  - **Scratchpad & Multi-Step Agent Flow**: Chat immediately without opening a folder (`Local` / `Auto` / `Net` / `Swarm` + `Deep Loop`), or work on an opened repo in **Semi-Auto** (`[Proceed]` confirmation) or **Full Auto** mode with live streaming diffs.
   - **Slash Commands**: `/open`, `/read <path>`, `/run <cmd>`, `/undo`, `/commit "msg"`, `/context`, `/debug`.
-  - **Clickable Terminal Errors & Auto-Fix**: Errors detected in Mini-Terminal output render as clickable badges that dispatch straight to the Agent AI for resolution; large projects (`> 4,000` lines or `> 35` files) escalate E2E-encrypted planning/edits to live Tier S peers.
+  - **Clickable Terminal Errors & Auto-Fix (`terminalErrors.ts`)**: Errors detected in Mini-Terminal output appear as clickable error badges that dispatch straight to the Agent AI; large repos (`> 4,000` lines or `> 35` files) escalate E2E-encrypted planning/edits to live Tier S peers.
   - **Debug & Error Console (`Cmd+Shift+D` / `Ctrl+Shift+D`)**: Global runtime, IPC, Ollama, network, and terminal diagnostic window with JSON report export and one-click AI error resolution.
 
 ### Rust Backend Commands & Security Sandbox ([`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs))
@@ -159,6 +159,16 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** — 
 - **Git Checkpointing**: `init_git_if_needed`, `create_checkpoint` (`"Syndicate AI checkpoint before changes"`), `get_diff_since_checkpoint`, `rollback_to_checkpoint`, and `accept_changes`.
 - **Command Whitelist Terminal**: `run_terminal_command` and `get_command_output` spawn binaries directly (no shell invocation), blocking chaining/redirection (`;`, `&&`, `||`, `|`, `>`, `<`, `` ` ``, `$(...)`) and destructive commands (`rm`, `rmdir`, `format`, `mkfs`, `sudo`, `curl`, `wget`, `bash`, `powershell`, etc.) while permitting dev tools (`npm`, `npx`, `node`, `cargo`, `rustc`, `python`, `pytest`, `git status/diff/log/add/commit`, `go`, `tsc`).
 - **Persistent Context**: `build_project_context` aggregates tree layout, key manifest/entry files, up to 500 tail lines of project `.log` files, and the last 5 git commits.
+
+---
+
+## What's New (`v0.1.15` – `v0.1.20`)
+
+- **`v0.1.20` — macOS WebKit Monterey+ Monaco Fix**: Added Vite pre-transform plugin `monacoWebkitRegexCompat` in both main and Web Worker pipelines to rewrite unguarded positive lookbehind RegExps (`(?<=...)`) in `monaco-editor@0.58.0`, eliminating `Invalid regular expression: invalid group specifier name` runtime crashes on older macOS WKWebView versions.
+- **`v0.1.19` — Global Debug & Error Console (`Cmd+Shift+D` / `/debug`)**: Added `DebugConsoleModal` + `debugLogger` capturing `window.error`, unhandled promise rejections, `console.error`/`warn`, IPC, Ollama, and terminal errors with filtering, JSON diagnostic export, and 1-click AI resolution.
+- **`v0.1.18` — Unified Agent-First IDE**: Merged legacy Vibe Chat and Code Viewer directly into `AgentWorkspace`, keeping Scratchpad coding, Deep Loop, Swarm routing, and the `SYND Network` tab seamlessly available inside one workspace.
+- **`v0.1.16` — Fail-Closed Auth Sync & Heartbeat Guard**: Propagates `sync_auth_token` IPC errors in `tauriBridge.ts` and halts Rust background sharing heartbeats immediately upon token revocation (`recoverSharingAuth`).
+- **`v0.1.15` — Multi-Tab Editor, Accept All & Clickable Terminal Errors**: Added closeable Monaco tabs, working `[Accept All Changes]` disk commits, streaming diffs, and clickable terminal error extraction (`terminalErrors.ts`).
 
 ---
 
@@ -184,8 +194,6 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 | **RAM < 16 GB** or **CPU Only** | **StarCoder2:3b** | `starcoder2:3b` | Lightweight, fast, and ideal for snippets on CPU | ~2.0 GB |
 
 *(Apple Silicon Macs automatically prioritize **Unified RAM** over discrete VRAM estimates. If Ollama is not installed or offline, the advisor displays a direct **Download Ollama** prompt.)*
-
----
 
 ---
 
@@ -546,13 +554,13 @@ Terminal 2 — Tauri desktop client:
 npm run tauri:dev
 ```
 
-### Option 3: Web Preview Only (Browser Mode)
+### Option 4: Web Preview Only (Browser Mode)
 ```bash
 npm run dev:web
 ```
 *(Note: in browser mode, hardware specs use a simulated fallback because native hardware detection runs through Tauri's Rust backend.)*
 
-### Option 4: Public Coordinator Deployment (HTTPS / WSS)
+### Option 5: Public Coordinator Deployment (HTTPS / WSS)
 To connect remote machines across the Internet:
 1. Configure environment variables using [server/.env.example](./server/.env.example):
    - `HOST` (default `0.0.0.0`)
@@ -631,7 +639,7 @@ SyndicateAI/
 ├── NOTICE                                 # Copyright, anti-commercial & trademark notice
 ├── logo.png                               # High-resolution Syndicate AI logo
 ├── package.json                           # Root scripts and frontend/Tauri dependencies
-├── vite.config.ts                         # Vite configuration (port 1420)
+├── vite.config.ts                         # Vite config (port 1420, chunking, monacoWebkitRegexCompat)
 ├── tailwind.config.js                     # Tailwind CSS configuration (Dark Mode)
 ├── public/
 │   └── logo.png                           # Web-optimized logo for Splash Screen & UI
@@ -643,7 +651,7 @@ SyndicateAI/
 ├── .github/workflows/
 │   └── release.yml                        # Automated multi-OS GitHub Releases installer pipeline
 ├── src/                                   # React + TypeScript + Zustand frontend
-│   ├── App.tsx                            # 3-column layout, navbar, IT/EN toggle, Ollama banner
+│   ├── App.tsx                            # Top navbar, IT/EN toggle, onboarding, auto-updater & Agent IDE host
 │   ├── main.tsx                           # React entrypoint
 │   ├── types/index.ts                     # Shared TypeScript interfaces (nodes, swarm, E2E, settlements)
 │   ├── i18n/translations.ts               # Complete IT / EN localization dictionary
@@ -707,6 +715,7 @@ SyndicateAI/
 - **Linux build fails on WebKitGTK / GTK headers**: Tauri v2 requires `libwebkit2gtk-4.1-dev` (not `4.0`). Re-run the `apt` / `dnf` / `pacman` dependency command in the Linux section above.
 - **Windows linker (`link.exe`) or WebView2 error**: Open **Visual Studio Installer** and verify the **Desktop development with C++** workload is installed, and ensure **Microsoft Edge WebView2 Runtime** is present on Windows 10.
 - **Port `3001` or `1420` already in use**: Stop any leftover `node` or `vite` process listening on `3001` (coordinator) or `1420` (Vite frontend) before running `npm run dev:all`.
+- **Inspecting runtime, IPC, or WebKit/Monaco errors**: Press **`Cmd+Shift+D`** (macOS) / **`Ctrl+Shift+D`** (Windows/Linux) or type `/debug` in Agent Chat to open the **Debug & Error Console**, filter logs, copy a full JSON diagnostic report, or click **Resolve with AI**. Note that `vite.config.ts` automatically rewrites Monaco `0.58.0` lookbehind RegExps (`monacoWebkitRegexCompat`) for macOS Monterey WKWebView compatibility.
 
 ---
 
