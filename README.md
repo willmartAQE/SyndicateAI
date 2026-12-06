@@ -146,12 +146,13 @@ User Prompt
 Syndicate AI launches directly into the unified **3-Panel Agent Workspace** — ready for instant Scratchpad coding prompts even before opening a folder, and seamlessly switching to full repository editing once a project is opened:
 
 ### 3-Panel Agent Workspace
-- **Left Panel — Project Explorer**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), and highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**).
-- **Center Panel — Monaco Editor & GitHub-Style Diff Viewer**: Renders code offline via `monaco-editor` with full syntax highlighting. AI modifications open inside `<DiffEditor />` (red removed / green added) with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
-- **Right Panel — Multi-Step Agent Chat & Integrated Mini-Terminal**:
-  - **2-Phase Confirm Workflow (Semi-Auto vs Full Auto)**: In **Semi-Auto** (default), the AI builds an action plan listing files and terminal commands and waits for **`[Proceed]`** before touching disk. Advanced users can switch to **Full Auto** (with warning banner).
-  - **Slash Commands**: `/read <path>`, `/run <cmd>`, `/undo`, `/commit "msg"`, `/context`.
-  - **Automatic Error Auto-Fix & P2P Tier S Escalation**: If a planned test command returns non-zero exit code, stderr is fed back to the AI for automatic diagnosis and repair; large projects (`> 4,000` lines or `> 35` files) automatically escalate E2E-encrypted planning/edits to live Tier S network peers.
+- **Left Panel — Project Explorer & Scratchpad Snippets**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**), and shows generated chat snippets even before opening a folder.
+- **Center Panel — Multi-Tab Monaco Editor & GitHub-Style Diff Viewer**: Renders code offline via `monaco-editor` with closeable file tabs (`×`), Scratchpad Copy/Save tabs, and side-by-side/inline `<DiffEditor />` (red removed / green added) with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
+- **Right Panel — Unified Agent Chat, Sandboxed Mini-Terminal & `SYND Network` Drawer**:
+  - **Scratchpad & Multi-Step Agent Flow**: Chat immediately without opening a folder (`Local` / `Auto` / `Net` / `Swarm` + `Deep Loop`), or work on an opened repo in **Semi-Auto** (`[Proceed]` confirmation) or **Full Auto** mode.
+  - **Slash Commands**: `/open`, `/read <path>`, `/run <cmd>`, `/undo`, `/commit "msg"`, `/context`, `/debug`.
+  - **Clickable Terminal Errors & Auto-Fix**: Errors detected in Mini-Terminal output render as clickable badges that dispatch straight to the Agent AI for resolution; large projects (`> 4,000` lines or `> 35` files) escalate E2E-encrypted planning/edits to live Tier S peers.
+  - **Debug & Error Console (`Cmd+Shift+D` / `Ctrl+Shift+D`)**: Global runtime, IPC, Ollama, network, and terminal diagnostic window with JSON report export and one-click AI error resolution.
 
 ### Rust Backend Commands & Security Sandbox ([`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs))
 - **Filesystem**: `open_project_folder`, `get_project_tree`, `read_file`, `write_file`, `delete_file`, `create_directory`, strictly confined to the opened `project_root` (blocking `..` traversal, external symlinks, and direct `.git` writes).
@@ -657,6 +658,7 @@ SyndicateAI/
 │   │   ├── agentPrompt.ts                 # Agent Mode System Prompt & plan/execution prompt builders
 │   │   ├── agentActions.ts                # Deterministic tool-call & plan parser + language inference
 │   │   ├── terminalErrors.ts              # Sandbox terminal error extractor for click-to-AI fixing
+│   │   ├── debugLogger.ts                 # Global runtime/IPC/console error capture (Cmd+Shift+D)
 │   │   ├── nodeIdentity.ts                # Local ECDSA P-256 identity & request signing
 │   │   ├── e2eCrypto.ts                   # ECDH P-256 + HKDF-SHA256 + AES-256-GCM payload encryption
 │   │   └── taskAssemblyLine.ts            # SHA-256 task hashing, Foreman blueprint & local reassembly
@@ -667,6 +669,7 @@ SyndicateAI/
 │       │   ├── AgentEditorDiffPane.tsx
 │       │   └── AgentChatTerminalPane.tsx
 │       ├── SplashScreen.tsx               # 5-second centered logo splash screen & Zero Personal Data pledge
+│       ├── DebugConsoleModal.tsx          # Cmd+Shift+D runtime/IPC/terminal Debug & Error Console modal
 │       ├── EngineRecommendationCard.tsx   # Tech-Noir hardware-matched engine advisor & streaming installer
 │       ├── NetworkPanel.tsx               # Embedded SYND Credits, Live Power & Leaderboard panel
 │       └── SettingsModal.tsx              # Settings modal (Language, Ollama, Server URL, Sharing, Profile)

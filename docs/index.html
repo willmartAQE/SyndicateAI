@@ -1011,7 +1011,7 @@
           <span class="sec-kicker" data-i18n="agtKicker">Agent Mode IDE</span>
           <h2 data-i18n="agtTitle">Autonomous Filesystem Coding Agent with Git Checkpoints</h2>
           <p data-i18n="agtSub">
-            Switch from Vibe Coding chat to a 3-panel local IDE Agent with offline Monaco Diff Viewer, sandboxed terminal execution, and instant Git rollback.
+            Unified 3-panel Agent IDE with instant Scratchpad coding (no folder needed), multi-tab offline Monaco Diff Viewer, clickable terminal error auto-fix, integrated SYND Network drawer, and Cmd+Shift+D Debug Console.
           </p>
         </div>
 
@@ -1026,17 +1026,17 @@
 
           <article class="card">
             <span class="badge b-violet" data-i18n="agt2Badge">Center Panel</span>
-            <h3 data-i18n="agt2Title">Offline Monaco &amp; Diff Viewer</h3>
+            <h3 data-i18n="agt2Title">Multi-Tab Monaco &amp; Diff Viewer</h3>
             <p data-i18n="agt2Desc">
-              Full syntax highlighting and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Rollback Checkpoint actions.
+              Closeable multi-file tabs (×), live Scratchpad Copy/Save tabs, and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Accept All Commit actions.
             </p>
           </article>
 
           <article class="card">
             <span class="badge b-emerald" data-i18n="agt3Badge">Right Panel</span>
-            <h3 data-i18n="agt3Title">Agent Chat &amp; Mini-Terminal</h3>
+            <h3 data-i18n="agt3Title">Agent Chat, Terminal &amp; SYND Tab</h3>
             <p data-i18n="agt3Desc">
-              Supports Semi-Auto [Proceed] confirmation or Full Auto mode, slash commands (/read, /run, /undo, /commit, /context), and automatic test error self-repair.
+              Supports Swarm, Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), clickable terminal errors sent directly to AI, and embedded SYND Network panel.
             </p>
           </article>
         </div>
@@ -1051,10 +1051,10 @@
           </article>
 
           <article class="card">
-            <span class="badge b-amber" data-i18n="agt5Badge">Checkpoints &amp; Tier S Scale</span>
-            <h3 data-i18n="agt5Title">Auto Git Commits &amp; P2P Offloading</h3>
+            <span class="badge b-amber" data-i18n="agt5Badge">Git, Tier S &amp; Debug Console</span>
+            <h3 data-i18n="agt5Title">Auto Checkpoints, P2P Offload &amp; Cmd+Shift+D</h3>
             <p data-i18n="agt5Desc">
-              Creates an automatic Git checkpoint before AI edits so you can revert in one click. Repositories over 4,000 lines or 35 files seamlessly escalate E2E-encrypted planning and patches to live Tier S community peers.
+              Creates Git checkpoints automatically before edits, escalates huge repos (&gt;4,000 lines / &gt;35 files) to E2E Tier S peers, and provides a Cmd+Shift+D Debug Console capturing runtime, IPC, network, and terminal errors.
             </p>
           </article>
         </div>
@@ -1403,27 +1403,27 @@
           agtKicker: 'Agent Mode IDE',
           agtTitle: 'Autonomous Filesystem Coding Agent with Git Checkpoints',
           agtSub:
-            'Switch from Vibe Coding chat to a 3-panel local IDE Agent with offline Monaco Diff Viewer, sandboxed terminal execution, and instant Git rollback.',
+            'Unified 3-panel Agent IDE with instant Scratchpad coding (no folder needed), multi-tab offline Monaco Diff Viewer, clickable terminal error auto-fix, integrated SYND Network drawer, and Cmd+Shift+D Debug Console.',
           agt1Badge: 'Left Panel',
           agt1Title: 'Recursive Project Explorer',
           agt1Desc:
             'Opens any local repository (skipping node_modules, .git, target, dist) and highlights AI-touched files in amber while pending review or green once accepted.',
           agt2Badge: 'Center Panel',
-          agt2Title: 'Offline Monaco & Diff Viewer',
+          agt2Title: 'Multi-Tab Monaco & Diff Viewer',
           agt2Desc:
-            'Full syntax highlighting and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Rollback Checkpoint actions.',
+            'Closeable multi-file tabs (×), live Scratchpad Copy/Save tabs, and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Accept All Commit actions.',
           agt3Badge: 'Right Panel',
-          agt3Title: 'Agent Chat & Mini-Terminal',
+          agt3Title: 'Agent Chat, Terminal & SYND Tab',
           agt3Desc:
-            'Supports Semi-Auto [Proceed] confirmation or Full Auto mode, slash commands (/read, /run, /undo, /commit, /context), and automatic test error self-repair.',
+            'Supports Swarm, Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), clickable terminal errors sent directly to AI, and embedded SYND Network panel.',
           agt4Badge: 'Rust Security Sandbox',
           agt4Title: 'Confined Paths & Command Whitelist',
           agt4Desc:
             'Every read/write/delete is strictly jailed to the opened project folder (blocking .. traversal and direct .git writes). Terminal commands spawn without a shell using an allowlist (npm, cargo, node, python, pytest, git) while blocking destructive tools.',
-          agt5Badge: 'Checkpoints & Tier S Scale',
-          agt5Title: 'Auto Git Commits & P2P Offloading',
+          agt5Badge: 'Git, Tier S & Debug Console',
+          agt5Title: 'Auto Checkpoints, P2P Offload & Cmd+Shift+D',
           agt5Desc:
-            'Creates an automatic Git checkpoint before AI edits so you can revert in one click. Repositories over 4,000 lines or 35 files seamlessly escalate E2E-encrypted planning and patches to live Tier S community peers.',
+            'Creates Git checkpoints automatically before edits, escalates huge repos (>4,000 lines / >35 files) to E2E Tier S peers, and provides a Cmd+Shift+D Debug Console capturing runtime, IPC, network, and terminal errors.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1519,27 +1519,27 @@
           agtKicker: 'Agent Mode IDE',
           agtTitle: 'Agente AI Autonomo su Filesystem con Checkpoint Git',
           agtSub:
-            'Passa dalla chat Vibe Coding a un IDE Agent locale a 3 pannelli con Monaco Diff Viewer offline, terminale in sandbox e rollback Git istantaneo.',
+            'IDE Agent unificato a 3 pannelli con Scratchpad chat istantaneo (senza cartella), Monaco Editor multi-tab e Diff Viewer offline, errori cliccabili nel terminale, pannello Rete SYND integrato e Console Debug Cmd+Shift+D.',
           agt1Badge: 'Pannello Sinistro',
           agt1Title: 'Project Explorer Ricorsivo',
           agt1Desc:
             'Apre qualsiasi repository locale (escludendo node_modules, .git, target, dist) evidenziando i file toccati dall’AI in giallo se in attesa o in verde se accettati.',
           agt2Badge: 'Pannello Centrale',
-          agt2Title: 'Monaco Editor & Diff Viewer Offline',
+          agt2Title: 'Monaco Multi-Tab & Diff Viewer',
           agt2Desc:
-            'Syntax highlighting completo e diff rosso/verde affiancati 100% offline dentro Tauri con bottoni Accept, Reject, Edit Manually e Rollback Checkpoint.',
+            'Tab multi-file chiudibili (×), tab Scratchpad con Copia/Salva e diff rosso/verde affiancati 100% offline dentro Tauri con Accept, Reject, Edit Manually e Accept All Commit.',
           agt3Badge: 'Pannello Destro',
-          agt3Title: 'Chat Multi-Step & Mini-Terminale',
+          agt3Title: 'Chat, Terminale & Tab Rete SYND',
           agt3Desc:
-            'Supporta approvazione a 2 fasi [Proceed] (Semi-Auto) o modalità Full Auto, comandi rapidi (/read, /run, /undo, /commit, /context) e auto-riparazione errori dei test.',
+            'Supporta Swarm, Deep Loop, Semi-Auto [Proceed] o Full Auto, comandi rapidi (/open, /read, /run, /undo, /commit, /context, /debug), errori del terminale cliccabili per invio automatico all’AI e tab Rete SYND.',
           agt4Badge: 'Sandbox di Sicurezza Rust',
           agt4Title: 'Path Confinati & Whitelist Comandi',
           agt4Desc:
             'Ogni lettura/scrittura/cancellazione è confinata alla sola cartella aperta (bloccando traversal .. e scritture dirette in .git). I comandi partono senza shell con whitelist (npm, cargo, node, python, pytest, git) bloccando comandi distruttivi.',
-          agt5Badge: 'Checkpoint & Scala Tier S',
-          agt5Title: 'Commit Git Automatici & Offload P2P',
+          agt5Badge: 'Checkpoint, Tier S & Console Debug',
+          agt5Title: 'Commit Git, Offload P2P & Cmd+Shift+D',
           agt5Desc:
-            'Crea automaticamente un commit di checkpoint prima delle modifiche per tornare indietro con un clic. Progetti oltre 4.000 righe o 35 file scalano in E2E ai nodi Tier S della rete.',
+            'Crea checkpoint Git prima delle modifiche, scala i progetti grandi (>4.000 righe / >35 file) su nodi Tier S cifrati E2E e integra la finestra Debug Cmd+Shift+D per errori runtime, IPC, rete e terminale.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
