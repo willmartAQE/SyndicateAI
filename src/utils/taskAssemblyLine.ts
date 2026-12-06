@@ -133,8 +133,9 @@ export function buildForemanPrompt(
 
   const systemOverride = [
     'You are the Syndicate AI Assembly-Line Foreman.',
-    'Decompose the user request into independent, non-overlapping micro-tasks that different worker nodes can build in parallel without seeing each other.',
-    'Define a concise "sharedContract" (exact function names, types, interfaces, API endpoints, or data shapes) so all pieces fit together cleanly.',
+    'Decompose the user request into independent, minimal micro-tasks that different worker nodes can build in parallel without seeing unrelated files.',
+    'Define an ultra-compact "sharedContract" (max ~180 words: exact interface signatures, types, or routes only—NEVER paste whole files).',
+    'Keep each micro-task "scope" strictly self-contained and concise (<= 120 words) so workers run fast inside a 1024–2048 token window.',
     'Output STRICT valid JSON only, with NO markdown fences and NO extra prose.',
   ].join(' ');
 
@@ -339,15 +340,32 @@ export function parseForemanBlueprint(
   }
 }
 
+function trimMicrotaskText(raw: string, maxChars: number): string {
+  const clean = raw.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars).trimEnd()}\n... [trimmed to keep worker context fast]`;
+}
+
 /**
- * Costruisce il prompt isolato per il singolo operaio (vede solo contratto condiviso + proprio micro-task).
+ * Stima il `num_ctx` ottimale (1024 o 2048) per micro-task worker riducendo la latenza di ~30-40%.
+ */
+export function estimateMicrotaskNumCtx(prompt: string, systemOverride = ''): number {
+  const totalChars = prompt.length + systemOverride.length;
+  return totalChars <= 1600 ? 1024 : 2048;
+}
+
+/**
+ * Costruisce il prompt isolato e compatto per il singolo operaio (solo contratto essenziale + scope mirato).
  */
 export function buildMicrotaskPrompt(
   blueprint: TaskBlueprint,
   task: MicrotaskSpec,
   language: Language
-): { prompt: string; systemOverride: string } {
+): { prompt: string; systemOverride: string; numCtx: number } {
   const replyLanguage = language === 'en' ? 'English' : 'Italian';
+  const compactContract = trimMicrotaskText(blueprint.sharedContract, 900);
+  const compactScope = trimMicrotaskText(task.scope, 1100);
+  const compactDeliverable = trimMicrotaskText(task.deliverable, 240);
 
   const systemOverride = [
     `You are a Syndicate AI Assembly-Line Worker executing isolated micro-task #${task.microtaskHash}.`,
@@ -359,16 +377,20 @@ export function buildMicrotaskPrompt(
     `Micro-task ID: #${task.microtaskHash}`,
     `Module: ${task.title}`,
     '',
-    'Shared Contract (must match exactly):',
-    blueprint.sharedContract,
+    'Shared Contract (signatures/interfaces only):',
+    compactContract,
     '',
     'Your isolated scope:',
-    task.scope,
+    compactScope,
     '',
-    `Expected deliverable: ${task.deliverable}`,
+    `Expected deliverable: ${compactDeliverable}`,
   ].join('\n');
 
-  return { prompt, systemOverride };
+  return {
+    prompt,
+    systemOverride,
+    numCtx: estimateMicrotaskNumCtx(prompt, systemOverride),
+  };
 }
 
 /**

@@ -146,3 +146,113 @@ export function formatModelOptionLabel(
   return `${option.name} (${labels.nodesCount(option.remoteNodeCount)}: ${labels.remoteLabel})`;
 }
 
+/**
+ * Ritorna true se il modello entra comodamente in VRAM ridotta (~2-3.5 GB: <=4B oppure Q3_K_M / Q2_K).
+ */
+export function isCompactVramModel(modelName: string): boolean {
+  const lower = modelName.trim().toLowerCase();
+  if (!lower) return false;
+  if (/(q2_k|q3_k_s|q3_k_m)/.test(lower)) return true;
+  if (/(:1b|1\.5b|:2b|:3b|:4b)/.test(lower)) return true;
+  return false;
+}
+
+const COMPACT_SWARM_PRIORITY = [
+  'starcoder2:3b',
+  'qwen2.5-coder:3b',
+  'qwen3.5:4b',
+  'llama3.2:3b',
+];
+
+/**
+ * Seleziona il modello più veloce per lo Swarm P2P evitando CPU offload sui worker con VRAM limitata (~3 GB):
+ * preferisce `starcoder2:3b`, varianti `Q3_K_M` o modelli `<=4B` disponibili su worker live GPU/idle.
+ */
+export function selectSwarmDispatchModel(params: {
+  selectedModel: string;
+  leaderboard: LeaderboardEntry[];
+  requesterNodeId: string | null;
+}): { model: string; switchedToCompact: boolean } {
+  const { selectedModel, leaderboard, requesterNodeId } = params;
+  const readyWorkers = leaderboard.filter(
+    (entry) =>
+      entry.nodeId !== requesterNodeId &&
+      entry.isOnline &&
+      entry.isSharing &&
+      entry.workerReady &&
+      (entry.models || []).length > 0
+  );
+
+  if (readyWorkers.length === 0) {
+    return { model: selectedModel, switchedToCompact: false };
+  }
+
+  const matchingSelected = readyWorkers.filter((w) =>
+    (w.models || []).some((m) => modelNameMatches(m, selectedModel))
+  );
+  const selectedIsCompact = isCompactVramModel(selectedModel);
+  const allMatchingHaveHighVram =
+    matchingSelected.length > 0 &&
+    matchingSelected.every((w) => (w.gpuVramGb || 0) >= 6.5);
+
+  if (
+    matchingSelected.length >= 2 &&
+    (selectedIsCompact || allMatchingHaveHighVram)
+  ) {
+    return { model: selectedModel, switchedToCompact: false };
+  }
+
+  const candidateStats = new Map<
+    string,
+    { count: number; totalTflops: number; priority: number }
+  >();
+
+  for (const w of readyWorkers) {
+    for (const m of w.models || []) {
+      if (!isCompactVramModel(m)) continue;
+      const lower = m.toLowerCase();
+      let priority = 50;
+      const knownIdx = COMPACT_SWARM_PRIORITY.findIndex((p) => lower === p);
+      if (knownIdx !== -1) {
+        priority = 100 - knownIdx * 5;
+      } else if (lower.includes('q3_k_m')) {
+        priority = 92;
+      }
+      const prev = candidateStats.get(m) || { count: 0, totalTflops: 0, priority };
+      prev.count += 1;
+      prev.totalTflops += w.estimatedTflops || 0;
+      prev.priority = Math.max(prev.priority, priority);
+      candidateStats.set(m, prev);
+    }
+  }
+
+  if (candidateStats.size === 0) {
+    return { model: selectedModel, switchedToCompact: false };
+  }
+
+  const bestCompact = Array.from(candidateStats.entries()).sort(
+    (a, b) =>
+      b[1].count - a[1].count ||
+      b[1].priority - a[1].priority ||
+      b[1].totalTflops - a[1].totalTflops
+  )[0]?.[0];
+
+  if (!bestCompact) {
+    return { model: selectedModel, switchedToCompact: false };
+  }
+
+  const bestStats = candidateStats.get(bestCompact)!;
+  if (
+    matchingSelected.length === 0 ||
+    bestStats.count > matchingSelected.length ||
+    (!selectedIsCompact && !allMatchingHaveHighVram)
+  ) {
+    return {
+      model: bestCompact,
+      switchedToCompact: !modelNameMatches(bestCompact, selectedModel),
+    };
+  }
+
+  return { model: selectedModel, switchedToCompact: false };
+}
+

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
+  CpuValidationResult,
   EngineInstallProgress,
   EngineInstallResult,
   EngineRecommendation,
@@ -132,6 +133,7 @@ export interface ExecuteWorkerTaskOptions {
   systemOverride?: string;
   temperature?: number;
   maxTokens?: number;
+  numCtx?: number;
   onChunk?: (payload: WorkerJobChunkPayload) => void;
 }
 
@@ -181,8 +183,16 @@ export async function executeWorkerTask(
     systemOverride,
     temperature = 0.2,
     maxTokens = 1024,
+    numCtx,
     onChunk,
   } = options;
+
+  const resolvedNumCtx =
+    typeof numCtx === 'number' && Number.isFinite(numCtx)
+      ? Math.max(512, Math.min(16384, Math.round(numCtx)))
+      : prompt.length < 1600
+        ? 1024
+        : 2048;
 
   if (isTauriRuntime()) {
     return invoke<WorkerJobResult>('execute_worker_task', {
@@ -194,6 +204,7 @@ export async function executeWorkerTask(
       systemOverride,
       temperature,
       maxTokens,
+      numCtx: resolvedNumCtx,
     });
   }
 
@@ -217,12 +228,12 @@ export async function executeWorkerTask(
       prompt,
       system: systemPrompt,
       stream: true,
-      keep_alive: '10m',
+      keep_alive: -1,
       options: {
         temperature,
         top_p: 0.9,
         repeat_penalty: 1.12,
-        num_ctx: 4096,
+        num_ctx: resolvedNumCtx,
         num_predict: maxTokens,
       },
     }),
@@ -1138,6 +1149,22 @@ export async function buildProjectContext(): Promise<import('../types').ProjectC
  * Sincronizza l'authToken corrente con il backend Rust così il loop heartbeat usa sempre il token aggiornato.
  * Propaga eventuali errori IPC in modo che il chiamante possa invalidare lo stato locale.
  */
+export async function runParallelCpuValidation(
+  paths: string[]
+): Promise<CpuValidationResult> {
+  if (!isTauriRuntime() || paths.length === 0) {
+    return {
+      success: true,
+      checkedFiles: 0,
+      threadsUsed: 0,
+      durationMs: 0,
+      summary: 'CPU validation skipped.',
+      issues: [],
+    };
+  }
+  return invoke<CpuValidationResult>('run_parallel_cpu_validation', { paths });
+}
+
 export async function syncAuthTokenToBackend(authToken: string | null): Promise<void> {
   if (!isTauriRuntime()) return;
   try {

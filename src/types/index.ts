@@ -364,6 +364,21 @@ export interface AgentActionPlan {
   creditsCost?: number;
 }
 
+export interface CpuValidationIssue {
+  file: string;
+  tool: string;
+  message: string;
+}
+
+export interface CpuValidationResult {
+  success: boolean;
+  checkedFiles: number;
+  threadsUsed: number;
+  durationMs: number;
+  summary: string;
+  issues: CpuValidationIssue[];
+}
+
 export interface AgentPendingChange {
   path: string;
   action: 'modify' | 'create' | 'delete';

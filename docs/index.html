@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.23",
+        "softwareVersion": "0.1.24",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -939,7 +939,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.23 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.24 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1033,10 +1033,10 @@
           </article>
 
           <article class="card">
-            <span class="badge b-emerald" data-i18n="agt3Badge">Right Panel</span>
-            <h3 data-i18n="agt3Title">Agent Chat, Terminal &amp; SYND Tab</h3>
+            <span class="badge b-emerald" data-i18n="agt3Badge">Right Panel &amp; Top Bar</span>
+            <h3 data-i18n="agt3Title">Agent Chat, Terminal &amp; Dedicated SYND Tab</h3>
             <p data-i18n="agt3Desc">
-              Supports Swarm, Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), clickable terminal errors sent directly to AI, and embedded SYND Network panel.
+              Supports Swarm (auto-selecting fast 3B/Q3 models), Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), parallel CPU syntax validation, and a dedicated top-bar Network &amp; Credits dashboard.
             </p>
           </article>
         </div>
@@ -1061,21 +1061,21 @@
 
         <div class="card" style="border-color: rgba(34, 211, 238, 0.28); background: linear-gradient(135deg, rgba(11, 18, 36, 0.96), rgba(8, 13, 26, 0.96))">
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px">
-            <span class="badge b-cyan" data-i18n="relBadge">Release Highlights · v0.1.15 – v0.1.20</span>
-            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Latest: v0.1.20</span>
+            <span class="badge b-cyan" data-i18n="relBadge">Release Highlights · v0.1.15 – v0.1.24</span>
+            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Latest: v0.1.24</span>
           </div>
           <div class="cards-3" style="gap: 14px">
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Unified Agent IDE + Scratchpad (v0.1.18)</h3>
-              <p style="font-size:12.5px" data-i18n="rel1Desc">Consolidated Vibe Chat, Swarm, Deep Loop, and SYND Network drawer into one seamless 3-panel Agent workspace.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Low-VRAM Tuning &amp; CPU Validator (v0.1.24)</h3>
+              <p style="font-size:12.5px" data-i18n="rel1Desc">RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, num_ctx 1024/2048, and parallel multi-core CPU validation.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Multi-Tab Monaco &amp; Debug Console (v0.1.15–19)</h3>
-              <p style="font-size:12.5px" data-i18n="rel2Desc">Closeable tabs, working Accept All, clickable terminal error badges, fail-closed token sync, and Cmd+Shift+D Debug Console.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Multi-OS Updater &amp; Credits View (v0.1.21–23)</h3>
+              <p style="font-size:12.5px" data-i18n="rel2Desc">Dedicated top-bar Network &amp; Credits tab plus automatic terminal updates for Fedora (.rpm), Debian/Ubuntu (.deb), Windows (.exe/.msi), AppImage &amp; macOS.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">macOS Monterey WebKit Fix (v0.1.20)</h3>
-              <p style="font-size:12.5px" data-i18n="rel3Desc">Build-time Vite transform rewrites unsafe Monaco 0.58 lookbehind RegExps so Workers run cleanly on older Apple WKWebView.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">Agent IDE, Debug &amp; WebKit Fix (v0.1.15–20)</h3>
+              <p style="font-size:12.5px" data-i18n="rel3Desc">Unified 3-panel Monaco IDE, Cmd+Shift+D Debug Console, fail-closed token sync, and Vite lookbehind rewrite for macOS Monterey WebKit.</p>
             </div>
           </div>
         </div>
@@ -1274,7 +1274,7 @@
           <span class="sec-kicker" data-i18n="instKicker">Get Started</span>
           <h2 data-i18n="instTitle">Install Syndicate AI in Minutes</h2>
           <p data-i18n="instSub">
-            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.23).
+            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.24).
           </p>
         </div>
 
@@ -1439,10 +1439,10 @@
           agt2Title: 'Multi-Tab Monaco & Diff Viewer',
           agt2Desc:
             'Closeable multi-file tabs (×), live Scratchpad Copy/Save tabs, and side-by-side red/green diffs running 100% offline inside Tauri with Accept, Reject, Edit Manually, and Accept All Commit actions.',
-          agt3Badge: 'Right Panel',
-          agt3Title: 'Agent Chat, Terminal & SYND Tab',
+          agt3Badge: 'Right Panel & Top Bar',
+          agt3Title: 'Agent Chat, Terminal & Dedicated SYND Tab',
           agt3Desc:
-            'Supports Swarm, Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), clickable terminal errors sent directly to AI, and embedded SYND Network panel.',
+            'Supports Swarm (auto-selecting fast 3B/Q3 models), Deep Loop, Semi-Auto [Proceed] or Full Auto, slash commands (/open, /read, /run, /undo, /commit, /context, /debug), parallel CPU syntax validation, and a dedicated top-bar Network & Credits dashboard.',
           agt4Badge: 'Rust Sandbox & Fail-Closed Auth',
           agt4Title: 'Confined Paths, Command Whitelist & Revocation Guard',
           agt4Desc:
@@ -1451,17 +1451,17 @@
           agt5Title: 'Auto Checkpoints, Cmd+Shift+D Console & macOS Monterey+',
           agt5Desc:
             'Creates Git checkpoints before edits, escalates huge repos (>4,000 lines / >35 files) to E2E Tier S peers, includes a Cmd+Shift+D Debug Console (/debug, JSON export, 1-click AI fix), and ships Vite-transformed Monaco workers compatible with macOS Monterey WebKit.',
-          relBadge: 'Release Highlights · v0.1.15 – v0.1.20',
-          relLatest: 'Latest: v0.1.20',
-          rel1Title: 'Unified Agent IDE + Scratchpad (v0.1.18)',
+          relBadge: 'Release Highlights · v0.1.15 – v0.1.24',
+          relLatest: 'Latest: v0.1.24',
+          rel1Title: 'Low-VRAM Tuning & CPU Validator (v0.1.24)',
           rel1Desc:
-            'Consolidated Vibe Chat, Swarm, Deep Loop, and SYND Network drawer into one seamless 3-panel Agent workspace.',
-          rel2Title: 'Multi-Tab Monaco & Debug Console (v0.1.15–19)',
+            'RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, num_ctx 1024/2048, and parallel multi-core CPU validation.',
+          rel2Title: 'Multi-OS Updater & Credits View (v0.1.21–23)',
           rel2Desc:
-            'Closeable tabs, working Accept All, clickable terminal error badges, fail-closed token sync, and Cmd+Shift+D Debug Console.',
-          rel3Title: 'macOS Monterey WebKit Fix (v0.1.20)',
+            'Dedicated top-bar Network & Credits tab plus automatic terminal updates for Fedora (.rpm), Debian/Ubuntu (.deb), Windows (.exe/.msi), AppImage & macOS.',
+          rel3Title: 'Agent IDE, Debug & WebKit Fix (v0.1.15–20)',
           rel3Desc:
-            'Build-time Vite transform rewrites unsafe Monaco 0.58 lookbehind RegExps so Workers run cleanly on older Apple WKWebView.',
+            'Unified 3-panel Monaco IDE, Cmd+Shift+D Debug Console, fail-closed token sync, and Vite lookbehind rewrite for macOS Monterey WebKit.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1514,7 +1514,7 @@
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub:
-            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.23).',
+            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.24).',
           instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
           instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
           instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
@@ -1570,10 +1570,10 @@
           agt2Title: 'Monaco Multi-Tab & Diff Viewer',
           agt2Desc:
             'Tab multi-file chiudibili (×), tab Scratchpad con Copia/Salva e diff rosso/verde affiancati 100% offline dentro Tauri con Accept, Reject, Edit Manually e Accept All Commit.',
-          agt3Badge: 'Pannello Destro',
-          agt3Title: 'Chat, Terminale & Tab Rete SYND',
+          agt3Badge: 'Pannello Destro & Barra Top',
+          agt3Title: 'Chat, Terminale & Scheda Rete Dedicata',
           agt3Desc:
-            'Supporta Swarm, Deep Loop, Semi-Auto [Proceed] o Full Auto, comandi rapidi (/open, /read, /run, /undo, /commit, /context, /debug), errori del terminale cliccabili per invio automatico all’AI e tab Rete SYND.',
+            'Supporta Swarm (routing automatico 3B/Q3 veloce), Deep Loop, Semi-Auto [Proceed] o Full Auto, comandi (/open, /read, /run, /undo, /commit, /context, /debug), validazione CPU parallela multi-core e scheda dedicata Rete & Crediti nella barra in alto.',
           agt4Badge: 'Sandbox Rust & Auth Fail-Closed',
           agt4Title: 'Path Confinati, Whitelist Comandi & Guardia Token',
           agt4Desc:
@@ -1582,17 +1582,17 @@
           agt5Title: 'Checkpoint Git, Console Cmd+Shift+D & macOS Monterey+',
           agt5Desc:
             'Crea checkpoint Git prima delle modifiche, scala i repo grandi (>4.000 righe / >35 file) su nodi Tier S cifrati E2E, integra la Console Debug Cmd+Shift+D (/debug, export JSON, fix AI in 1 clic) e trasforma i worker Monaco per WebKit su macOS Monterey.',
-          relBadge: 'Novità delle Ultime Release · v0.1.15 – v0.1.20',
-          relLatest: 'Ultima: v0.1.20',
-          rel1Title: 'Agent IDE Unificato + Scratchpad (v0.1.18)',
+          relBadge: 'Novità delle Release · v0.1.15 – v0.1.24',
+          relLatest: 'Ultima: v0.1.24',
+          rel1Title: 'Tuning Low-VRAM & Validazione CPU (v0.1.24)',
           rel1Desc:
-            'Vibe Chat, Swarm, Deep Loop e pannello Rete SYND riuniti in un unico workspace Agent a 3 pannelli.',
-          rel2Title: 'Monaco Multi-Tab & Console Debug (v0.1.15–19)',
+            'keep_alive in RAM (-1/30m), num_gpu dinamico su VRAM libera, routing Swarm compatto 3B/Q3, num_ctx 1024/2048 e validazione parallela su core CPU.',
+          rel2Title: 'Auto-Updater Multi-OS & Vista Crediti (v0.1.21–23)',
           rel2Desc:
-            'Tab chiudibili, Accept All affidabile, errori terminale cliccabili, sync token fail-closed e Console Cmd+Shift+D.',
-          rel3Title: 'Fix WebKit macOS Monterey (v0.1.20)',
+            'Scheda dedicata Rete & Crediti in alto e aggiornamento automatico via terminale su Fedora (.rpm), Debian/Ubuntu (.deb), Windows (.exe/.msi), AppImage e macOS.',
+          rel3Title: 'Agent IDE, Debug & Fix WebKit (v0.1.15–20)',
           rel3Desc:
-            'Plugin Vite pre-build che riscrive le RegExp lookbehind di Monaco 0.58 garantendo Worker stabili su WKWebView meno recenti.',
+            'Monaco IDE unificato a 3 pannelli, Console Debug Cmd+Shift+D, auth token fail-closed e trasformazione Vite per WKWebView macOS Monterey.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
@@ -1645,7 +1645,7 @@
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub:
-            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.23).',
+            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.24).',
           instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
           instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
           instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',

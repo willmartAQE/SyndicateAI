@@ -58,12 +58,14 @@ import {
   readProjectFile,
   registerNodeOnServer,
   rollbackToCheckpoint,
+  runParallelCpuValidation,
   runTerminalCommand,
   startSharingMode,
   stopSharingMode,
   syncAuthTokenToBackend,
   writeProjectFile,
 } from '../services/tauriBridge';
+import { selectSwarmDispatchModel } from '../utils/modelAvailability';
 import {
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
@@ -82,6 +84,7 @@ import {
   buildReassemblyPrompt,
   CompletedMicrotask,
   computeTaskHash,
+  estimateMicrotaskNumCtx,
   isTrivialPrompt,
   parseForemanBlueprint,
   TaskBlueprint,
@@ -890,25 +893,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (shouldUseSwarm) {
       try {
         const { leaderboard, tier: localTier, hardwareSpecs } = get();
+        const swarmChoice = selectSwarmDispatchModel({
+          selectedModel,
+          leaderboard,
+          requesterNodeId: nodeId,
+        });
+        const swarmModel = swarmChoice.model;
+        if (swarmChoice.switchedToCompact) {
+          resolvedModelName = swarmModel;
+        }
         const readyRemoteWorkers = leaderboard.filter(
           (entry) =>
             entry.nodeId !== nodeId &&
             entry.isOnline &&
             entry.isSharing &&
             entry.workerReady &&
-            workerMatchesModel(entry.models, selectedModel)
+            workerMatchesModel(entry.models, swarmModel)
         );
         const remoteWorkerCount = readyRemoteWorkers.length;
         const canRunLocalOllama = ollamaStatus.running && models.length > 0;
         const localPlannerModel = localModelAvailable
           ? selectedModel
-          : models[0]?.name || selectedModel;
+          : hasLocalModelInstalled(models, swarmModel)
+            ? swarmModel
+            : models[0]?.name || selectedModel;
 
         if (remoteWorkerCount === 0 && !canRunLocalOllama) {
           throw new Error(
             language === 'en'
-              ? `No local Ollama model or live SYND worker available for '${selectedModel}'.`
-              : `Nessun modello Ollama locale né worker SYND live disponibile per '${selectedModel}'.`
+              ? `No local Ollama model or live SYND worker available for '${swarmModel}'.`
+              : `Nessun modello Ollama locale né worker SYND live disponibile per '${swarmModel}'.`
           );
         }
 
@@ -961,6 +975,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               systemOverride: foreman.systemOverride,
               temperature: 0.1,
               maxTokens: 520,
+              numCtx: 2048,
               emitStream: false,
             });
           } else if (nodeId) {
@@ -969,11 +984,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               requesterNodeId: nodeId,
               authToken,
               prompt: foreman.prompt,
-              model: selectedModel,
+              model: swarmModel,
               language,
               systemOverride: foreman.systemOverride,
               temperature: 0.1,
               maxTokens: 520,
+              numCtx: 2048,
               phase: 'planning' as unknown as 'draft',
               emitStream: false,
               onAssigned: (info) => {
@@ -1038,6 +1054,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               systemOverride: built.systemOverride,
               temperature: 0.2,
               maxTokens: 1024,
+              numCtx: built.numCtx,
               phase: `mt-${mt.microtaskHash}`,
             };
           });
@@ -1047,7 +1064,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             taskHash,
             requesterNodeId: nodeId,
             authToken,
-            model: selectedModel,
+            model: swarmModel,
             language,
             autoTrimToWorkers: false,
             allowReassign: true,
@@ -1235,6 +1252,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               systemOverride: built.systemOverride,
               temperature: 0.2,
               maxTokens: 1024,
+              numCtx: built.numCtx,
               emitStream: blueprint.microtasks.length === 1,
               onBrowserChunk: (chunk) => {
                 if (
@@ -1321,6 +1339,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
 
+            const synthCtx =
+              reassembly.prompt.length + reassembly.systemOverride.length <= 2800
+                ? 2048
+                : 4096;
+
             const localAssembled = await generateCode({
               prompt: reassembly.prompt,
               model: localPlannerModel,
@@ -1329,6 +1352,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               systemOverride: reassembly.systemOverride,
               temperature: 0.15,
               maxTokens: 1536,
+              numCtx: synthCtx,
               emitStream: true,
               onBrowserChunk: (chunk) => {
                 if (!isTauriRuntime() && chunk.token) {
@@ -1356,16 +1380,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
 
+            const remoteSynthCtx =
+              reassembly.prompt.length + reassembly.systemOverride.length <= 2800
+                ? 2048
+                : 4096;
+
             const synthRes = await syndNetworkClient.dispatchRemoteTask({
               sessionId,
               requesterNodeId: nodeId,
               authToken,
               prompt: reassembly.prompt,
-              model: selectedModel,
+              model: swarmModel,
               language,
               systemOverride: reassembly.systemOverride,
               temperature: 0.15,
               maxTokens: 1536,
+              numCtx: remoteSynthCtx,
               phase: 'synthesize',
               emitStream: true,
               onAssigned: (info) => {
@@ -1482,6 +1512,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       systemOverride?: string;
       temperature: number;
       maxTokens: number;
+      numCtx?: number;
       emitStream: boolean;
     }): Promise<string> => {
       if (shouldUseNetwork) {
@@ -1503,6 +1534,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           systemOverride: opts.systemOverride,
           temperature: opts.temperature,
           maxTokens: opts.maxTokens,
+          numCtx: opts.numCtx,
           phase: opts.phase,
           excludeNodeIds: usedRemoteWorkers,
           emitStream: opts.emitStream,
@@ -1553,6 +1585,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         systemOverride: opts.systemOverride,
         temperature: opts.temperature,
         maxTokens: opts.maxTokens,
+        numCtx: opts.numCtx,
         emitStream: opts.emitStream,
         onBrowserChunk: (chunk) => {
           if (!isTauriRuntime() && opts.emitStream && chunk.token) {
@@ -1597,6 +1630,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
         });
 
+        // Pre-controllo sintattico locale a costo zero su CPU (JSON) prima di invocare LLM audit
+        let localSyntaxError = '';
+        for (const blk of currentBlocks) {
+          if (blk.language.toLowerCase() === 'json') {
+            try {
+              JSON.parse(blk.code);
+            } catch (jsonErr) {
+              localSyntaxError = `Invalid JSON syntax: ${
+                jsonErr instanceof Error ? jsonErr.message : String(jsonErr)
+              }`;
+              break;
+            }
+          }
+        }
+
         const auditPrompt = [
           `User goal: ${trimmed}`,
           '',
@@ -1608,18 +1656,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           'Otherwise list at most 3 ultra-short bullet defects (max 15 words each).',
         ].join('\n');
 
-        const auditRes = (
-          await runPass({
-            passPrompt: auditPrompt,
-            phase: 'audit',
-            passNumber: cycle + 1,
-            systemOverride:
-              'You are a strict, ultra-concise code auditor. Output ONLY `PASS_OK` or up to 3 short defect bullets. Never write code or prose.',
-            temperature: 0.1,
-            maxTokens: 220,
-            emitStream: false,
-          })
-        ).trim();
+        const auditRes = localSyntaxError
+          ? `- ${localSyntaxError}`
+          : (
+              await runPass({
+                passPrompt: auditPrompt,
+                phase: 'audit',
+                passNumber: cycle + 1,
+                systemOverride:
+                  'You are a strict, ultra-concise code auditor. Output ONLY `PASS_OK` or up to 3 short defect bullets. Never write code or prose.',
+                temperature: 0.1,
+                maxTokens: 220,
+                numCtx: estimateMicrotaskNumCtx(auditPrompt),
+                emitStream: false,
+              })
+            ).trim();
 
         if (get().isCancelled) break;
 
@@ -2564,6 +2615,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           systemOverride: systemPrompt,
           temperature: 0.1,
           maxTokens: 1000,
+          numCtx: adaptivePlanCtx,
           phase: 'draft',
           emitStream: false,
         });
@@ -2800,6 +2852,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             systemOverride: systemPrompt,
             temperature: 0.1,
             maxTokens: 4096,
+            numCtx: adaptiveExecCtx,
             phase: 'refine',
             emitStream: false,
           });
@@ -2901,17 +2954,54 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         lastCommandFailed = false;
         previousError = undefined;
-        for (const cmd of cmdsToRun) {
+
+        // Validazione parallela su core CPU locali (JSON, Node --check, py_compile, tsc, cargo check)
+        if (touchedPaths.length > 0) {
           set({
-            agentStatusText: `Running \`${cmd}\`...`,
+            agentStatusText:
+              language === 'en'
+                ? 'Validating files on parallel CPU cores...'
+                : 'Validazione parallela su core CPU...',
           });
-          const res = await get().runAgentTerminalCommand(cmd);
-          if (res) {
-            executedCommands.push(res);
-            if (!res.success) {
+          const cpuVal = await runParallelCpuValidation(touchedPaths).catch(() => null);
+          if (cpuVal && cpuVal.checkedFiles > 0) {
+            const issueLines = cpuVal.issues
+              .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`)
+              .join('\n');
+            const valRecord: CommandOutputResult = {
+              command: `cpu-validate (${cpuVal.threadsUsed} threads)`,
+              workingDir: context.projectRoot,
+              stdout: cpuVal.success ? cpuVal.summary : '',
+              stderr: cpuVal.success ? '' : `${cpuVal.summary}\n${issueLines}`,
+              exitCode: cpuVal.success ? 0 : 1,
+              success: cpuVal.success,
+              durationMs: cpuVal.durationMs,
+              timestamp: Date.now(),
+            };
+            executedCommands.push(valRecord);
+            set((state) => ({
+              agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), valRecord],
+            }));
+            if (!cpuVal.success) {
               lastCommandFailed = true;
-              previousError = `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
-              break;
+              previousError = `Parallel CPU syntax/type validation failed:\n${issueLines}`;
+            }
+          }
+        }
+
+        if (!lastCommandFailed) {
+          for (const cmd of cmdsToRun) {
+            set({
+              agentStatusText: `Running \`${cmd}\`...`,
+            });
+            const res = await get().runAgentTerminalCommand(cmd);
+            if (res) {
+              executedCommands.push(res);
+              if (!res.success) {
+                lastCommandFailed = true;
+                previousError = `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
+                break;
+              }
             }
           }
         }

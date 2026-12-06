@@ -1227,6 +1227,8 @@ function handleSwarmSubtaskFailure(job, code, error) {
             typeof meta.sub.temperature === 'number' ? meta.sub.temperature : undefined,
           maxTokens:
             typeof meta.sub.maxTokens === 'number' ? meta.sub.maxTokens : undefined,
+          numCtx:
+            typeof meta.sub.numCtx === 'number' ? meta.sub.numCtx : undefined,
         });
       }
 
@@ -1546,6 +1548,7 @@ wss.on('connection', (ws) => {
           temperature:
             typeof msg.temperature === 'number' ? msg.temperature : undefined,
           maxTokens: typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined,
+          numCtx: typeof msg.numCtx === 'number' ? msg.numCtx : undefined,
         });
       }
 
@@ -1829,6 +1832,7 @@ wss.on('connection', (ws) => {
               temperature:
                 typeof sub.temperature === 'number' ? sub.temperature : undefined,
               maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
+              numCtx: typeof sub.numCtx === 'number' ? sub.numCtx : undefined,
             },
           });
         }

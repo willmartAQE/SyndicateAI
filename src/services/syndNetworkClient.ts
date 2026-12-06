@@ -62,6 +62,7 @@ export interface DispatchRemoteTaskOptions {
   systemOverride?: string;
   temperature?: number;
   maxTokens?: number;
+  numCtx?: number;
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   excludeNodeIds?: string[];
   emitStream: boolean;
@@ -84,6 +85,7 @@ export interface SwarmSubtaskInput {
   systemOverride?: string;
   temperature?: number;
   maxTokens?: number;
+  numCtx?: number;
   phase?: string;
 }
 
@@ -162,6 +164,7 @@ interface SealedTaskPayload {
   systemOverride?: string;
   temperature?: number;
   maxTokens?: number;
+  numCtx?: number;
 }
 
 interface PendingOutboundRequest {
@@ -428,6 +431,7 @@ class SyndNetworkClient {
       systemOverride: options.systemOverride,
       temperature: options.temperature,
       maxTokens: options.maxTokens,
+      numCtx: options.numCtx,
     };
 
     return new Promise<RemoteTaskResult>((resolve, reject) => {
@@ -471,6 +475,7 @@ class SyndNetworkClient {
               systemOverride: options.systemOverride,
               temperature: options.temperature,
               maxTokens: options.maxTokens,
+              numCtx: options.numCtx,
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
             }
@@ -864,6 +869,7 @@ class SyndNetworkClient {
               systemOverride: entry.input.systemOverride,
               temperature: entry.input.temperature,
               maxTokens: entry.input.maxTokens,
+              numCtx: entry.input.numCtx,
             }
           );
 
@@ -1186,6 +1192,7 @@ class SyndNetworkClient {
     let temperature =
       typeof msg.temperature === 'number' ? msg.temperature : undefined;
     let maxTokens = typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined;
+    let numCtx = typeof msg.numCtx === 'number' ? msg.numCtx : undefined;
 
     if (isE2e) {
       if (
@@ -1217,6 +1224,7 @@ class SyndNetworkClient {
         systemOverride = decrypted.systemOverride;
         temperature = decrypted.temperature;
         maxTokens = decrypted.maxTokens;
+        numCtx = decrypted.numCtx;
 
         this.workerJobKeys.set(jobId, aesKey);
         this.workerSendQueues.set(jobId, Promise.resolve());
@@ -1252,6 +1260,7 @@ class SyndNetworkClient {
         systemOverride,
         temperature,
         maxTokens,
+        numCtx,
         onChunk: (chunk) => {
           // Modalita' Web Preview: i chunk arrivano dal callback invece che dall'evento Tauri
           this.forwardWorkerChunk(chunk);

@@ -137,7 +137,7 @@ User Prompt
 5. **Bilingual Interface (IT / EN) & Startup Diagnostics**: Instant Italian/English language switcher in the top bar and settings modal, centered 5-second startup splash screen with the Zero Personal Data pledge, and a header Debug badge tracking captured error count.
 6. **Live SYND Compute Power**: Real-time aggregation across all live online nodes combining a **real multithreaded Rust FP32 CPU mini-benchmark** (`GFLOPS`) with **GPU-class calibration** (distinguishing integrated GPUs, Apple Silicon unified memory, and dedicated NVIDIA/AMD cards) to show total **CPU Cores**, **Live RAM (GB)**, **GPU VRAM (GB)**, and calibrated **TFLOPS**.
 7. **Automatic Hardware Tiering (S / A / B / C) & Engine Advisor**: Native Rust detection (`recommend_engine`) classifies your hardware and suggests the optimal local coding model with a streaming one-click Ollama installer showing MB/s progress.
-8. **Sharing Mode, Embedded `SYND Network` Drawer & Live Leaderboard**: Toggle idle compute sharing inside the right-pane `SYND Network` tab (`POST /heartbeat` every 5 seconds) to earn **3.00 (Tier S) / 1.80 (Tier A) / 0.60 (Tier B) / 0.30 (Tier C) SYND Credits per minute** (`60 × TF`), persisted in SQLite with real-time WebSocket rankings.
+8. **Dedicated `Network & Credits` Dashboard Tab & Live Leaderboard**: Open the spacious top-bar **`Network & Credits`** (`Rete & Crediti`) view or click your live `Tier | SYND` badge to inspect SYND Credits (`POST /heartbeat` every 5 seconds earning **3.00 / 1.80 / 0.60 / 0.30 SYND/min**), Sharing Mode status, Live Compute Power (`TFLOPS`), recent task settlements (`TF × s`), and live WebSocket rankings — keeping the 3-panel IDE focused on code and terminal.
 
 ---
 
@@ -148,10 +148,11 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 ### 3-Panel Agent Workspace
 - **Left Panel — Project Explorer & Scratchpad Snippets (`AgentFileExplorer.tsx`)**: Opens any folder (`pick_project_folder` / `open_project_folder`), scans files recursively (excluding `node_modules`, `.git`, `target`, `dist`, `__pycache__`, `.venv`), highlights AI-touched files in amber (**Pending Approval**) or green (**Accepted**), and indexes Scratchpad code blocks when no repo is opened.
 - **Center Panel — Multi-Tab Monaco Editor & GitHub-Style Diff Viewer (`AgentEditorDiffPane.tsx`)**: Offline `monaco-editor` with closeable file tabs (`×`), Scratchpad Copy/Save tabs, and side-by-side red/green `<DiffEditor />` with **`[Accept Change]`**, **`[Reject Change]`**, **`[Edit Manually]`**, **`[Create File]`**, **`[Accept All Changes]`**, and **`[Rollback Checkpoint]`**.
-- **Right Panel — Unified Agent Chat, Sandboxed Mini-Terminal & `SYND Network` Tab (`AgentChatTerminalPane.tsx`)**:
+- **Right Panel — Unified Agent Chat & Sandboxed Mini-Terminal (`AgentChatTerminalPane.tsx`)**:
   - **Scratchpad & Multi-Step Agent Flow**: Chat immediately without opening a folder (`Local` / `Auto` / `Net` / `Swarm` + `Deep Loop`), or work on an opened repo in **Semi-Auto** (`[Proceed]` confirmation) or **Full Auto** mode with live streaming diffs.
   - **Slash Commands**: `/open`, `/read <path>`, `/run <cmd>`, `/undo`, `/commit "msg"`, `/context`, `/debug`.
-  - **Clickable Terminal Errors & Auto-Fix (`terminalErrors.ts`)**: Errors detected in Mini-Terminal output appear as clickable error badges that dispatch straight to the Agent AI; large repos (`> 4,000` lines or `> 35` files) escalate E2E-encrypted planning/edits to live Tier S peers.
+  - **Parallel Multi-Core CPU Validation & Clickable Terminal Errors (`run_parallel_cpu_validation` + `terminalErrors.ts`)**: Automatically validates modified JSON, JS (`node --check`), Python (`py_compile`), TypeScript (`tsc --noEmit`), and Rust (`cargo check`) files in parallel across local CPU cores before extra LLM retries, while terminal errors render as clickable badges sent straight to Agent AI.
+  - **Low-VRAM Inference Tuning (`main.rs` + `taskAssemblyLine.ts`)**: Keeps models hot via RAM `keep_alive` (`-1` on `>= 12 GB` RAM, `"30m"` otherwise), computes `num_gpu` dynamically from live free VRAM (`(free_vram - 1 GB) / layer_gb`), sets compact micro-task context (`num_ctx: 1024 / 2048`), and auto-selects fast compact Swarm models (`starcoder2:3b`, `Q3_K_M`, `<= 4B`) to eliminate CPU-offload bottlenecks.
   - **Debug & Error Console (`Cmd+Shift+D` / `Ctrl+Shift+D`)**: Global runtime, IPC, Ollama, network, and terminal diagnostic window with JSON report export and one-click AI error resolution.
 
 ### Rust Backend Commands & Security Sandbox ([`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs))
@@ -162,13 +163,19 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 
 ---
 
-## What's New (`v0.1.15` – `v0.1.20`)
+## What's New (`v0.1.15` – `v0.1.24`)
 
+- **`v0.1.24` — Low-VRAM Bottleneck Optimizer & Parallel CPU Validation**:
+  - **RAM `keep_alive` (`-1` / `"30m"`)** eliminating model reload penalties across tasks;
+  - **Dynamic `num_gpu` layer calculation** from real free VRAM (`nvidia-smi` / Apple Silicon unified memory minus 1 GB safety margin);
+  - **Compact Swarm P2P model routing** (`selectSwarmDispatchModel` favoring `starcoder2:3b`, `Q3_K_M`, `qwen2.5-coder:3b`, `qwen3.5:4b`) + **`num_ctx: 1024 / 2048`** micro-task slicing;
+  - **Parallel Multi-Core CPU Validator (`run_parallel_cpu_validation`)** checking JSON, JS, Python, TypeScript, and Rust across CPU threads in milliseconds.
+- **`v0.1.23` — Full Multi-OS Auto-Updater (Fedora `.rpm`, Debian `.deb`, Windows `.msi` & ARM64)**: Added package-type detection and desktop terminal launcher (`ptyxis` / `gnome-terminal` / `konsole` / `xfce4-terminal` on Linux; PowerShell console on Windows) for `.rpm`, `.deb`, `.AppImage`, `.exe`, `.msi`, and Git installs.
+- **`v0.1.21` – `v0.1.22` — Dedicated `Network & Credits` Dashboard Tab**: Added top-bar `Network & Credits` (`Rete & Crediti`) view + clickable `Tier | SYND` pill and streamlined the bottom-right Agent pane to focus strictly on the Mini-Terminal.
 - **`v0.1.20` — macOS WebKit Monterey+ Monaco Fix**: Added Vite pre-transform plugin `monacoWebkitRegexCompat` in both main and Web Worker pipelines to rewrite unguarded positive lookbehind RegExps (`(?<=...)`) in `monaco-editor@0.58.0`, eliminating `Invalid regular expression: invalid group specifier name` runtime crashes on older macOS WKWebView versions.
 - **`v0.1.19` — Global Debug & Error Console (`Cmd+Shift+D` / `/debug`)**: Added `DebugConsoleModal` + `debugLogger` capturing `window.error`, unhandled promise rejections, `console.error`/`warn`, IPC, Ollama, and terminal errors with filtering, JSON diagnostic export, and 1-click AI resolution.
-- **`v0.1.18` — Unified Agent-First IDE**: Merged legacy Vibe Chat and Code Viewer directly into `AgentWorkspace`, keeping Scratchpad coding, Deep Loop, Swarm routing, and the `SYND Network` tab seamlessly available inside one workspace.
-- **`v0.1.16` — Fail-Closed Auth Sync & Heartbeat Guard**: Propagates `sync_auth_token` IPC errors in `tauriBridge.ts` and halts Rust background sharing heartbeats immediately upon token revocation (`recoverSharingAuth`).
-- **`v0.1.15` — Multi-Tab Editor, Accept All & Clickable Terminal Errors**: Added closeable Monaco tabs, working `[Accept All Changes]` disk commits, streaming diffs, and clickable terminal error extraction (`terminalErrors.ts`).
+- **`v0.1.18` — Unified Agent-First IDE**: Merged legacy Vibe Chat and Code Viewer directly into `AgentWorkspace`, keeping Scratchpad coding, Deep Loop, and Swarm routing seamlessly available inside one workspace.
+- **`v0.1.15` – `v0.1.16` — Multi-Tab Editor, Fail-Closed Auth & Clickable Errors**: Added closeable Monaco tabs, working `[Accept All Changes]`, streaming diffs, clickable terminal error badges, and fail-closed `sync_auth_token` heartbeat revocation guards.
 
 ---
 
@@ -199,7 +206,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.23`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.24`**).
 
 ### Download Prebuilt Installers
 

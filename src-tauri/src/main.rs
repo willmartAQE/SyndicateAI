@@ -302,6 +302,158 @@ fn parse_vram_string_to_gb(raw: &str) -> f64 {
     }
 }
 
+fn system_ram_gb() -> f64 {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    ((sys.total_memory() as f64) / 1024.0_f64.powi(3) * 100.0).round() / 100.0
+}
+
+fn recommended_ollama_keep_alive(ram_gb: f64) -> serde_json::Value {
+    if ram_gb >= 12.0 {
+        serde_json::json!(-1)
+    } else {
+        serde_json::json!("30m")
+    }
+}
+
+fn estimate_model_layer_footprint(model_name: &str) -> (u32, f64) {
+    let lower = model_name.to_ascii_lowercase();
+    let is_q2 = lower.contains("q2_");
+    let is_q3 = lower.contains("q3_");
+    let is_q5 = lower.contains("q5_");
+    let is_q6 = lower.contains("q6_");
+    let is_q8 = lower.contains("q8_");
+
+    let quant_mult = if is_q2 {
+        0.60
+    } else if is_q3 {
+        0.76
+    } else if is_q5 {
+        1.22
+    } else if is_q6 {
+        1.42
+    } else if is_q8 {
+        1.78
+    } else {
+        1.0
+    };
+
+    let (layers, base_layer_gb) =
+        if lower.contains(":1b") || lower.contains("1.5b") || lower.contains(":2b") {
+            (24_u32, 0.06_f64)
+        } else if lower.contains(":3b") || lower.contains(":4b") || lower.contains("3b") {
+            (32_u32, 0.085_f64)
+        } else if lower.contains("12b") || lower.contains("14b") || lower.contains("16b") {
+            (42_u32, 0.21_f64)
+        } else if lower.contains("32b") || lower.contains("34b") || lower.contains("70b") {
+            (64_u32, 0.30_f64)
+        } else {
+            // Default 7B/8B coding models (qwen2.5-coder:7b, codellama:7b, ecc.)
+            (32_u32, 0.145_f64)
+        };
+
+    (layers, base_layer_gb * quant_mult)
+}
+
+/// Calcola dinamicamente quanti layer caricare in GPU:
+/// `num_gpu = (VRAM_libera_GB - 1.0_GB_sicurezza) / dimensione_layer_GB`
+fn compute_optimal_num_gpu(
+    free_vram_gb: f64,
+    model_name: &str,
+    gpu_name: Option<&str>,
+) -> Option<u32> {
+    if gpu_name.is_none() || !free_vram_gb.is_finite() || free_vram_gb <= 0.0 {
+        return None;
+    }
+    let (total_layers, layer_gb) = estimate_model_layer_footprint(model_name);
+    if layer_gb <= 0.0 {
+        return None;
+    }
+    let usable_gb = (free_vram_gb - 1.0).max(0.0);
+    let computed = (usable_gb / layer_gb).floor() as u32;
+    Some(computed.min(total_layers))
+}
+
+/// Rileva la VRAM effettivamente libera in tempo reale (nvidia-smi `memory.free` su GPU NVIDIA,
+/// altrimenti memoria unificata disponibile / VRAM rilevata).
+fn detect_live_free_vram_gb(ram_gb: f64) -> (Option<String>, f64) {
+    if let Ok(output) = silent_command("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.free",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(first_line) = stdout.lines().next() {
+                let parts: Vec<&str> = first_line.split(',').collect();
+                if !parts.is_empty() {
+                    let gpu_name = parts[0].trim().to_string();
+                    let free_mb = parts
+                        .get(1)
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let free_gb = (free_mb / 1024.0 * 100.0).round() / 100.0;
+                    if !gpu_name.is_empty() && free_gb > 0.0 {
+                        return (Some(gpu_name), free_gb);
+                    }
+                }
+            }
+        }
+    }
+
+    let (gpu_name, total_vram_gb) = detect_gpu(ram_gb);
+    if gpu_name
+        .as_deref()
+        .map(|n| n.to_ascii_lowercase().contains("apple"))
+        .unwrap_or(false)
+    {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        let avail_gb = (sys.available_memory() as f64) / 1024.0_f64.powi(3);
+        let unified_free = (avail_gb * 0.75).min(total_vram_gb);
+        return (gpu_name, (unified_free * 100.0).round() / 100.0);
+    }
+
+    (gpu_name, total_vram_gb)
+}
+
+fn build_ollama_generate_body(
+    target_model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    temperature: f64,
+    max_tokens: u32,
+    num_ctx: u32,
+) -> serde_json::Value {
+    let ram_gb = system_ram_gb();
+    let keep_alive = recommended_ollama_keep_alive(ram_gb);
+    let (gpu_name, free_vram_gb) = detect_live_free_vram_gb(ram_gb);
+    let num_gpu = compute_optimal_num_gpu(free_vram_gb, target_model, gpu_name.as_deref());
+
+    let mut options = serde_json::json!({
+        "temperature": temperature,
+        "top_p": 0.9,
+        "repeat_penalty": 1.12,
+        "num_ctx": num_ctx,
+        "num_predict": max_tokens
+    });
+
+    if let (Some(layers), Some(obj)) = (num_gpu, options.as_object_mut()) {
+        obj.insert("num_gpu".to_string(), serde_json::json!(layers));
+    }
+
+    serde_json::json!({
+        "model": target_model,
+        "prompt": prompt,
+        "system": system_prompt,
+        "stream": true,
+        "keep_alive": keep_alive,
+        "options": options
+    })
+}
+
 /// Rileva GPU e VRAM dedicata in modo best-effort sulle principali piattaforme.
 fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
     // 1. Tentativo tramite nvidia-smi (Linux / Windows con GPU NVIDIA)
@@ -715,24 +867,19 @@ async fn generate_code(
 
     let resolved_temp = temperature.unwrap_or(0.2);
     let resolved_max_tokens = max_tokens.unwrap_or(1024);
-    let resolved_num_ctx = num_ctx.unwrap_or(4096).clamp(1024, 32768);
+    let default_ctx = if prompt.len() < 1600 { 2048 } else { 4096 };
+    let resolved_num_ctx = num_ctx.unwrap_or(default_ctx).clamp(512, 32768);
     let should_emit = emit_stream.unwrap_or(true);
 
-    // Mantiene il modello caldo in RAM (keep_alive) e limita contesto/ripetizioni per latenza minima
-    let body = serde_json::json!({
-        "model": target_model,
-        "prompt": prompt,
-        "system": system_prompt,
-        "stream": true,
-        "keep_alive": "10m",
-        "options": {
-            "temperature": resolved_temp,
-            "top_p": 0.9,
-            "repeat_penalty": 1.12,
-            "num_ctx": resolved_num_ctx,
-            "num_predict": resolved_max_tokens
-        }
-    });
+    // Mantiene il modello caldo in RAM (keep_alive -1 / 30m) e calcola num_gpu su VRAM libera reale
+    let body = build_ollama_generate_body(
+        &target_model,
+        &prompt,
+        &system_prompt,
+        resolved_temp,
+        resolved_max_tokens,
+        resolved_num_ctx,
+    );
 
     let response = state
         .http_client
@@ -892,6 +1039,7 @@ async fn execute_worker_task(
     system_override: Option<String>,
     temperature: Option<f64>,
     max_tokens: Option<u32>,
+    num_ctx: Option<u32>,
 ) -> Result<WorkerJobResult, String> {
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
@@ -938,22 +1086,19 @@ async fn execute_worker_task(
 
     let resolved_temp = temperature.unwrap_or(0.2);
     let resolved_max_tokens = max_tokens.unwrap_or(1024);
+    // Micro-task worker: context compatto 1024/2048 per +30-40% tok/s e minore VRAM
+    let default_worker_ctx = if prompt.len() < 1600 { 1024 } else { 2048 };
+    let resolved_worker_ctx = num_ctx.unwrap_or(default_worker_ctx).clamp(512, 16384);
     let started = Instant::now();
 
-    let body = serde_json::json!({
-        "model": target_model,
-        "prompt": prompt,
-        "system": system_prompt,
-        "stream": true,
-        "keep_alive": "10m",
-        "options": {
-            "temperature": resolved_temp,
-            "top_p": 0.9,
-            "repeat_penalty": 1.12,
-            "num_ctx": 4096,
-            "num_predict": resolved_max_tokens
-        }
-    });
+    let body = build_ollama_generate_body(
+        &target_model,
+        &prompt,
+        &system_prompt,
+        resolved_temp,
+        resolved_max_tokens,
+        resolved_worker_ctx,
+    );
 
     let response = state
         .http_client
@@ -1537,6 +1682,7 @@ struct LatestReleaseMeta {
     asset_download_url: Option<String>,
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinuxPackageKind {
     AppImage,
@@ -3094,7 +3240,8 @@ fn main() {
             agent::accept_changes,
             agent::run_terminal_command,
             agent::get_command_output,
-            agent::build_project_context
+            agent::build_project_context,
+            agent::run_parallel_cpu_validation
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");
@@ -3303,6 +3450,33 @@ mod tests {
         )
         .expect("Linux AppImage should match when APPIMAGE env is present");
         assert_eq!(linux_appimage.0, "Syndicate.AI_0.1.22_amd64.AppImage");
+    }
+
+    #[test]
+    fn computes_dynamic_num_gpu_and_keep_alive() {
+        assert_eq!(recommended_ollama_keep_alive(16.0), serde_json::json!(-1));
+        assert_eq!(recommended_ollama_keep_alive(6.9), serde_json::json!("30m"));
+
+        // 8 GB GPU (~7.5 GB free) con StarCoder2:3b -> tutti i layer in VRAM (32)
+        assert_eq!(
+            compute_optimal_num_gpu(7.5, "starcoder2:3b", Some("NVIDIA RTX 5060 Ti")),
+            Some(32)
+        );
+        // 8 GB GPU (~7.2 GB free) con Gemma4:12b -> offload parziale sicuro con 1 GB margine
+        assert_eq!(
+            compute_optimal_num_gpu(7.2, "gemma4:12b", Some("NVIDIA RTX 5060 Ti")),
+            Some(29)
+        );
+        // Q3_K_M usa ~0.76x layer footprint rispetto a Q4 -> piu' layer in VRAM
+        let q4_layers =
+            compute_optimal_num_gpu(4.0, "qwen2.5-coder:7b", Some("RTX")).unwrap_or(0);
+        let q3_layers =
+            compute_optimal_num_gpu(4.0, "qwen2.5-coder:7b-instruct-q3_K_M", Some("RTX"))
+                .unwrap_or(0);
+        assert!(q3_layers > q4_layers);
+
+        // CPU-only -> None
+        assert_eq!(compute_optimal_num_gpu(0.0, "starcoder2:3b", None), None);
     }
 }
 

@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
@@ -1435,6 +1436,276 @@ pub async fn build_project_context(
     .map_err(|e| format!("Errore costruzione contesto progetto: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuValidationIssue {
+    pub file: String,
+    pub tool: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuValidationResult {
+    pub success: bool,
+    pub checked_files: usize,
+    pub threads_used: usize,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub issues: Vec<CpuValidationIssue>,
+}
+
+fn run_quick_validator(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+) -> Option<Result<(), String>> {
+    let output = match silent_command(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+
+    if output.status.success() {
+        Some(Ok(()))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        Some(Err(msg.chars().take(1200).collect()))
+    }
+}
+
+pub(crate) fn validate_project_files_parallel(
+    project_root: &Path,
+    relative_paths: &[String],
+) -> CpuValidationResult {
+    let started = Instant::now();
+    let mut seen = HashSet::new();
+    let mut targets: Vec<(String, PathBuf, String)> = Vec::new();
+    let mut has_ts = false;
+    let mut has_rs = false;
+
+    for raw in relative_paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        if let Ok((resolved, rel)) = resolve_sandboxed_path(project_root, trimmed, false) {
+            if !resolved.is_file() {
+                continue;
+            }
+            let ext = resolved
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext == "ts" || ext == "tsx" {
+                has_ts = true;
+            } else if ext == "rs" {
+                has_rs = true;
+            }
+            targets.push((rel, resolved, ext));
+        }
+    }
+
+    let ts_root_has_config = has_ts
+        && project_root.join("tsconfig.json").is_file()
+        && project_root.join("node_modules/.bin/tsc").exists();
+    let rs_manifest = if has_rs {
+        if project_root.join("src-tauri/Cargo.toml").is_file() {
+            Some("src-tauri/Cargo.toml".to_string())
+        } else if project_root.join("Cargo.toml").is_file() {
+            Some("Cargo.toml".to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let total_tasks = targets.len() + usize::from(ts_root_has_config) + usize::from(rs_manifest.is_some());
+    if total_tasks == 0 {
+        return CpuValidationResult {
+            success: true,
+            checked_files: 0,
+            threads_used: 0,
+            duration_ms: 0,
+            summary: "Nessun file da validare su CPU.".to_string(),
+            issues: Vec::new(),
+        };
+    }
+
+    let available_cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let worker_threads = total_tasks.min(available_cpus.max(1)).clamp(1, 32);
+    let next_idx = AtomicUsize::new(0);
+    let issues_lock = Mutex::new(Vec::<CpuValidationIssue>::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_threads {
+            scope.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, AtomicOrdering::Relaxed);
+                if idx >= targets.len() {
+                    break;
+                }
+                let (rel, abs, ext) = &targets[idx];
+                let abs_str = abs.to_string_lossy().to_string();
+
+                match ext.as_str() {
+                    "json" => match fs::read_to_string(abs) {
+                        Ok(content) => {
+                            if let Err(err) = serde_json::from_str::<serde_json::Value>(&content) {
+                                if let Ok(mut guard) = issues_lock.lock() {
+                                    guard.push(CpuValidationIssue {
+                                        file: rel.clone(),
+                                        tool: "json-parse".to_string(),
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut guard) = issues_lock.lock() {
+                                guard.push(CpuValidationIssue {
+                                    file: rel.clone(),
+                                    tool: "fs-read".to_string(),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    },
+                    "js" | "mjs" | "cjs" => {
+                        if let Some(Err(msg)) =
+                            run_quick_validator("node", &["--check", &abs_str], project_root)
+                        {
+                            if let Ok(mut guard) = issues_lock.lock() {
+                                guard.push(CpuValidationIssue {
+                                    file: rel.clone(),
+                                    tool: "node --check".to_string(),
+                                    message: msg,
+                                });
+                            }
+                        }
+                    }
+                    "py" => {
+                        let py_res = run_quick_validator(
+                            "python3",
+                            &["-m", "py_compile", &abs_str],
+                            project_root,
+                        )
+                        .or_else(|| {
+                            run_quick_validator(
+                                "python",
+                                &["-m", "py_compile", &abs_str],
+                                project_root,
+                            )
+                        });
+                        if let Some(Err(msg)) = py_res {
+                            if let Ok(mut guard) = issues_lock.lock() {
+                                guard.push(CpuValidationIssue {
+                                    file: rel.clone(),
+                                    tool: "py_compile".to_string(),
+                                    message: msg,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+
+        if ts_root_has_config {
+            scope.spawn(|| {
+                let tsc_bin = if cfg!(target_os = "windows") {
+                    project_root.join("node_modules/.bin/tsc.cmd")
+                } else {
+                    project_root.join("node_modules/.bin/tsc")
+                };
+                let tsc_str = tsc_bin.to_string_lossy().to_string();
+                if let Some(Err(msg)) =
+                    run_quick_validator(&tsc_str, &["--noEmit"], project_root)
+                {
+                    if let Ok(mut guard) = issues_lock.lock() {
+                        guard.push(CpuValidationIssue {
+                            file: "tsconfig.json".to_string(),
+                            tool: "tsc --noEmit".to_string(),
+                            message: msg,
+                        });
+                    }
+                }
+            });
+        }
+
+        if let Some(manifest) = rs_manifest.as_ref() {
+            scope.spawn(|| {
+                if let Some(Err(msg)) = run_quick_validator(
+                    "cargo",
+                    &["check", "--manifest-path", manifest, "--message-format=short"],
+                    project_root,
+                ) {
+                    if let Ok(mut guard) = issues_lock.lock() {
+                        guard.push(CpuValidationIssue {
+                            file: manifest.clone(),
+                            tool: "cargo check".to_string(),
+                            message: msg,
+                        });
+                    }
+                }
+            });
+        }
+    });
+
+    let issues = issues_lock.into_inner().unwrap_or_default();
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let success = issues.is_empty();
+    let summary = if success {
+        format!(
+            "CPU validation OK: {} file in {}ms ({} thread).",
+            targets.len(),
+            duration_ms,
+            worker_threads
+        )
+    } else {
+        format!(
+            "CPU validation: {} errori trovati su {} file in {}ms.",
+            issues.len(),
+            targets.len(),
+            duration_ms
+        )
+    };
+
+    CpuValidationResult {
+        success,
+        checked_files: targets.len(),
+        threads_used: worker_threads,
+        duration_ms,
+        summary,
+        issues,
+    }
+}
+
+/// Valida sintassi/tipi in parallelo su tutti i core CPU locali senza chiamare l'LLM.
+#[tauri::command]
+pub async fn run_parallel_cpu_validation(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<CpuValidationResult, String> {
+    let project_root = get_active_project_root(&state)?;
+    tokio::task::spawn_blocking(move || validate_project_files_parallel(&project_root, &paths))
+        .await
+        .map_err(|e| format!("Errore thread validazione CPU: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1472,6 +1743,32 @@ mod tests {
         assert!(resolve_sandboxed_path(&tmp, ".git/config", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, "", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, "", true).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cpu_parallel_validation_catches_invalid_json_and_passes_valid_files() {
+        let tmp = std::env::temp_dir().join(format!("synd_cpu_val_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::create_dir_all(&tmp);
+
+        let _ = fs::write(tmp.join("valid.json"), r#"{"ok": true, "count": 3}"#);
+        let _ = fs::write(tmp.join("broken.json"), r#"{"ok": true,,}"#);
+
+        let res = validate_project_files_parallel(
+            &tmp,
+            &["valid.json".to_string(), "broken.json".to_string()],
+        );
+        assert!(!res.success);
+        assert_eq!(res.checked_files, 2);
+        assert_eq!(res.issues.len(), 1);
+        assert_eq!(res.issues[0].file, "broken.json");
+        assert_eq!(res.issues[0].tool, "json-parse");
+
+        let ok_res = validate_project_files_parallel(&tmp, &["valid.json".to_string()]);
+        assert!(ok_res.success);
+        assert!(ok_res.issues.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);
     }
