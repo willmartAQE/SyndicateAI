@@ -327,6 +327,24 @@ export interface TranslationDict {
     headerShareOn: string;
     headerShareOff: string;
   };
+  debug: {
+    title: string;
+    subtitle: string;
+    shortcutHint: string;
+    headerTooltip: string;
+    filterAll: string;
+    filterError: string;
+    filterWarn: string;
+    filterInfo: string;
+    searchPlaceholder: string;
+    copyReport: string;
+    copied: string;
+    clearLogs: string;
+    emptyState: string;
+    askAiFix: string;
+    copyEntry: string;
+    runtimeLabel: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, TranslationDict> = {
@@ -741,6 +759,24 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       headerShareOn: 'Condivisione Attiva',
       headerShareOff: 'Condividi GPU',
     },
+    debug: {
+      title: 'Debug & Console Errori',
+      subtitle: 'Log live di runtime, rete P2P, Ollama e terminale',
+      shortcutHint: 'Cmd+Shift+D',
+      headerTooltip: 'Apri Console Debug & Errori (Cmd+Shift+D)',
+      filterAll: 'Tutti',
+      filterError: 'Errori',
+      filterWarn: 'Avvisi',
+      filterInfo: 'Info',
+      searchPlaceholder: 'Filtra per sorgente o messaggio...',
+      copyReport: 'Copia Report',
+      copied: 'Copiato!',
+      clearLogs: 'Svuota',
+      emptyState: 'Nessun evento registrato per il filtro selezionato.',
+      askAiFix: 'Invia all’AI →',
+      copyEntry: 'Copia',
+      runtimeLabel: 'Stato Runtime',
+    },
   },
   en: {
     splash: {
@@ -1152,6 +1188,24 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       networkTab: 'SYND Network',
       headerShareOn: 'Sharing ON',
       headerShareOff: 'Share GPU',
+    },
+    debug: {
+      title: 'Debug & Error Console',
+      subtitle: 'Live runtime, P2P network, Ollama & terminal diagnostics',
+      shortcutHint: 'Cmd+Shift+D',
+      headerTooltip: 'Open Debug & Error Console (Cmd+Shift+D)',
+      filterAll: 'All',
+      filterError: 'Errors',
+      filterWarn: 'Warnings',
+      filterInfo: 'Info',
+      searchPlaceholder: 'Filter by source or message...',
+      copyReport: 'Copy Report',
+      copied: 'Copied!',
+      clearLogs: 'Clear',
+      emptyState: 'No diagnostic events recorded for the active filter.',
+      askAiFix: 'Ask AI to Fix →',
+      copyEntry: 'Copy',
+      runtimeLabel: 'Runtime State',
     },
   },
 };

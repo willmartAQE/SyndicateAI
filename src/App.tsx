@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Bug,
   Cpu,
   Download,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { AgentWorkspace } from './components/agent/AgentWorkspace';
+import { DebugConsoleModal } from './components/DebugConsoleModal';
 import { EngineRecommendationCard } from './components/EngineRecommendationCard';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
@@ -25,6 +27,7 @@ import {
   UpdateCheckResult,
 } from './services/tauriBridge';
 import { useAppStore } from './store/useAppStore';
+import { recordDebugLog, subscribeDebugLogs } from './utils/debugLogger';
 
 export const App: React.FC = () => {
   const {
@@ -52,6 +55,7 @@ export const App: React.FC = () => {
     recoverSharingAuth,
     toggleSharingMode,
     setSettingsOpen,
+    toggleDebugOpen,
     engineRecommendation,
     applyEngineInstallProgress,
   } = useAppStore();
@@ -60,6 +64,7 @@ export const App: React.FC = () => {
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+  const [debugErrorCount, setDebugErrorCount] = useState(0);
   const [showEngineAdvisorModal, setShowEngineAdvisorModal] = useState(() => {
     try {
       return localStorage.getItem('synd_ai_engine_onboarded_v1') !== '1';
@@ -155,6 +160,11 @@ export const App: React.FC = () => {
         setNetworkError(msg);
       },
       onAuthExpired: () => {
+        recordDebugLog({
+          level: 'warn',
+          source: 'Auth/Heartbeat',
+          message: 'Session token expired (401); triggering automatic re-registration.',
+        });
         void recoverSharingAuth();
       },
       onWorkerChunk: (payload) => {
@@ -217,6 +227,26 @@ export const App: React.FC = () => {
       models: models.map((m) => m.name),
     });
   }, [nodeId, authToken, isSharing, ollamaStatus.running, ollamaUrl, models]);
+
+  // Scorciatoia globale Cmd+Shift+D (macOS) / Ctrl+Shift+D per aprire/chiudere la finestra Debug
+  useEffect(() => {
+    const handleGlobalShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.code === 'KeyD' || e.key.toLowerCase() === 'd')) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDebugOpen();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcut, true);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut, true);
+  }, [toggleDebugOpen]);
+
+  // Traccia il conteggio degli errori live per mostrare il badge sul pulsante Debug in header
+  useEffect(() => {
+    return subscribeDebugLogs((entries) => {
+      setDebugErrorCount(entries.filter((e) => e.level === 'error').length);
+    });
+  }, []);
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -377,6 +407,24 @@ export const App: React.FC = () => {
 
           <button
             type="button"
+            onClick={toggleDebugOpen}
+            title={t.debug.headerTooltip}
+            className={`relative inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+              debugErrorCount > 0
+                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Bug className="h-3.5 w-3.5" />
+            {debugErrorCount > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 text-[9px] font-bold text-white">
+                {debugErrorCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white"
           >
@@ -431,6 +479,9 @@ export const App: React.FC = () => {
 
       {/* Modale Impostazioni */}
       <SettingsModal />
+
+      {/* Finestra Debug & Console Errori (Cmd+Shift+D) */}
+      <DebugConsoleModal />
 
       {/* Modale Tutorial & Manifesto per principianti (IT / EN) */}
       <TutorialModal isOpen={isTutorialOpen} onClose={() => setIsTutorialOpen(false)} />

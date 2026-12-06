@@ -74,6 +74,7 @@ import {
   parseAgentToolActions,
 } from '../utils/agentActions';
 import { calculateLocalTier, extractCodeBlocks } from '../utils/codeExtractor';
+import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
   buildMicrotaskHash,
@@ -184,6 +185,7 @@ interface AppStoreState {
   // Stato UI
   language: Language;
   isSettingsOpen: boolean;
+  isDebugOpen: boolean;
   networkError: string | null;
 
   // Azioni
@@ -216,6 +218,8 @@ interface AppStoreState {
   ) => void;
   setSelectedModel: (model: string) => void;
   setSettingsOpen: (open: boolean) => void;
+  setDebugOpen: (open: boolean) => void;
+  toggleDebugOpen: () => void;
   updateSettings: (settings: {
     nodeName: string;
     serverUrl: string;
@@ -449,6 +453,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   language: initialLanguage,
   isSettingsOpen: false,
+  isDebugOpen: false,
   networkError: null,
 
   workspaceMode: 'agent',
@@ -1930,6 +1935,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSettingsOpen: (open: boolean) => set({ isSettingsOpen: open }),
 
+  setDebugOpen: (open: boolean) => set({ isDebugOpen: open }),
+
+  toggleDebugOpen: () => set((state) => ({ isDebugOpen: !state.isDebugOpen })),
+
   updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
     const prevServer = get().serverUrl;
     const prevIsSharing = get().isSharing;
@@ -1993,7 +2002,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  setNetworkError: (msg: string | null) => set({ networkError: msg }),
+  setNetworkError: (msg: string | null) => {
+    if (msg) {
+      recordDebugLog({
+        level: 'error',
+        source: 'Network/App',
+        message: msg,
+      });
+    }
+    set({ networkError: msg });
+  },
 
   clearChat: () =>
     set((state) => ({
@@ -2243,10 +2261,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set((state) => ({
         agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), res],
       }));
+      if (!res.success) {
+        recordDebugLog({
+          level: 'error',
+          source: `Terminal (${clean})`,
+          message: `Exit code ${res.exitCode}`,
+          details: [res.stderr, res.stdout].filter(Boolean).join('\n'),
+        });
+      }
       await get().refreshAgentProjectTree();
       return res;
     } catch (err) {
       const errMsg = extractErrorMessage(err, 'Comando bloccato o fallito.');
+      recordDebugLog({
+        level: 'error',
+        source: `Terminal (${clean})`,
+        message: errMsg,
+      });
       const synthetic: CommandOutputResult = {
         command: clean,
         workingDir: get().agentProjectOverview?.projectRoot || '.',
@@ -2282,7 +2313,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       agentPermissionMode,
     } = get();
 
-    // Supporta `/open` anche senza progetto aperto
+    // Supporta `/debug` per aprire la finestra errori e `/open` anche senza progetto aperto
+    if (trimmed.toLowerCase() === '/debug') {
+      set({ isDebugOpen: true });
+      return;
+    }
     if (trimmed.toLowerCase().startsWith('/open')) {
       const targetArg = trimmed.slice(5).trim() || undefined;
       await get().openAgentProject(targetArg);
