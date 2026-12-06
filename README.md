@@ -199,7 +199,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.22`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.23`**).
 
 ### Download Prebuilt Installers
 
@@ -216,7 +216,7 @@ Every tagged release (`v*`) triggers [`.github/workflows/release.yml`](./.github
 
 ### In-App Updates & Publishing New Releases
 
-- **Standalone Packaged Apps (`.dmg`, `_x64-setup.exe`, `.AppImage`)**: On startup and every 15 minutes, the desktop app queries the GitHub Releases API (`latest`). Clicking the top-bar update button downloads the matching installer directly to `~/.synd-ai/updates/`, swaps/upgrades the installed app bundle in-place (macOS DMG `ditto`, Windows NSIS `/S`, or Linux AppImage swap), and relaunches automatically (`.deb`/`.rpm` system packages open GitHub Releases in the browser).
+- **Standalone Packaged Apps (`.dmg`, `.pkg`, `_x64-setup.exe`, `.msi`, `.rpm`, `.deb`, `.AppImage`)**: On startup and every 15 minutes, the desktop app queries the GitHub Releases API (`latest`). Clicking the top-bar update button downloads the matching installer directly to `~/.synd-ai/updates/`, launches a visible update terminal where required (PowerShell console on Windows for NSIS `/S` or WiX `.msi`; desktop terminal on Linux for Fedora/RHEL `.rpm` via `dnf`/`rpm` and Ubuntu/Debian `.deb` via `apt`/`dpkg`), swaps macOS `.dmg` / Linux `.AppImage` bundles in-place, and relaunches automatically.
 - **Developer Git Installs**: Cloned repositories automatically compare local `HEAD` with `origin/main` and support 1-click `git pull` + local `--build` via the top-bar update button (with a cross-platform 4 GB Node build heap in `scripts/run-build.mjs`).
 - **Releasing a New Version (Maintainers)**:
   ```bash

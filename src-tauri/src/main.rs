@@ -1537,36 +1537,111 @@ struct LatestReleaseMeta {
     asset_download_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxPackageKind {
+    AppImage,
+    Rpm,
+    Deb,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsInstallKind {
+    Nsis,
+    Msi,
+}
+
 fn is_allowed_github_download_url(url: &str) -> bool {
     url.starts_with("https://github.com/")
         || url.starts_with("https://objects.githubusercontent.com/")
         || url.starts_with("https://release-assets.githubusercontent.com/")
 }
 
+#[cfg(target_os = "linux")]
+fn detect_linux_package_kind() -> LinuxPackageKind {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return LinuxPackageKind::AppImage;
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Ok(out) = Command::new("rpm").arg("-qf").arg(&exe_path).output() {
+            if out.status.success() {
+                return LinuxPackageKind::Rpm;
+            }
+        }
+        if let Ok(out) = Command::new("dpkg-query").arg("-S").arg(&exe_path).output() {
+            if out.status.success() {
+                return LinuxPackageKind::Deb;
+            }
+        }
+    }
+
+    if Path::new("/etc/fedora-release").exists()
+        || Path::new("/etc/redhat-release").exists()
+        || Path::new("/usr/bin/dnf").exists()
+        || Path::new("/usr/bin/zypper").exists()
+        || Path::new("/usr/bin/rpm").exists()
+    {
+        return LinuxPackageKind::Rpm;
+    }
+
+    if Path::new("/etc/debian_version").exists() || Path::new("/usr/bin/dpkg").exists() {
+        return LinuxPackageKind::Deb;
+    }
+
+    LinuxPackageKind::Unknown
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_linux_package_kind() -> LinuxPackageKind {
+    LinuxPackageKind::Unknown
+}
+
+fn detect_windows_install_kind() -> WindowsInstallKind {
+    if let Ok(exe_path) = std::env::current_exe() {
+        let lower = exe_path.to_string_lossy().to_ascii_lowercase();
+        if lower.contains("\\program files") {
+            return WindowsInstallKind::Msi;
+        }
+    }
+    WindowsInstallKind::Nsis
+}
+
 fn select_release_installer_asset_for(
     json: &serde_json::Value,
     os: &str,
     arch: &str,
-    has_appimage_env: bool,
+    linux_pkg: LinuxPackageKind,
+    win_pkg: WindowsInstallKind,
 ) -> Option<(String, String)> {
-    let suffix = match (os, arch) {
-        ("macos", "aarch64") => "_aarch64.dmg",
-        ("macos", "x86_64") => "_x64.dmg",
-        ("windows", "x86_64") => "_x64-setup.exe",
-        ("linux", "x86_64") if has_appimage_env => ".AppImage",
+    let preferred_suffixes: &[&str] = match (os, arch) {
+        ("macos", "aarch64") => &["_aarch64.dmg", ".dmg"],
+        ("macos", "x86_64") => &["_x64.dmg", ".dmg"],
+        ("windows", "x86_64") | ("windows", "aarch64") => match win_pkg {
+            WindowsInstallKind::Msi => &["_x64_en-US.msi", ".msi", "_x64-setup.exe", ".exe"],
+            WindowsInstallKind::Nsis => &["_x64-setup.exe", ".exe", "_x64_en-US.msi", ".msi"],
+        },
+        ("linux", "x86_64") => match linux_pkg {
+            LinuxPackageKind::AppImage => &[".AppImage"],
+            LinuxPackageKind::Rpm => &[".rpm", ".AppImage"],
+            LinuxPackageKind::Deb => &[".deb", ".AppImage"],
+            LinuxPackageKind::Unknown => &[".AppImage", ".rpm", ".deb"],
+        },
         _ => return None,
     };
 
     let assets = json.get("assets")?.as_array()?;
-    for asset in assets {
-        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let dl = asset
-            .get("browser_download_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if name.ends_with(suffix) && is_allowed_github_download_url(dl) {
-            return Some((name.to_string(), dl.to_string()));
+    for suffix in preferred_suffixes {
+        for asset in assets {
+            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let dl = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if name.ends_with(suffix) && is_allowed_github_download_url(dl) {
+                return Some((name.to_string(), dl.to_string()));
+            }
         }
     }
     None
@@ -1601,12 +1676,14 @@ async fn fetch_latest_github_release(client: &reqwest::Client) -> Option<LatestR
         .map(str::to_string)
         .unwrap_or_else(|| "https://github.com/willmartAQE/SyndicateAI/releases/latest".to_string());
 
-    let has_appimage = std::env::var_os("APPIMAGE").is_some();
+    let linux_pkg = detect_linux_package_kind();
+    let win_pkg = detect_windows_install_kind();
     let (asset_name, asset_download_url) = match select_release_installer_asset_for(
         &json,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        has_appimage,
+        linux_pkg,
+        win_pkg,
     ) {
         Some((name, url)) => (Some(name), Some(url)),
         None => (None, None),
@@ -1849,6 +1926,85 @@ fn ps_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "''"))
 }
 
+#[cfg(target_os = "linux")]
+fn find_linux_executable(name: &str) -> Option<PathBuf> {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for sys_dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        let candidate = Path::new(sys_dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Avvia uno script bash di aggiornamento dentro un emulatore di terminale desktop su Linux
+/// (ptyxis, kgx, gnome-terminal, konsole, xfce4-terminal, ecc.) con fallback in background.
+#[cfg(target_os = "linux")]
+fn spawn_linux_terminal_script(script_path: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    let script_str = script_path.to_string_lossy().to_string();
+    let terminals: &[(&str, &[&str])] = &[
+        ("ptyxis", &["--", "bash"]),
+        ("kgx", &["--", "bash"]),
+        ("gnome-terminal", &["--", "bash"]),
+        ("konsole", &["-e", "bash"]),
+        ("xfce4-terminal", &["-x", "bash"]),
+        ("mate-terminal", &["-x", "bash"]),
+        ("alacritty", &["-e", "bash"]),
+        ("kitty", &["bash"]),
+        ("wezterm", &["start", "--", "bash"]),
+        ("x-terminal-emulator", &["-e", "bash"]),
+        ("xterm", &["-e", "bash"]),
+    ];
+
+    for (term, args) in terminals {
+        if let Some(term_bin) = find_linux_executable(term) {
+            let mut cmd = Command::new(term_bin);
+            cmd.args(*args)
+                .arg(&script_str)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0);
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+    }
+
+    let mut cmd = Command::new("/usr/bin/env");
+    cmd.arg("bash")
+        .arg(&script_str)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    cmd.spawn()
+        .map_err(|e| format!("Impossibile avviare lo script di aggiornamento Linux: {}", e))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_powershell_bin() -> String {
+    let sys_ps = PathBuf::from(
+        std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+    )
+    .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    if sys_ps.is_file() {
+        return sys_ps.to_string_lossy().to_string();
+    }
+    "powershell.exe".to_string()
+}
+
 #[cfg(target_os = "macos")]
 fn resolve_current_macos_app_bundle() -> PathBuf {
     if let Ok(exe_path) = std::env::current_exe() {
@@ -2070,20 +2226,29 @@ Start-Sleep -Milliseconds 1200
 
 $setupExe = {setup_q}
 $installDir = {dir_q}
-$proc = Start-Process -FilePath $setupExe -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
-if ($proc.ExitCode -ne 0) {{
-  Write-Host "Installer terminato con codice $($proc.ExitCode); avvio modalita' interattiva..." -ForegroundColor Yellow
-  Start-Process -FilePath $setupExe -Wait
+if ($setupExe -match '\.msi$') {{
+  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$setupExe`"", '/passive', 'REINSTALLMODE=amus') -Wait -PassThru
+  if ($proc.ExitCode -ne 0) {{
+    Write-Host "Installer MSI terminato con codice $($proc.ExitCode); avvio modalita' interattiva..." -ForegroundColor Yellow
+    Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$setupExe`"") -Wait
+  }}
+}} else {{
+  $proc = Start-Process -FilePath $setupExe -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+  if ($proc.ExitCode -ne 0) {{
+    Write-Host "Installer terminato con codice $($proc.ExitCode); avvio modalita' interattiva..." -ForegroundColor Yellow
+    Start-Process -FilePath $setupExe -Wait
+  }}
 }}
 
 Remove-Item -Force -ErrorAction SilentlyContinue $setupExe
 
 $candidates = @(
   (Join-Path $installDir 'synd-ai.exe'),
-  (Join-Path $env:LOCALAPPDATA 'Syndicate AI\synd-ai.exe')
+  (Join-Path $env:LOCALAPPDATA 'Syndicate AI\synd-ai.exe'),
+  (Join-Path $env:ProgramFiles 'Syndicate AI\synd-ai.exe')
 )
 foreach ($exe in $candidates) {{
-  if (Test-Path $exe) {{
+  if ($exe -and (Test-Path $exe)) {{
     Start-Process -FilePath $exe
     break
   }}
@@ -2099,7 +2264,8 @@ try {{ Stop-Transcript | Out-Null }} catch {{}}
         std::fs::write(&script_path, script)
             .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
 
-        Command::new("powershell.exe")
+        let ps_bin = resolve_powershell_bin();
+        Command::new(&ps_bin)
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -2116,18 +2282,30 @@ try {{ Stop-Transcript | Out-Null }} catch {{}}
 
     #[cfg(target_os = "linux")]
     {
-        let appimage_target = std::env::var("APPIMAGE")
-            .map_err(|_| "Aggiornamento automatico Linux supportato solo da AppImage.".to_string())?;
+        let current_exe_str = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "/usr/bin/synd-ai".to_string());
+        let appimage_target = std::env::var("APPIMAGE").unwrap_or_default();
         let script_path = helper_dir.join("run-installer-update.sh");
         let log_path = helper_dir.join("update.log");
-        let new_q = sh_quote(&installer_path.to_string_lossy());
-        let target_q = sh_quote(&appimage_target);
+        let pkg_q = sh_quote(&installer_path.to_string_lossy());
+        let appimage_q = sh_quote(&appimage_target);
+        let exe_q = sh_quote(&current_exe_str);
         let log_q = sh_quote(&log_path.to_string_lossy());
+        let ver_q = sh_quote(&meta.version);
 
         let script = format!(
             r#"#!/usr/bin/env bash
 trap '' HUP
-exec >>{log_q} 2>&1 </dev/null
+if [ ! -t 0 ]; then
+  exec >>{log_q} 2>&1 </dev/null
+fi
+
+echo "=================================================="
+echo "  Syndicate AI - Aggiornamento v"{ver_q}
+echo "=================================================="
+echo "Attendo chiusura di Syndicate AI (PID {pid})..."
 
 for _ in $(seq 1 60); do
   if ! kill -0 {pid} 2>/dev/null; then
@@ -2137,14 +2315,94 @@ for _ in $(seq 1 60); do
 done
 sleep 0.4
 
-chmod +x {new_q}
-mv -f {new_q} {target_q}
-nohup {target_q} >/dev/null 2>&1 &
+PKG_PATH={pkg_q}
+APPIMAGE_TARGET={appimage_q}
+CURRENT_EXE={exe_q}
+LOG_PATH={log_q}
+UPDATE_OK=0
+
+run_priv() {{
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  elif [ -t 0 ]; then
+    sudo "$@"
+  elif command -v pkexec >/dev/null 2>&1; then
+    pkexec "$@"
+  else
+    sudo -n "$@"
+  fi
+}}
+
+case "$PKG_PATH" in
+  *.AppImage)
+    if [ -z "$APPIMAGE_TARGET" ]; then
+      echo "Percorso APPIMAGE di destinazione mancante." | tee -a "$LOG_PATH"
+    else
+      echo "Sostituzione AppImage: $APPIMAGE_TARGET" | tee -a "$LOG_PATH"
+      chmod +x "$PKG_PATH" && mv -f "$PKG_PATH" "$APPIMAGE_TARGET" && UPDATE_OK=1
+    fi
+    ;;
+  *.rpm)
+    echo "Installazione pacchetto RPM ($PKG_PATH)..." | tee -a "$LOG_PATH"
+    if command -v dnf >/dev/null 2>&1; then
+      run_priv dnf upgrade -y "$PKG_PATH" || run_priv dnf install -y "$PKG_PATH" || run_priv rpm -Uvh --replacepkgs "$PKG_PATH"
+      [ $? -eq 0 ] && UPDATE_OK=1
+    elif command -v zypper >/dev/null 2>&1; then
+      run_priv zypper --non-interactive install --allow-unsigned-rpm "$PKG_PATH" && UPDATE_OK=1
+    elif command -v yum >/dev/null 2>&1; then
+      run_priv yum localinstall -y "$PKG_PATH" || run_priv rpm -Uvh --replacepkgs "$PKG_PATH"
+      [ $? -eq 0 ] && UPDATE_OK=1
+    else
+      run_priv rpm -Uvh --replacepkgs "$PKG_PATH" && UPDATE_OK=1
+    fi
+    ;;
+  *.deb)
+    echo "Installazione pacchetto DEB ($PKG_PATH)..." | tee -a "$LOG_PATH"
+    if command -v apt-get >/dev/null 2>&1; then
+      run_priv apt-get install -y "$PKG_PATH" || run_priv dpkg -i "$PKG_PATH"
+      [ $? -eq 0 ] && UPDATE_OK=1
+    else
+      run_priv dpkg -i "$PKG_PATH" && UPDATE_OK=1
+    fi
+    ;;
+  *)
+    echo "Formato pacchetto non riconosciuto: $PKG_PATH" | tee -a "$LOG_PATH"
+    ;;
+esac
+
+if [ "$UPDATE_OK" -ne 1 ]; then
+  echo "Aggiornamento non completato automaticamente. Log: $LOG_PATH" | tee -a "$LOG_PATH"
+  if [ -t 0 ]; then
+    read -r -p "Premi Invio per chiudere..." _
+  fi
+fi
+
+if [ "$UPDATE_OK" -eq 1 ] && [ "${{PKG_PATH%.AppImage}}" = "$PKG_PATH" ]; then
+  rm -f "$PKG_PATH" 2>/dev/null || true
+fi
+
+LAUNCH_BIN=""
+if [ -n "$APPIMAGE_TARGET" ] && [ -x "$APPIMAGE_TARGET" ]; then
+  LAUNCH_BIN="$APPIMAGE_TARGET"
+elif [ -x "$CURRENT_EXE" ]; then
+  LAUNCH_BIN="$CURRENT_EXE"
+elif command -v synd-ai >/dev/null 2>&1; then
+  LAUNCH_BIN="$(command -v synd-ai)"
+fi
+
+if [ -n "$LAUNCH_BIN" ]; then
+  echo "Riavvio Syndicate AI ($LAUNCH_BIN)..."
+  export WEBKIT_DISABLE_DMABUF_RENDERER="${{WEBKIT_DISABLE_DMABUF_RENDERER:-1}}"
+  setsid "$LAUNCH_BIN" >/dev/null 2>&1 </dev/null &
+  sleep 1
+fi
 "#,
             log_q = log_q,
+            ver_q = ver_q,
             pid = pid,
-            new_q = new_q,
-            target_q = target_q,
+            pkg_q = pkg_q,
+            appimage_q = appimage_q,
+            exe_q = exe_q,
         );
 
         std::fs::write(&script_path, script)
@@ -2155,14 +2413,7 @@ nohup {target_q} >/dev/null 2>&1 &
         perms.set_mode(0o755);
         std::fs::set_permissions(&script_path, perms).map_err(|e| e.to_string())?;
 
-        Command::new("/usr/bin/env")
-            .arg("bash")
-            .arg(&script_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Impossibile avviare AppImage updater: {}", e))?;
+        spawn_linux_terminal_script(&script_path)?;
     }
 
     let app_handle = app.clone();
@@ -2217,7 +2468,9 @@ async fn trigger_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
         let script = format!(
             r#"#!/usr/bin/env bash
 trap '' HUP
-exec >>{log_q} 2>&1 </dev/null
+if [ "$(uname -s)" != "Linux" ] || [ ! -t 0 ]; then
+  exec >>{log_q} 2>&1 </dev/null
+fi
 
 echo "=================================================="
 echo "[Syndicate AI] Avvio auto-aggiornamento: $(date)"
@@ -2306,14 +2559,21 @@ fi
         perms.set_mode(0o755);
         std::fs::set_permissions(&script_path, perms).map_err(|e| e.to_string())?;
 
-        Command::new("/usr/bin/env")
-            .arg("bash")
-            .arg(&script_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Impossibile avviare lo script di aggiornamento: {}", e))?;
+        #[cfg(target_os = "linux")]
+        {
+            spawn_linux_terminal_script(&script_path)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Command::new("/usr/bin/env")
+                .arg("bash")
+                .arg(&script_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Impossibile avviare lo script di aggiornamento: {}", e))?;
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -2423,7 +2683,8 @@ if (Test-Path $releaseExe) {{
         std::fs::write(&script_path, script)
             .map_err(|e| format!("Impossibile scrivere {}: {}", script_path.display(), e))?;
 
-        Command::new("powershell.exe")
+        let ps_bin = resolve_powershell_bin();
+        Command::new(&ps_bin)
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -2943,41 +3204,105 @@ mod tests {
         let release_json = serde_json::json!({
             "assets": [
                 {
-                    "name": "Syndicate.AI_0.1.13_aarch64.dmg",
-                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_aarch64.dmg"
+                    "name": "Syndicate.AI_0.1.22_aarch64.dmg",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_aarch64.dmg"
                 },
                 {
-                    "name": "Syndicate.AI_0.1.13_x64.dmg",
-                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_x64.dmg"
+                    "name": "Syndicate.AI_0.1.22_x64.dmg",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_x64.dmg"
                 },
                 {
-                    "name": "Syndicate.AI_0.1.13_x64-setup.exe",
-                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_x64-setup.exe"
+                    "name": "Syndicate.AI_0.1.22_x64-setup.exe",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_x64-setup.exe"
                 },
                 {
-                    "name": "Syndicate.AI_0.1.13_amd64.AppImage",
-                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.13/Syndicate.AI_0.1.13_amd64.AppImage"
+                    "name": "Syndicate.AI_0.1.22_x64_en-US.msi",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_x64_en-US.msi"
+                },
+                {
+                    "name": "Syndicate.AI-0.1.22-1.x86_64.rpm",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI-0.1.22-1.x86_64.rpm"
+                },
+                {
+                    "name": "Syndicate.AI_0.1.22_amd64.deb",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_amd64.deb"
+                },
+                {
+                    "name": "Syndicate.AI_0.1.22_amd64.AppImage",
+                    "browser_download_url": "https://github.com/willmartAQE/SyndicateAI/releases/download/v0.1.22/Syndicate.AI_0.1.22_amd64.AppImage"
                 }
             ]
         });
 
-        let mac_arm = select_release_installer_asset_for(&release_json, "macos", "aarch64", false)
-            .expect("macOS arm64 DMG should match");
-        assert_eq!(mac_arm.0, "Syndicate.AI_0.1.13_aarch64.dmg");
+        let mac_arm = select_release_installer_asset_for(
+            &release_json,
+            "macos",
+            "aarch64",
+            LinuxPackageKind::Unknown,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("macOS arm64 DMG should match");
+        assert_eq!(mac_arm.0, "Syndicate.AI_0.1.22_aarch64.dmg");
 
-        let mac_x64 = select_release_installer_asset_for(&release_json, "macos", "x86_64", false)
-            .expect("macOS x64 DMG should match");
-        assert_eq!(mac_x64.0, "Syndicate.AI_0.1.13_x64.dmg");
+        let mac_x64 = select_release_installer_asset_for(
+            &release_json,
+            "macos",
+            "x86_64",
+            LinuxPackageKind::Unknown,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("macOS x64 DMG should match");
+        assert_eq!(mac_x64.0, "Syndicate.AI_0.1.22_x64.dmg");
 
-        let win_x64 = select_release_installer_asset_for(&release_json, "windows", "x86_64", false)
-            .expect("Windows x64 NSIS exe should match");
-        assert_eq!(win_x64.0, "Syndicate.AI_0.1.13_x64-setup.exe");
+        let win_nsis = select_release_installer_asset_for(
+            &release_json,
+            "windows",
+            "x86_64",
+            LinuxPackageKind::Unknown,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("Windows x64 NSIS exe should match");
+        assert_eq!(win_nsis.0, "Syndicate.AI_0.1.22_x64-setup.exe");
 
-        assert!(select_release_installer_asset_for(&release_json, "linux", "x86_64", false).is_none());
-        let linux_appimage =
-            select_release_installer_asset_for(&release_json, "linux", "x86_64", true)
-                .expect("Linux AppImage should match when APPIMAGE env is present");
-        assert_eq!(linux_appimage.0, "Syndicate.AI_0.1.13_amd64.AppImage");
+        let win_msi = select_release_installer_asset_for(
+            &release_json,
+            "windows",
+            "aarch64",
+            LinuxPackageKind::Unknown,
+            WindowsInstallKind::Msi,
+        )
+        .expect("Windows MSI fallback should match on x64/arm64");
+        assert_eq!(win_msi.0, "Syndicate.AI_0.1.22_x64_en-US.msi");
+
+        let linux_rpm = select_release_installer_asset_for(
+            &release_json,
+            "linux",
+            "x86_64",
+            LinuxPackageKind::Rpm,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("Fedora/RPM Linux should match .rpm");
+        assert_eq!(linux_rpm.0, "Syndicate.AI-0.1.22-1.x86_64.rpm");
+
+        let linux_deb = select_release_installer_asset_for(
+            &release_json,
+            "linux",
+            "x86_64",
+            LinuxPackageKind::Deb,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("Debian/Ubuntu Linux should match .deb");
+        assert_eq!(linux_deb.0, "Syndicate.AI_0.1.22_amd64.deb");
+
+        let linux_appimage = select_release_installer_asset_for(
+            &release_json,
+            "linux",
+            "x86_64",
+            LinuxPackageKind::AppImage,
+            WindowsInstallKind::Nsis,
+        )
+        .expect("Linux AppImage should match when APPIMAGE env is present");
+        assert_eq!(linux_appimage.0, "Syndicate.AI_0.1.22_amd64.AppImage");
     }
 }
 
