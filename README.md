@@ -163,8 +163,11 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 
 ---
 
-## What's New (`v0.1.15` – `v0.1.27`)
+## What's New (`v0.1.15` – `v0.1.28`)
 
+- **`v0.1.28` — Instruct-First Best-Fit Routing & Accurate CPU-Only Header Indicator**:
+  - **Instruct-first model priority (`scoreCodingFamily` / `COMPACT_SWARM_PRIORITY`)**: demoted non-instruct base `starcoder2` models behind instruction-following coders (`qwen2.5-coder`, `deepseek-coder`, `qwen3.5`, `codellama`, `llama3.2`) and kept the user's selected model in `shouldUseSwarm` so Best-Fit resolves an instruct model (e.g., `qwen3.5:4b`) instead of downgrading to base FIM `starcoder2:3b`;
+  - **Accurate header `CPU Only` vs `CPU Offload` badge**: distinguishes CPU-only hosts (`gpuVramGb < 4`, `0% VRAM`) cleanly from true GPU VRAM overflow offload.
 - **`v0.1.27` — Best-Fit Per-Node Swarm, Measured `tok/s` Dynamic Queue & Credit Breakdown**:
   - **Best-Fit coding model per node (`resolveWorkerModel` / `resolveBestFitModelForHardware`)**: heterogeneous workers pick the strongest coding model fitting their real VRAM/RAM without CPU offload (`8 GB` GPU avoids `12B` spill, `<= 4 GB` runs compact `3B/4B`), eliminating cross-node tag mismatches;
   - **Measured `tok/s` EMA routing + Dynamic Work-Stealing Queue**: coordinator tracks live `measuredTokPerSec` (`eval_count / duration`) across settlements, assigns weighted `heavy`/`medium`/`light` micro-tasks, and dynamically feeds newly freed workers (`swarm-subtask-assigned` with E2E AES-GCM);
@@ -218,7 +221,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.27`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.28`**).
 
 ### Download Prebuilt Installers
 

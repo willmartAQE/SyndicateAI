@@ -42,6 +42,7 @@ export const App: React.FC = () => {
     isTogglingShare,
     credits,
     tier,
+    hardwareSpecs,
     setLanguage,
     initializeApp,
     refreshOllama,
@@ -361,13 +362,26 @@ export const App: React.FC = () => {
             {ollamaStatus.running && ollamaStatus.cpuOffloadActive && (
               <span
                 title={
-                  language === 'en'
-                    ? 'Ollama /api/ps reports a loaded model spilling to CPU (<90% in VRAM). Consider a smaller 3B/4B model or Q8 KV cache.'
-                    : 'Ollama /api/ps rileva un modello caricato parzialmente/interamente su CPU (<90% in VRAM). Consigliato modello 3B/4B o KV cache Q8.'
+                  (hardwareSpecs?.gpuVramGb || 0) < 4 &&
+                  !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
+                    ? language === 'en'
+                      ? 'Ollama /api/ps is running models on CPU (no compatible GPU VRAM acceleration).'
+                      : 'Ollama /api/ps sta eseguendo il modello su CPU (nessuna GPU accelerabile rilevata).'
+                    : language === 'en'
+                      ? 'Ollama /api/ps reports a loaded model spilling to CPU (<90% in VRAM). Consider a smaller 3B/4B model or Q8 KV cache.'
+                      : 'Ollama /api/ps rileva un modello che sfora dalla VRAM verso la CPU (<90% in GPU). Consigliato modello 3B/4B o KV cache Q8.'
                 }
-                className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-amber-300"
+                className={`rounded px-1 py-0.5 font-mono text-[9px] font-semibold ${
+                  (hardwareSpecs?.gpuVramGb || 0) < 4 &&
+                  !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
+                    ? 'bg-slate-700/70 text-slate-300'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
               >
-                CPU Offload
+                {(hardwareSpecs?.gpuVramGb || 0) < 4 &&
+                !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
+                  ? 'CPU Only'
+                  : 'CPU Offload'}
               </span>
             )}
           </div>

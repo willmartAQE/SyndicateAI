@@ -70,7 +70,6 @@ import {
   getEffectiveWorkerSpeed,
   resolveBestFitModelForHardware,
   selectAgentP2pRoute,
-  selectSwarmDispatchModel,
 } from '../utils/modelAvailability';
 import {
   buildAgentExecutionPrompt,
@@ -989,12 +988,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     if (shouldUseSwarm) {
       try {
         const { leaderboard, tier: localTier, hardwareSpecs } = get();
-        const swarmChoice = selectSwarmDispatchModel({
-          selectedModel,
-          leaderboard,
-          requesterNodeId: nodeId,
-        });
-        const swarmModel = swarmChoice.model || selectedModel;
+        // In Best-Fit per nodo passiamo la preferenza originale dell'utente:
+        // ogni worker sceglie il match esatto (se sicuro in VRAM) oppure il miglior modello instruct disponibile.
+        const swarmModel = selectedModel;
         // Con Best-Fit per nodo tutti i worker pronti con almeno un modello partecipano allo Swarm
         const readyRemoteWorkers = leaderboard
           .filter(

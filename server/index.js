@@ -628,11 +628,19 @@ function scoreCodingModelFamily(modelName) {
   let score = 50;
   if (lower.includes('qwen2.5-coder') || lower.includes('qwen3-coder')) score = 100;
   else if (lower.includes('deepseek-coder') || lower.includes('codestral')) score = 92;
-  else if (lower.includes('qwen3.5') || lower.includes('qwen3')) score = 86;
+  else if (lower.includes('qwen3.5') || lower.includes('qwen3')) score = 88;
   else if (lower.includes('codellama')) score = 82;
-  else if (lower.includes('starcoder2')) score = 78;
-  else if (lower.includes('qwen')) score = 75;
-  else if (lower.includes('gemma') || lower.includes('llama') || lower.includes('mistral')) score = 62;
+  else if (lower.includes('qwen')) score = 76;
+  else if (
+    lower.includes('gemma') ||
+    lower.includes('llama') ||
+    lower.includes('mistral') ||
+    lower.includes('phi')
+  ) {
+    score = 68;
+  } else if (lower.includes('starcoder')) {
+    score = 35; // Modello base FIM fallback solo se nessun instruct e' disponibile
+  }
   if (lower.includes(':latest')) score -= 1;
   if (/(q3_k_m|q4_k_m)/.test(lower)) score += 2;
   return score;
