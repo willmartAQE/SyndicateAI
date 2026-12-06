@@ -65,7 +65,7 @@ import {
   syncAuthTokenToBackend,
   writeProjectFile,
 } from '../services/tauriBridge';
-import { selectSwarmDispatchModel } from '../utils/modelAvailability';
+import { selectAgentP2pRoute, selectSwarmDispatchModel } from '../utils/modelAvailability';
 import {
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
@@ -317,6 +317,82 @@ function workerMatchesModel(workerModels: string[] | undefined, requestedModel: 
   if (!req.includes(':') && workerModels.includes(`${req}:latest`)) return true;
   if (req.endsWith(':latest') && workerModels.includes(req.slice(0, -7))) return true;
   return workerModels.some((candidate) => candidate.endsWith(':latest') && candidate.slice(0, -7) === req);
+}
+
+async function dispatchRemoteWithRetry(params: {
+  sessionId: string;
+  requesterNodeId: string;
+  authToken: string | null;
+  prompt: string;
+  model: string;
+  language: Language;
+  systemOverride?: string;
+  temperature: number;
+  maxTokens: number;
+  numCtx?: number;
+  phase: 'draft' | 'audit' | 'refine' | 'synthesize';
+  initialExcludeIds?: string[];
+  hasAlternativeWorker: boolean;
+  emitStream: boolean;
+  onAssigned?: (info: {
+    workerNodeId: string;
+    workerName: string;
+    workerTier: NodeTier;
+    workerTflops: number;
+    model: string;
+    e2eEncrypted: boolean;
+  }) => void;
+  onChunk?: (token: string) => void;
+}) {
+  let assignedWorkerId: string | null = null;
+  const excludeIds = [...(params.initialExcludeIds || [])];
+
+  try {
+    return await syndNetworkClient.dispatchRemoteTask({
+      sessionId: params.sessionId,
+      requesterNodeId: params.requesterNodeId,
+      authToken: params.authToken,
+      prompt: params.prompt,
+      model: params.model,
+      language: params.language,
+      systemOverride: params.systemOverride,
+      temperature: params.temperature,
+      maxTokens: params.maxTokens,
+      numCtx: params.numCtx,
+      phase: params.phase,
+      excludeNodeIds: excludeIds,
+      emitStream: params.emitStream,
+      onAssigned: (info) => {
+        assignedWorkerId = info.workerNodeId;
+        params.onAssigned?.(info);
+      },
+      onChunk: params.onChunk,
+    });
+  } catch (firstErr) {
+    if (!params.hasAlternativeWorker || !assignedWorkerId) {
+      throw firstErr;
+    }
+    if (!excludeIds.includes(assignedWorkerId)) {
+      excludeIds.push(assignedWorkerId);
+    }
+    return syndNetworkClient.dispatchRemoteTask({
+      sessionId: `${params.sessionId}-retry`,
+      requesterNodeId: params.requesterNodeId,
+      authToken: params.authToken,
+      prompt: params.prompt,
+      model: params.model,
+      language: params.language,
+      systemOverride: params.systemOverride,
+      temperature: params.temperature,
+      maxTokens: params.maxTokens,
+      numCtx: params.numCtx,
+      phase: params.phase,
+      excludeNodeIds: excludeIds,
+      emitStream: params.emitStream,
+      onAssigned: params.onAssigned,
+      onChunk: params.onChunk,
+    });
+  }
 }
 
 function buildContributionsSummary(settlements: TaskSettlement[]): {
@@ -1524,56 +1600,98 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           );
         }
 
-        const remoteRes = await syndNetworkClient.dispatchRemoteTask({
-          sessionId,
-          requesterNodeId: nodeId,
-          authToken,
-          prompt: opts.passPrompt,
-          model: selectedModel,
-          language,
-          systemOverride: opts.systemOverride,
-          temperature: opts.temperature,
-          maxTokens: opts.maxTokens,
-          numCtx: opts.numCtx,
-          phase: opts.phase,
-          excludeNodeIds: usedRemoteWorkers,
-          emitStream: opts.emitStream,
-          onAssigned: (info) => {
-            if (!usedRemoteWorkers.includes(info.workerNodeId)) {
-              usedRemoteWorkers.push(info.workerNodeId);
+        const readyCount = get().leaderboard.filter(
+          (w) =>
+            w.nodeId !== nodeId &&
+            w.isOnline &&
+            w.isSharing &&
+            w.workerReady &&
+            workerMatchesModel(w.models, selectedModel)
+        ).length;
+
+        try {
+          const remoteRes = await dispatchRemoteWithRetry({
+            sessionId,
+            requesterNodeId: nodeId,
+            authToken,
+            prompt: opts.passPrompt,
+            model: selectedModel,
+            language,
+            systemOverride: opts.systemOverride,
+            temperature: opts.temperature,
+            maxTokens: opts.maxTokens,
+            numCtx: opts.numCtx,
+            phase: opts.phase,
+            initialExcludeIds: usedRemoteWorkers,
+            hasAlternativeWorker: readyCount > 1,
+            emitStream: opts.emitStream,
+            onAssigned: (info) => {
+              if (!usedRemoteWorkers.includes(info.workerNodeId)) {
+                usedRemoteWorkers.push(info.workerNodeId);
+              }
+              resolvedModelName = info.model || selectedModel;
+              if (info.e2eEncrypted) {
+                usedE2e = true;
+              }
+              set({
+                loopProgress: {
+                  phase: opts.phase,
+                  pass: opts.passNumber,
+                  maxPasses,
+                  executionMode: 'network',
+                  e2eEncrypted: info.e2eEncrypted,
+                  workerName: info.workerName,
+                  workerTier: info.workerTier,
+                  workerTflops: info.workerTflops,
+                },
+              });
+            },
+            onChunk: (token) => {
+              if (opts.emitStream && token) {
+                get().appendStreamToken(token);
+              }
+            },
+          });
+
+          if (remoteRes.settlement) {
+            remoteSettlements.push(remoteRes.settlement);
+            if (typeof remoteRes.settlement.requesterBalanceAfter === 'number') {
+              set({ credits: remoteRes.settlement.requesterBalanceAfter });
             }
-            resolvedModelName = info.model || selectedModel;
-            if (info.e2eEncrypted) {
-              usedE2e = true;
-            }
-            set({
-              loopProgress: {
-                phase: opts.phase,
-                pass: opts.passNumber,
-                maxPasses,
-                executionMode: 'network',
-                e2eEncrypted: info.e2eEncrypted,
-                workerName: info.workerName,
-                workerTier: info.workerTier,
-                workerTflops: info.workerTflops,
+          }
+
+          return remoteRes.fullResponse;
+        } catch (remoteErr) {
+          if (
+            routingMode === 'auto' &&
+            !get().isCancelled &&
+            ollamaStatus.running &&
+            models.length > 0
+          ) {
+            usedLocal = true;
+            const fallbackLocalModel = localModelAvailable
+              ? selectedModel
+              : models[0]?.name || selectedModel;
+            resolvedModelName = fallbackLocalModel;
+            return generateCode({
+              prompt: opts.passPrompt,
+              model: fallbackLocalModel,
+              ollamaUrl,
+              language,
+              systemOverride: opts.systemOverride,
+              temperature: opts.temperature,
+              maxTokens: opts.maxTokens,
+              numCtx: opts.numCtx,
+              emitStream: opts.emitStream,
+              onBrowserChunk: (chunk) => {
+                if (!isTauriRuntime() && opts.emitStream && chunk.token) {
+                  get().appendStreamToken(chunk.token);
+                }
               },
             });
-          },
-          onChunk: (token) => {
-            if (opts.emitStream && token) {
-              get().appendStreamToken(token);
-            }
-          },
-        });
-
-        if (remoteRes.settlement) {
-          remoteSettlements.push(remoteRes.settlement);
-          if (typeof remoteRes.settlement.requesterBalanceAfter === 'number') {
-            set({ credits: remoteRes.settlement.requesterBalanceAfter });
           }
+          throw remoteErr;
         }
-
-        return remoteRes.fullResponse;
       }
 
       usedLocal = true;
@@ -2571,22 +2689,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         (x): x is { path: string; content: string } => Boolean(x)
       );
 
-      const readyWorkers = leaderboard.filter(
-        (w) =>
-          w.nodeId !== nodeId &&
-          w.isOnline &&
-          w.isSharing &&
-          w.workerReady &&
-          workerMatchesModel(w.models, selectedModel)
-      );
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
       const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
-      const routeViaP2P =
-        Boolean(nodeId) &&
-        readyWorkers.length > 0 &&
-        (routingMode === 'network' ||
-          routingMode === 'swarm' ||
-          (routingMode === 'auto' && (!localAvailable || isLargeProject)));
+      const localTflops = get().hardwareSpecs?.estimatedTotalTflops || 0;
+      const { routeViaP2P, eligibleWorkers } = selectAgentP2pRoute({
+        leaderboard,
+        requesterNodeId: nodeId,
+        selectedModel,
+        routingMode,
+        localAvailable,
+        localTflops,
+        isLargeProject,
+      });
 
       const systemPrompt = buildAgentSystemPrompt(context, language);
       const planPrompt = buildAgentPlanPrompt(trimmed, context, language, openFileSnippets);
@@ -2597,6 +2711,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       let rawPlanText = '';
       let planCost = 0;
+      let usedP2PPlan = false;
 
       if (routeViaP2P && nodeId) {
         set({
@@ -2605,22 +2720,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ? 'Planning via P2P Tier S/A network (E2E)...'
               : 'Pianificazione su rete P2P Tier S/A (E2E)...',
         });
-        const remoteRes = await syndNetworkClient.dispatchRemoteTask({
-          sessionId: `agent-plan-${Date.now()}`,
-          requesterNodeId: nodeId,
-          authToken,
-          prompt: planPrompt,
-          model: selectedModel,
-          language,
-          systemOverride: systemPrompt,
-          temperature: 0.1,
-          maxTokens: 1000,
-          numCtx: adaptivePlanCtx,
-          phase: 'draft',
-          emitStream: false,
-        });
-        rawPlanText = remoteRes.fullResponse;
-        planCost = remoteRes.settlement?.creditsTransferred || 0;
+        try {
+          const remoteRes = await dispatchRemoteWithRetry({
+            sessionId: `agent-plan-${Date.now()}`,
+            requesterNodeId: nodeId,
+            authToken,
+            prompt: planPrompt,
+            model: selectedModel,
+            language,
+            systemOverride: systemPrompt,
+            temperature: 0.1,
+            maxTokens: 1000,
+            numCtx: adaptivePlanCtx,
+            phase: 'draft',
+            hasAlternativeWorker: eligibleWorkers.length > 1,
+            emitStream: false,
+          });
+          rawPlanText = remoteRes.fullResponse;
+          planCost = remoteRes.settlement?.creditsTransferred || 0;
+          usedP2PPlan = true;
+        } catch (remotePlanErr) {
+          if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
+            const fallbackModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+            rawPlanText = await generateCode({
+              prompt: planPrompt,
+              model: fallbackModel,
+              ollamaUrl,
+              language,
+              systemOverride: systemPrompt,
+              temperature: 0.1,
+              maxTokens: 1000,
+              numCtx: adaptivePlanCtx,
+              emitStream: true,
+            });
+          } else {
+            throw remotePlanErr;
+          }
+        }
       } else {
         if (!ollamaStatus.running) {
           throw new Error(
@@ -2653,7 +2789,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         commands: parsedPlan.commands,
         commitMessage: parsedPlan.commitMessage,
         status: 'awaiting_confirmation',
-        routedViaNetwork: routeViaP2P,
+        routedViaNetwork: usedP2PPlan,
         creditsCost: planCost > 0 ? planCost : undefined,
       };
 
@@ -2787,23 +2923,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ].join('\n');
 
       const systemPrompt = buildAgentSystemPrompt(context, language);
-      const readyWorkers = leaderboard.filter(
-        (w) =>
-          w.nodeId !== nodeId &&
-          w.isOnline &&
-          w.isSharing &&
-          w.workerReady &&
-          workerMatchesModel(w.models, selectedModel)
-      );
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
       const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
-      const routeViaP2P =
-        Boolean(nodeId) &&
-        readyWorkers.length > 0 &&
-        (plan.routedViaNetwork ||
-          routingMode === 'network' ||
-          routingMode === 'swarm' ||
-          (routingMode === 'auto' && (!localAvailable || isLargeProject)));
+      const localTflops = get().hardwareSpecs?.estimatedTotalTflops || 0;
+      const { routeViaP2P, eligibleWorkers } = selectAgentP2pRoute({
+        leaderboard,
+        requesterNodeId: nodeId,
+        selectedModel,
+        routingMode,
+        localAvailable,
+        localTflops,
+        isLargeProject,
+      });
+      const shouldUseP2PExec = Boolean(plan.routedViaNetwork) || routeViaP2P;
 
       let totalCreditsCost = plan.creditsCost || 0;
       let previousError: string | undefined;
@@ -2841,23 +2973,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         );
 
         let rawExecText = '';
-        if (routeViaP2P && nodeId) {
-          const remoteRes = await syndNetworkClient.dispatchRemoteTask({
-            sessionId: `agent-exec-${Date.now()}-${attempt}`,
-            requesterNodeId: nodeId,
-            authToken,
-            prompt: execPrompt,
-            model: selectedModel,
-            language,
-            systemOverride: systemPrompt,
-            temperature: 0.1,
-            maxTokens: 4096,
-            numCtx: adaptiveExecCtx,
-            phase: 'refine',
-            emitStream: false,
-          });
-          rawExecText = remoteRes.fullResponse;
-          totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
+        if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
+          try {
+            const remoteRes = await dispatchRemoteWithRetry({
+              sessionId: `agent-exec-${Date.now()}-${attempt}`,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: execPrompt,
+              model: selectedModel,
+              language,
+              systemOverride: systemPrompt,
+              temperature: 0.1,
+              maxTokens: 4096,
+              numCtx: adaptiveExecCtx,
+              phase: 'refine',
+              hasAlternativeWorker: eligibleWorkers.length > 1,
+              emitStream: false,
+            });
+            rawExecText = remoteRes.fullResponse;
+            totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
+          } catch (remoteExecErr) {
+            if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
+              const execModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+              rawExecText = await generateCode({
+                prompt: execPrompt,
+                model: execModel,
+                ollamaUrl,
+                language,
+                systemOverride: systemPrompt,
+                temperature: 0.1,
+                maxTokens: 4096,
+                numCtx: adaptiveExecCtx,
+                emitStream: true,
+              });
+            } else {
+              throw remoteExecErr;
+            }
+          }
         } else {
           const execModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
           rawExecText = await generateCode({

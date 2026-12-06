@@ -256,3 +256,64 @@ export function selectSwarmDispatchModel(params: {
   return { model: selectedModel, switchedToCompact: false };
 }
 
+/**
+ * Determina i worker P2P idonei per Agent Mode evitando di inviare progetti grandi
+ * in modalità `Auto` verso nodi CPU-only più lenti del computer locale.
+ */
+export function selectAgentP2pRoute(params: {
+  leaderboard: LeaderboardEntry[];
+  requesterNodeId: string | null;
+  selectedModel: string;
+  routingMode: string;
+  localAvailable: boolean;
+  localTflops: number;
+  isLargeProject: boolean;
+}): { routeViaP2P: boolean; eligibleWorkers: LeaderboardEntry[] } {
+  const {
+    leaderboard,
+    requesterNodeId,
+    selectedModel,
+    routingMode,
+    localAvailable,
+    localTflops,
+    isLargeProject,
+  } = params;
+
+  const matchingWorkers = leaderboard.filter(
+    (w) =>
+      w.nodeId !== requesterNodeId &&
+      w.isOnline &&
+      w.isSharing &&
+      w.workerReady &&
+      (w.models || []).some((m) => modelNameMatches(m, selectedModel))
+  );
+
+  if (!requesterNodeId || matchingWorkers.length === 0 || routingMode === 'local') {
+    return { routeViaP2P: false, eligibleWorkers: [] };
+  }
+
+  if (routingMode === 'network' || routingMode === 'swarm') {
+    return { routeViaP2P: true, eligibleWorkers: matchingWorkers };
+  }
+
+  if (!localAvailable) {
+    return { routeViaP2P: true, eligibleWorkers: matchingWorkers };
+  }
+
+  if (isLargeProject) {
+    const minOffloadTflops = Math.max(localTflops * 1.5, 1.5);
+    const fasterTierWorkers = matchingWorkers.filter(
+      (w) =>
+        w.tier === 'S' ||
+        w.tier === 'A' ||
+        (w.estimatedTflops >= minOffloadTflops && (w.gpuVramGb || 0) >= 6.0)
+    );
+    return {
+      routeViaP2P: fasterTierWorkers.length > 0,
+      eligibleWorkers: fasterTierWorkers,
+    };
+  }
+
+  return { routeViaP2P: false, eligibleWorkers: [] };
+}
+

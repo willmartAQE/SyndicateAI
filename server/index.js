@@ -42,7 +42,8 @@ const MIN_TASK_COST = 0.0001; // Costo minimo per task remoto completato
 const MIN_CREDITS_TO_ROUTE = 0.0001; // Saldo minimo richiesto per inviare un task sulla rete
 const MIN_NODE_TFLOPS = 0.1; // Soglia minima per dare peso anche a nodi solo CPU
 const PAYLOAD_TIMEOUT_MS = 15_000; // Finestra per ricevere il payload sigillato E2E dopo l'allocazione
-const JOB_TIMEOUT_MS = 120_000; // Timeout massimo per singolo task remoto (120s)
+const JOB_TIMEOUT_MS = 120_000; // Timeout di inattivita' senza nuovi chunk/completamento (120s)
+const JOB_MAX_DURATION_MS = 360_000; // Durata massima assoluta di un job attivo in streaming (6 min)
 const TIER_RANK = { S: 4, A: 3, B: 2, C: 1 };
 
 // Inizializzazione database SQLite locale (DB_PATH opzionale per test isolati)
@@ -888,6 +889,7 @@ function releaseActiveJob(jobId) {
   if (!job) return null;
   if (job.timeoutHandle) {
     clearTimeout(job.timeoutHandle);
+    job.timeoutHandle = null;
   }
   activeJobs.delete(jobId);
   if (job.requestId) {
@@ -898,6 +900,28 @@ function releaseActiveJob(jobId) {
     worker.busyJobs.delete(jobId);
   }
   return job;
+}
+
+/**
+ * Arma (o rinnova durante lo streaming) il timer di stallo limitato al tetto massimo `JOB_MAX_DURATION_MS`.
+ */
+function armRunningJobTimeout(job, onTimeout) {
+  if (!job) return;
+  if (job.timeoutHandle) {
+    clearTimeout(job.timeoutHandle);
+    job.timeoutHandle = null;
+  }
+  const now = Date.now();
+  const elapsed = Math.max(0, now - (job.startedAt || now));
+  const remainingMax = Math.max(1000, JOB_MAX_DURATION_MS - elapsed);
+  const delayMs = Math.min(JOB_TIMEOUT_MS, remainingMax);
+  job.onTimeout = onTimeout;
+  job.lastTimeoutArmAt = now;
+  job.timeoutHandle = setTimeout(() => {
+    const timedOut = releaseActiveJob(job.jobId);
+    if (!timedOut) return;
+    onTimeout(timedOut);
+  }, delayMs);
 }
 
 /**
@@ -1148,25 +1172,9 @@ function handleSwarmSubtaskFailure(job, code, error) {
       const startedAt = Date.now();
       const isE2e = swarm.e2e === true;
 
-      const timeoutHandle = setTimeout(() => {
-        const timedOut = releaseActiveJob(newJobId);
-        if (!timedOut) return;
-        if (timedOut.state === 'running') {
-          sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId: newJobId });
-        }
-        handleSwarmSubtaskFailure(
-          timedOut,
-          timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
-          timedOut.state === 'awaiting-payload'
-            ? 'Timeout invio payload cifrato E2E.'
-            : 'Timeout esecuzione subtask nello Swarm.'
-        );
-        broadcastNetworkUpdate('network-update');
-      }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
-
       fallback.worker.busyJobs.add(newJobId);
       swarm.jobIds.add(newJobId);
-      activeJobs.set(newJobId, {
+      const reassignedJob = {
         jobId: newJobId,
         requestId: null,
         swarmId: swarm.swarmId,
@@ -1185,8 +1193,33 @@ function handleSwarmSubtaskFailure(job, code, error) {
         state: isE2e ? 'awaiting-payload' : 'running',
         requesterE2ePublicKey: null,
         startedAt,
-        timeoutHandle,
-      });
+        timeoutHandle: null,
+        onTimeout: null,
+      };
+      activeJobs.set(newJobId, reassignedJob);
+
+      const onSwarmTimeout = (timedOut) => {
+        if (timedOut.state === 'running') {
+          sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId: newJobId });
+        }
+        handleSwarmSubtaskFailure(
+          timedOut,
+          timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+          timedOut.state === 'awaiting-payload'
+            ? 'Timeout invio payload cifrato E2E.'
+            : 'Timeout esecuzione subtask nello Swarm.'
+        );
+        broadcastNetworkUpdate('network-update');
+      };
+      if (isE2e) {
+        reassignedJob.onTimeout = onSwarmTimeout;
+        reassignedJob.timeoutHandle = setTimeout(() => {
+          const timedOut = releaseActiveJob(newJobId);
+          if (timedOut) onSwarmTimeout(timedOut);
+        }, PAYLOAD_TIMEOUT_MS);
+      } else {
+        armRunningJobTimeout(reassignedJob, onSwarmTimeout);
+      }
 
       const workerTflops = Math.max(
         Number(fallback.row.estimated_tflops) || 0,
@@ -1479,9 +1512,28 @@ wss.on('connection', (ws) => {
 
       const jobId = crypto.randomUUID();
       const startedAt = Date.now();
-      const timeoutHandle = setTimeout(() => {
-        const timedOut = releaseActiveJob(jobId);
-        if (!timedOut) return;
+      selected.worker.busyJobs.add(jobId);
+      const singleJob = {
+        jobId,
+        requestId,
+        sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
+        requesterWs: ws,
+        requesterNodeId,
+        workerWs: selected.worker.ws,
+        workerNodeId: selected.worker.nodeId,
+        model: selected.matchedModel,
+        phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
+        e2e: isE2e,
+        state: isE2e ? 'awaiting-payload' : 'running',
+        requesterE2ePublicKey: isE2e ? requesterE2ePublicKey : null,
+        startedAt,
+        timeoutHandle: null,
+        onTimeout: null,
+      };
+      activeJobs.set(jobId, singleJob);
+      requestIdToJobId.set(requestId, jobId);
+
+      const onSingleTaskTimeout = (timedOut) => {
         if (timedOut.state === 'running') {
           sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
         }
@@ -1496,26 +1548,16 @@ wss.on('connection', (ws) => {
               : 'Timeout esecuzione task sul nodo remoto.',
         });
         broadcastNetworkUpdate('network-update');
-      }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
-
-      selected.worker.busyJobs.add(jobId);
-      activeJobs.set(jobId, {
-        jobId,
-        requestId,
-        sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
-        requesterWs: ws,
-        requesterNodeId,
-        workerWs: selected.worker.ws,
-        workerNodeId: selected.worker.nodeId,
-        model: selected.matchedModel,
-        phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
-        e2e: isE2e,
-        state: isE2e ? 'awaiting-payload' : 'running',
-        requesterE2ePublicKey: isE2e ? requesterE2ePublicKey : null,
-        startedAt,
-        timeoutHandle,
-      });
-      requestIdToJobId.set(requestId, jobId);
+      };
+      if (isE2e) {
+        singleJob.onTimeout = onSingleTaskTimeout;
+        singleJob.timeoutHandle = setTimeout(() => {
+          const timedOut = releaseActiveJob(jobId);
+          if (timedOut) onSingleTaskTimeout(timedOut);
+        }, PAYLOAD_TIMEOUT_MS);
+      } else {
+        armRunningJobTimeout(singleJob, onSingleTaskTimeout);
+      }
 
       const workerTflops = Math.max(
         Number(selected.row.estimated_tflops) || 0,
@@ -1582,14 +1624,9 @@ wss.on('connection', (ws) => {
         return;
       }
 
-      if (job.timeoutHandle) {
-        clearTimeout(job.timeoutHandle);
-      }
       job.state = 'running';
       job.startedAt = Date.now();
-      job.timeoutHandle = setTimeout(() => {
-        const timedOut = releaseActiveJob(jobId);
-        if (!timedOut) return;
+      armRunningJobTimeout(job, (timedOut) => {
         sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
         sendWsJson(timedOut.requesterWs, {
           type: 'task-error',
@@ -1599,7 +1636,7 @@ wss.on('connection', (ws) => {
           error: 'Timeout esecuzione task sul nodo remoto.',
         });
         broadcastNetworkUpdate('network-update');
-      }, JOB_TIMEOUT_MS);
+      });
 
       sendWsJson(job.workerWs, {
         type: 'worker-task-assign',
@@ -1757,25 +1794,9 @@ wss.on('connection', (ws) => {
         const jobId = crypto.randomUUID();
         const startedAt = Date.now();
 
-        const timeoutHandle = setTimeout(() => {
-          const timedOut = releaseActiveJob(jobId);
-          if (!timedOut) return;
-          if (timedOut.state === 'running') {
-            sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
-          }
-          handleSwarmSubtaskFailure(
-            timedOut,
-            timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
-            timedOut.state === 'awaiting-payload'
-              ? 'Timeout invio payload cifrato E2E.'
-              : 'Timeout esecuzione subtask nello Swarm.'
-          );
-          broadcastNetworkUpdate('network-update');
-        }, isE2e ? PAYLOAD_TIMEOUT_MS : JOB_TIMEOUT_MS);
-
         selected.worker.busyJobs.add(jobId);
         swarmState.jobIds.add(jobId);
-        activeJobs.set(jobId, {
+        const swarmJob = {
           jobId,
           requestId: null,
           swarmId,
@@ -1797,8 +1818,33 @@ wss.on('connection', (ws) => {
               ? sub.requesterE2ePublicKey.trim()
               : null,
           startedAt,
-          timeoutHandle,
-        });
+          timeoutHandle: null,
+          onTimeout: null,
+        };
+        activeJobs.set(jobId, swarmJob);
+
+        const onInitialSwarmTimeout = (timedOut) => {
+          if (timedOut.state === 'running') {
+            sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
+          }
+          handleSwarmSubtaskFailure(
+            timedOut,
+            timedOut.state === 'awaiting-payload' ? 'PAYLOAD_TIMEOUT' : 'JOB_TIMEOUT',
+            timedOut.state === 'awaiting-payload'
+              ? 'Timeout invio payload cifrato E2E.'
+              : 'Timeout esecuzione subtask nello Swarm.'
+          );
+          broadcastNetworkUpdate('network-update');
+        };
+        if (isE2e) {
+          swarmJob.onTimeout = onInitialSwarmTimeout;
+          swarmJob.timeoutHandle = setTimeout(() => {
+            const timedOut = releaseActiveJob(jobId);
+            if (timedOut) onInitialSwarmTimeout(timedOut);
+          }, PAYLOAD_TIMEOUT_MS);
+        } else {
+          armRunningJobTimeout(swarmJob, onInitialSwarmTimeout);
+        }
 
         const workerTflops = Math.max(
           Number(selected.row.estimated_tflops) || 0,
@@ -1886,14 +1932,9 @@ wss.on('connection', (ws) => {
           continue;
         }
 
-        if (job.timeoutHandle) {
-          clearTimeout(job.timeoutHandle);
-        }
         job.state = 'running';
         job.startedAt = Date.now();
-        job.timeoutHandle = setTimeout(() => {
-          const timedOut = releaseActiveJob(jobId);
-          if (!timedOut) return;
+        armRunningJobTimeout(job, (timedOut) => {
           sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
           handleSwarmSubtaskFailure(
             timedOut,
@@ -1901,7 +1942,7 @@ wss.on('connection', (ws) => {
             'Timeout esecuzione subtask nello Swarm.'
           );
           broadcastNetworkUpdate('network-update');
-        }, JOB_TIMEOUT_MS);
+        });
 
         sendWsJson(job.workerWs, {
           type: 'worker-task-assign',
@@ -1971,6 +2012,15 @@ wss.on('connection', (ws) => {
       const job = activeJobs.get(jobId);
       if (!job || job.workerWs !== ws) return;
 
+      // Rinnova il timer di stallo finche' il worker sta effettivamente trasmettendo token
+      if (
+        job.state === 'running' &&
+        typeof job.onTimeout === 'function' &&
+        Date.now() - (job.lastTimeoutArmAt || 0) >= 2000
+      ) {
+        armRunningJobTimeout(job, job.onTimeout);
+      }
+
       const chunkData = job.e2e
         ? { e2e: true, encryptedChunk: msg.encryptedChunk || null }
         : { token: typeof msg.token === 'string' ? msg.token : '' };
@@ -2003,6 +2053,15 @@ wss.on('connection', (ws) => {
       const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
       const job = activeJobs.get(jobId);
       if (!job || job.workerWs !== ws) return;
+
+      // Rinnova il timer di stallo finche' il worker sta effettivamente trasmettendo token
+      if (
+        job.state === 'running' &&
+        typeof job.onTimeout === 'function' &&
+        Date.now() - (job.lastTimeoutArmAt || 0) >= 2000
+      ) {
+        armRunningJobTimeout(job, job.onTimeout);
+      }
 
       releaseActiveJob(jobId);
       const nowTs = Date.now();
@@ -2091,6 +2150,15 @@ wss.on('connection', (ws) => {
       const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
       const job = activeJobs.get(jobId);
       if (!job || job.workerWs !== ws) return;
+
+      // Rinnova il timer di stallo finche' il worker sta effettivamente trasmettendo token
+      if (
+        job.state === 'running' &&
+        typeof job.onTimeout === 'function' &&
+        Date.now() - (job.lastTimeoutArmAt || 0) >= 2000
+      ) {
+        armRunningJobTimeout(job, job.onTimeout);
+      }
 
       releaseActiveJob(jobId);
       const errMsg =

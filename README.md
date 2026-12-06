@@ -163,8 +163,12 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 
 ---
 
-## What's New (`v0.1.15` – `v0.1.24`)
+## What's New (`v0.1.15` – `v0.1.25`)
 
+- **`v0.1.25` — Stream-Aware Remote Timeouts, GPU-Safe Auto Routing & Failover**:
+  - **Stream-aware coordinator timeout (`JOB_TIMEOUT_MS = 120s` idle / `360s` max)**: active `worker-task-chunk` streams keep refreshing the deadline so heavy remote jobs do not time out mid-generation;
+  - **GPU-capable `Auto` P2P routing (`selectAgentP2pRoute`)**: prevents large projects in `Auto` mode from landing on slow Tier `C` CPU-only peers (`gpuVramGb < 6` / low TFLOPS);
+  - **Automatic remote retry & local fallback (`dispatchRemoteWithRetry`)**: retries failed/timed-out remote jobs on alternate idle peers and falls back to local Ollama in `Auto` mode.
 - **`v0.1.24` — Low-VRAM Bottleneck Optimizer & Parallel CPU Validation**:
   - **RAM `keep_alive` (`-1` / `"30m"`)** eliminating model reload penalties across tasks;
   - **Dynamic `num_gpu` layer calculation** from real free VRAM (`nvidia-smi` / Apple Silicon unified memory minus 1 GB safety margin);
@@ -206,7 +210,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.24`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.25`**).
 
 ### Download Prebuilt Installers
 
