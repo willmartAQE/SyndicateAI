@@ -26,6 +26,9 @@ export interface TranslationDict {
     downloadUpdateTooltip: (local: string, remote: string) => string;
     vibeModeBtn: string;
     agentModeBtn: string;
+    networkTabBtn: string;
+    networkTabTooltip: string;
+    backToIdeBtn: string;
   };
   chat: {
     title: string;
@@ -376,6 +379,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `Nuova release disponibile (${local} → ${remote}). Clicca per aprire la pagina GitHub Releases e scaricare il nuovo installer.`,
       vibeModeBtn: 'Vibe Coding',
       agentModeBtn: 'Agent Mode',
+      networkTabBtn: 'Rete & Crediti',
+      networkTabTooltip: 'Apri o chiudi la scheda dedicata di Sharing Mode, Crediti SYND, Potenza Live e Classifica',
+      backToIdeBtn: 'Torna all’IDE',
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -806,6 +812,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
         `New release available (${local} → ${remote}). Click to open GitHub Releases and download the latest installer.`,
       vibeModeBtn: 'Vibe Coding',
       agentModeBtn: 'Agent Mode',
+      networkTabBtn: 'Network & Credits',
+      networkTabTooltip: 'Open or close the dedicated Sharing Mode, SYND Credits, Live Power & Leaderboard view',
+      backToIdeBtn: 'Back to IDE',
     },
     chat: {
       title: 'Vibe Coding Chat',

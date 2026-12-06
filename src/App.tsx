@@ -10,10 +10,12 @@ import {
   Power,
   RefreshCw,
   Settings,
+  Share2,
 } from 'lucide-react';
 import { AgentWorkspace } from './components/agent/AgentWorkspace';
 import { DebugConsoleModal } from './components/DebugConsoleModal';
 import { EngineRecommendationCard } from './components/EngineRecommendationCard';
+import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { TutorialModal } from './components/TutorialModal';
@@ -65,6 +67,16 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const [debugErrorCount, setDebugErrorCount] = useState(0);
+  const [activeMainView, setActiveMainView] = useState<'workspace' | 'network'>('workspace');
+
+  const switchMainView = (nextView: 'workspace' | 'network') => {
+    setActiveMainView(nextView);
+    if (nextView === 'workspace') {
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+  };
   const [showEngineAdvisorModal, setShowEngineAdvisorModal] = useState(() => {
     try {
       return localStorage.getItem('synd_ai_engine_onboarded_v1') !== '1';
@@ -294,6 +306,23 @@ export const App: React.FC = () => {
 
           <button
             type="button"
+            onClick={() =>
+              switchMainView(activeMainView === 'network' ? 'workspace' : 'network')
+            }
+            title={t.header.networkTabTooltip}
+            aria-pressed={activeMainView === 'network'}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+              activeMainView === 'network'
+                ? 'border-cyan-400/70 bg-cyan-500/20 text-white shadow-[0_0_16px_rgba(34,211,238,0.28)]'
+                : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200'
+            }`}
+          >
+            <Share2 className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{t.header.networkTabBtn}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsTutorialOpen(true)}
             title={t.header.tutorialTooltip}
             className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)] transition hover:border-cyan-400/70 hover:bg-cyan-500/20 hover:text-white"
@@ -362,7 +391,19 @@ export const App: React.FC = () => {
               : t.header.ollamaOffline}
           </div>
 
-          <div className="hidden items-center gap-2 rounded-full border border-slate-800 bg-slate-900 px-3 py-1 text-[11px] sm:flex">
+          <button
+            type="button"
+            onClick={() =>
+              switchMainView(activeMainView === 'network' ? 'workspace' : 'network')
+            }
+            title={t.header.networkTabTooltip}
+            aria-pressed={activeMainView === 'network'}
+            className={`hidden items-center gap-2 rounded-full border px-3 py-1 text-[11px] transition sm:inline-flex ${
+              activeMainView === 'network'
+                ? 'border-cyan-400/70 bg-cyan-500/15 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                : 'border-slate-800 bg-slate-900 hover:border-cyan-500/45 hover:bg-slate-800/90'
+            }`}
+          >
             <Cpu className="h-3.5 w-3.5 text-cyan-400" />
             <span className="font-semibold text-slate-200">Tier {tier}</span>
             <span className="text-slate-600">|</span>
@@ -372,7 +413,7 @@ export const App: React.FC = () => {
             {isSharing && (
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
             )}
-          </div>
+          </button>
 
           {/* Selettore rapido lingua IT / EN */}
           <div
@@ -474,8 +515,16 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Workspace Unificato Agent-First a 3 colonne (Chat + Scratchpad + Explorer/Diff/Terminale/Rete SYND) */}
-      <AgentWorkspace />
+      {/* Workspace Unificato Agent-First a 3 colonne + Scheda dedicata Rete SYND & Crediti */}
+      <div className={activeMainView === 'network' ? 'hidden' : 'flex min-h-0 flex-1'}>
+        <AgentWorkspace />
+      </div>
+      {activeMainView === 'network' && (
+        <NetworkPanel
+          layout="dashboard"
+          onBackToWorkspace={() => switchMainView('workspace')}
+        />
+      )}
 
       {/* Modale Impostazioni */}
       <SettingsModal />

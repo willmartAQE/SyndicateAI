@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   ArrowDownLeft,
+  ArrowLeft,
   ArrowUpRight,
   Coins,
   Cpu,
@@ -35,7 +36,17 @@ function formatSettlementCredits(amount: number): string {
   return amount >= 0.01 ? amount.toFixed(2) : amount.toFixed(4);
 }
 
-export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+interface NetworkPanelProps {
+  compact?: boolean;
+  layout?: 'sidebar' | 'dashboard';
+  onBackToWorkspace?: () => void;
+}
+
+export const NetworkPanel: React.FC<NetworkPanelProps> = ({
+  compact = false,
+  layout = 'sidebar',
+  onBackToWorkspace,
+}) => {
   const {
     language,
     nodeId,
@@ -57,46 +68,17 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
   } = useAppStore();
 
   const t = TRANSLATIONS[language].network;
+  const th = TRANSLATIONS[language].header;
   const locale = language === 'en' ? 'en-US' : 'it-IT';
+  const isDashboard = layout === 'dashboard';
 
   // Mostra esclusivamente i nodi attualmente attivi live
   const liveLeaderboard = leaderboard.filter((entry) => entry.isOnline);
+  const settlementLimit = isDashboard ? 10 : 6;
+  const leaderboardLimit = isDashboard ? 20 : 10;
 
-  return (
-    <aside
-      className={`flex h-full flex-col ${
-        compact ? 'bg-[#050811]' : 'border-l border-slate-800/80 bg-slate-900/60'
-      }`}
-    >
-      {/* Header stato rete (nascosto in vista tab compatta dentro Agent Mode) */}
-      {!compact && (
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
-              <Share2 className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
-              <p className="text-[11px] text-slate-400">
-                {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void refreshLeaderboard()}
-            title={t.refreshTooltip}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-          >
-            <RefreshCw className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      <div className={`flex-1 space-y-3 overflow-y-auto ${compact ? 'p-2.5' : 'p-4'}`}>
-        {/* Card Crediti SYND in tempo reale */}
-        <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-900 to-cyan-500/10 p-4">
+  const creditsCard = (
+    <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-900 to-cyan-500/10 p-4">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
               <Coins className="h-4 w-4" />
@@ -177,17 +159,17 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
               )}
             </div>
           )}
-        </div>
+    </div>
+  );
 
-        {/* Eventuale avviso di errore rete */}
-        {networkError && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
-            {networkError}
-          </div>
-        )}
+  const networkErrorBanner = networkError ? (
+    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+      {networkError}
+    </div>
+  ) : null;
 
-        {/* Contatori Nodi Online / In Sharing */}
-        <div className="grid grid-cols-2 gap-2">
+  const countersGrid = (
+    <div className="grid grid-cols-2 gap-2">
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
             <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
               <Server className="h-3.5 w-3.5 text-cyan-400" />
@@ -206,10 +188,11 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
               {networkStats.sharingNodes}
             </p>
           </div>
-        </div>
+    </div>
+  );
 
-        {/* Card Potenza di Calcolo Live Totale della rete SYND */}
-        <div className="rounded-xl border border-cyan-500/30 bg-gradient-to-br from-cyan-500/10 via-slate-950/90 to-violet-500/10 p-3.5">
+  const livePowerCard = (
+    <div className="rounded-xl border border-cyan-500/30 bg-gradient-to-br from-cyan-500/10 via-slate-950/90 to-violet-500/10 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
               <Zap className="h-4 w-4 text-cyan-400" />
@@ -278,10 +261,11 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
               </strong>
             </span>
           </div>
-        </div>
+    </div>
+  );
 
-        {/* Feed live degli ultimi Task Distribuiti & Accrediti Proporzionali */}
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+  const settlementsCard = (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Zap className="h-3.5 w-3.5 text-cyan-400" />
@@ -298,7 +282,7 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
             </p>
           ) : (
             <div className="space-y-1.5">
-              {recentSettlements.slice(0, 6).map((item) => {
+              {recentSettlements.slice(0, settlementLimit).map((item) => {
                 const earnedByMe = Boolean(nodeId && item.workerNodeId === nodeId);
                 const spentByMe = Boolean(nodeId && item.requesterNodeId === nodeId);
                 const tierFactor =
@@ -346,10 +330,11 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
               })}
             </div>
           )}
-        </div>
+    </div>
+  );
 
-        {/* Leaderboard Nodi Attivi Live */}
-        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+  const leaderboardCard = (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
           <div className="mb-2.5 flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <Trophy className="h-4 w-4 text-amber-400" />
@@ -367,7 +352,7 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
             </p>
           ) : (
             <div className="space-y-2">
-              {liveLeaderboard.slice(0, 10).map((entry, idx) => {
+              {liveLeaderboard.slice(0, leaderboardLimit).map((entry, idx) => {
                 const isSelf = entry.nodeId === nodeId;
                 return (
                   <div
@@ -416,7 +401,106 @@ export const NetworkPanel: React.FC<{ compact?: boolean }> = ({ compact = false 
               })}
             </div>
           )}
+    </div>
+  );
+
+  if (isDashboard) {
+    return (
+      <section className="flex min-h-0 flex-1 flex-col bg-slate-950">
+        <div className="border-b border-slate-800/80 bg-slate-900/60 px-6 py-3.5">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+                <Share2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-100">{t.title}</h2>
+                <p className="text-xs text-slate-400">
+                  {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshLeaderboard()}
+                title={t.refreshTooltip}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+              {onBackToWorkspace && (
+                <button
+                  type="button"
+                  onClick={onBackToWorkspace}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 hover:text-white"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>{th.backToIdeBtn}</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-6">
+          <div className="mx-auto grid max-w-6xl grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="space-y-4 lg:col-span-5">
+              {creditsCard}
+              {networkErrorBanner}
+              {countersGrid}
+              {livePowerCard}
+            </div>
+            <div className="space-y-4 lg:col-span-7">
+              {settlementsCard}
+              {leaderboardCard}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <aside
+      className={`flex h-full flex-col ${
+        compact ? 'bg-[#050811]' : 'border-l border-slate-800/80 bg-slate-900/60'
+      }`}
+    >
+      {/* Header stato rete (nascosto in vista tab compatta dentro Agent Mode) */}
+      {!compact && (
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <Share2 className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">{t.title}</h2>
+              <p className="text-[11px] text-slate-400">
+                {serverConnected ? t.coordinatorOnline : t.coordinatorOffline}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void refreshLeaderboard()}
+            title={t.refreshTooltip}
+            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      <div className={`flex-1 space-y-3 overflow-y-auto ${compact ? 'p-2.5' : 'p-4'}`}>
+        {creditsCard}
+        {networkErrorBanner}
+        {countersGrid}
+        {livePowerCard}
+        {settlementsCard}
+        {leaderboardCard}
       </div>
     </aside>
   );
