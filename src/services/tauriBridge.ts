@@ -264,6 +264,7 @@ export async function executeWorkerTask(
       prompt,
       system: systemPrompt,
       stream: true,
+      think: false,
       keep_alive: -1,
       options: {
         temperature,
@@ -336,6 +337,12 @@ export async function executeWorkerTask(
     }
   } finally {
     browserWorkerAbortControllers.delete(jobId);
+  }
+
+  if (!fullResponse.trim()) {
+    throw new Error(
+      `Il modello '${targetModel}' non ha prodotto alcuna risposta visibile.`
+    );
   }
 
   return {
@@ -460,6 +467,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       prompt,
       system: systemPrompt,
       stream: true,
+      think: false,
       keep_alive: '10m',
       options: {
         temperature,
@@ -525,6 +533,10 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     throw err;
   } finally {
     browserAbortController = null;
+  }
+
+  if (!fullResponse.trim()) {
+    throw new Error(`Il modello '${targetModel}' non ha prodotto alcuna risposta visibile.`);
   }
 
   return fullResponse;

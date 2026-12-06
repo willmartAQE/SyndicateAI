@@ -1162,6 +1162,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
             directText = directRes.fullResponse;
+            if (!directText.trim()) {
+              throw new Error('Il nodo remoto ha restituito una risposta vuota.');
+            }
             if (directRes.settlement) {
               remoteSettlements.push(directRes.settlement);
               if (typeof directRes.settlement.requesterBalanceAfter === 'number') {
@@ -2039,6 +2042,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (typeof remoteRes.settlement.requesterBalanceAfter === 'number') {
               set({ credits: remoteRes.settlement.requesterBalanceAfter });
             }
+          }
+
+          if (!remoteRes.fullResponse.trim()) {
+            throw new Error('Il nodo remoto ha restituito una risposta vuota.');
           }
 
           return remoteRes.fullResponse;

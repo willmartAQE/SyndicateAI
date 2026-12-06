@@ -100,6 +100,7 @@ struct OllamaVersionResponse {
 #[derive(Debug, Deserialize)]
 struct OllamaGenerateChunk {
     response: Option<String>,
+    thinking: Option<String>,
     done: Option<bool>,
     error: Option<String>,
     eval_count: Option<u64>,
@@ -471,9 +472,35 @@ fn build_ollama_generate_body(
         "prompt": prompt,
         "system": system_prompt,
         "stream": true,
+        "think": false,
         "keep_alive": keep_alive,
         "options": options
     })
+}
+
+/// Se un modello reasoning produce solo campo `thinking` lasciando `response` vuoto,
+/// recupera eventuali blocchi markdown ```...``` emessi durante il ragionamento.
+fn recover_code_from_thinking(full_response: &str, thinking_buffer: &str) -> String {
+    if !full_response.trim().is_empty() {
+        return full_response.to_string();
+    }
+    let trimmed_thinking = thinking_buffer.trim();
+    if trimmed_thinking.is_empty() {
+        return String::new();
+    }
+    let mut blocks = Vec::new();
+    let mut rest = trimmed_thinking;
+    while let Some(start) = rest.find("```") {
+        let after_open = &rest[start + 3..];
+        if let Some(end_rel) = after_open.find("```") {
+            let block_end = start + 3 + end_rel + 3;
+            blocks.push(rest[start..block_end].trim().to_string());
+            rest = &rest[block_end..];
+        } else {
+            break;
+        }
+    }
+    blocks.join("\n\n")
 }
 
 /// Rileva GPU e VRAM dedicata in modo best-effort sulle principali piattaforme.
@@ -1002,6 +1029,7 @@ async fn generate_code(
     let mut stream = response.bytes_stream();
     let mut line_buffer = String::new();
     let mut full_response = String::new();
+    let mut thinking_buffer = String::new();
 
     while let Some(chunk_res) = stream.next().await {
         if state.cancel_generation.load(Ordering::SeqCst) {
@@ -1034,6 +1062,11 @@ async fn generate_code(
                 if let Some(err) = parsed.error {
                     let _ = app.emit("ollama-error", err.clone());
                     return Err(err);
+                }
+
+                let thinking_chunk = parsed.thinking.unwrap_or_default();
+                if !thinking_chunk.is_empty() {
+                    thinking_buffer.push_str(&thinking_chunk);
                 }
 
                 let token = parsed.response.unwrap_or_default();
@@ -1085,6 +1118,11 @@ async fn generate_code(
     let trailing = line_buffer.trim();
     if !trailing.is_empty() && !state.cancel_generation.load(Ordering::SeqCst) {
         if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
+            if let Some(thinking_chunk) = parsed.thinking {
+                if !thinking_chunk.is_empty() {
+                    thinking_buffer.push_str(&thinking_chunk);
+                }
+            }
             if let Some(token) = parsed.response {
                 if !token.is_empty() {
                     full_response.push_str(&token);
@@ -1100,6 +1138,30 @@ async fn generate_code(
                     }
                 }
             }
+        }
+    }
+
+    if !state.cancel_generation.load(Ordering::SeqCst) && full_response.trim().is_empty() {
+        let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
+        if !recovered.trim().is_empty() {
+            full_response = recovered;
+            if should_emit {
+                let _ = app.emit(
+                    "ollama-chunk",
+                    OllamaStreamPayload {
+                        token: full_response.clone(),
+                        done: true,
+                        model: target_model.clone(),
+                    },
+                );
+            }
+        } else {
+            let err_msg = format!(
+                "Il modello '{}' non ha prodotto alcuna risposta visibile (solo ragionamento interno o output vuoto).",
+                target_model
+            );
+            let _ = app.emit("ollama-error", err_msg.clone());
+            return Err(err_msg);
         }
     }
 
@@ -1208,6 +1270,7 @@ async fn execute_worker_task(
     let mut stream = response.bytes_stream();
     let mut line_buffer = String::new();
     let mut full_response = String::new();
+    let mut thinking_buffer = String::new();
     let mut token_chunks: u64 = 0;
     let mut eval_count: Option<u64> = None;
 
@@ -1238,6 +1301,11 @@ async fn execute_worker_task(
                 }
                 if parsed.eval_count.is_some() {
                     eval_count = parsed.eval_count;
+                }
+                if let Some(thinking_chunk) = parsed.thinking {
+                    if !thinking_chunk.is_empty() {
+                        thinking_buffer.push_str(&thinking_chunk);
+                    }
                 }
 
                 let token = parsed.response.unwrap_or_default();
@@ -1279,6 +1347,11 @@ async fn execute_worker_task(
             if parsed.eval_count.is_some() {
                 eval_count = parsed.eval_count;
             }
+            if let Some(thinking_chunk) = parsed.thinking {
+                if !thinking_chunk.is_empty() {
+                    thinking_buffer.push_str(&thinking_chunk);
+                }
+            }
             if let Some(token) = parsed.response {
                 if !token.is_empty() {
                     token_chunks += 1;
@@ -1299,6 +1372,27 @@ async fn execute_worker_task(
 
     if cancel_flag.load(Ordering::SeqCst) {
         return Err("Job annullato dal nodo richiedente.".to_string());
+    }
+
+    if full_response.trim().is_empty() {
+        let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
+        if !recovered.trim().is_empty() {
+            full_response = recovered;
+            let _ = app.emit(
+                "worker-job-chunk",
+                WorkerJobChunkPayload {
+                    job_id: job_id.clone(),
+                    token: full_response.clone(),
+                    done: true,
+                    model: target_model.clone(),
+                },
+            );
+        } else {
+            return Err(format!(
+                "Il modello '{}' non ha prodotto alcuna risposta visibile (thinking tokens esauriti).",
+                target_model
+            ));
+        }
     }
 
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -3577,6 +3671,26 @@ mod tests {
 
         // CPU-only -> None
         assert_eq!(compute_optimal_num_gpu(0.0, "starcoder2:3b", None), None);
+    }
+
+    #[test]
+    fn ollama_body_disables_thinking_and_recovers_fenced_blocks() {
+        let body = build_ollama_generate_body(
+            "qwen3.5:4b",
+            "Scrivi funzione Rust",
+            "System prompt",
+            0.2,
+            1536,
+            2048,
+        );
+        assert_eq!(body.get("think"), Some(&serde_json::json!(false)));
+
+        let recovered = recover_code_from_thinking(
+            "",
+            "Thinking Process:\n```rust\nfn sum_csv() {}\n```\nDone.",
+        );
+        assert_eq!(recovered, "```rust\nfn sum_csv() {}\n```");
+        assert_eq!(recover_code_from_thinking("", "Solo testo interno"), "");
     }
 }
 

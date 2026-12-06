@@ -834,6 +834,10 @@ class SyndNetworkClient {
         fullResponse = decrypted.fullResponse || '';
       }
 
+      if (!fullResponse.trim()) {
+        throw new Error('Il nodo remoto ha restituito una risposta vuota.');
+      }
+
       pending.resolve({
         fullResponse,
         model: String(msg.model || ''),
@@ -1232,6 +1236,10 @@ class SyndNetworkClient {
           fullResponse,
           settlement: r.settlement,
         });
+      }
+
+      if (finalResults.length > 0 && finalResults.every((r) => !r.fullResponse.trim())) {
+        throw new Error('Tutti i branch dello Swarm hanno restituito risposte vuote.');
       }
 
       pending.resolve({
