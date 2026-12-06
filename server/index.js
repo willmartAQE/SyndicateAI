@@ -597,6 +597,21 @@ function getNetworkModels(excludeNodeId = null) {
 /**
  * Seleziona il miglior worker live disponibile per un modello e un richiedente.
  */
+/**
+ * Filtra gli straggler troppo lenti rispetto al worker migliore (evita che un nodo CPU 0.1 TFLOPS
+ * blocchi uno Swarm o batta una GPU occupata solo perche' busyCount=0), mantenendo il pool completo come fallback.
+ */
+function filterFastWorkerPool(candidates, maxTflopsGap = 8, maxBusyJobsPerFastNode = Infinity) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+  const topTflops = candidates.reduce((best, c) => Math.max(best, c.tflops || 0), 0);
+  if (topTflops < 1.5) return candidates;
+  const minFastTflops = Math.max(0.5, topTflops / maxTflopsGap);
+  const fast = candidates.filter(
+    (c) => (c.tflops || 0) >= minFastTflops && (c.busyCount || 0) < maxBusyJobsPerFastNode
+  );
+  return fast.length > 0 ? fast : candidates;
+}
+
 function selectBestWorker({
   requesterNodeId,
   requestedModel,
@@ -648,8 +663,9 @@ function selectBestWorker({
     }
   }
 
-  const pool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
-  if (pool.length === 0) return null;
+  const basePool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
+  if (basePool.length === 0) return null;
+  const pool = filterFastWorkerPool(basePool, 8, 3);
 
   pool.sort(
     (a, b) =>
@@ -670,6 +686,7 @@ function selectDistinctWorkers({
   count,
   autoTrimToWorkers = true,
   requireE2e = false,
+  maxTflopsGap = 0,
 }) {
   const candidates = [];
 
@@ -711,20 +728,23 @@ function selectDistinctWorkers({
 
   if (candidates.length === 0) return [];
 
-  candidates.sort(
+  const pool =
+    maxTflopsGap > 0 ? filterFastWorkerPool(candidates, maxTflopsGap) : candidates;
+
+  pool.sort(
     (a, b) =>
       a.busyCount - b.busyCount ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank
   );
 
-  if (autoTrimToWorkers || count <= candidates.length) {
-    return candidates.slice(0, Math.min(count, candidates.length));
+  if (autoTrimToWorkers || count <= pool.length) {
+    return pool.slice(0, Math.min(count, pool.length));
   }
 
   const assigned = [];
   for (let i = 0; i < count; i += 1) {
-    assigned.push(candidates[i % candidates.length]);
+    assigned.push(pool[i % pool.length]);
   }
   return assigned;
 }
@@ -1723,12 +1743,14 @@ wss.on('connection', (ws) => {
       }
 
       const autoTrim = msg.autoTrimToWorkers !== false;
+      const maxTflopsGap = Number(msg.maxTflopsGap) > 0 ? Number(msg.maxTflopsGap) : 0;
       const selectedWorkers = selectDistinctWorkers({
         requesterNodeId,
         requestedModel,
         count: rawSubtasks.length,
         autoTrimToWorkers: autoTrim,
         requireE2e: isE2e,
+        maxTflopsGap,
       });
 
       if (selectedWorkers.length === 0) {

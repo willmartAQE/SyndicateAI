@@ -65,7 +65,11 @@ import {
   syncAuthTokenToBackend,
   writeProjectFile,
 } from '../services/tauriBridge';
-import { selectAgentP2pRoute, selectSwarmDispatchModel } from '../utils/modelAvailability';
+import {
+  filterFastSwarmWorkers,
+  selectAgentP2pRoute,
+  selectSwarmDispatchModel,
+} from '../utils/modelAvailability';
 import {
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
@@ -922,7 +926,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
     const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
-    const replyLanguage = language === 'en' ? 'English' : 'Italian';
     const startedAt = performance.now();
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1015,15 +1018,153 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           selectedModel
         );
 
+        const fastRemoteWorkers = filterFastSwarmWorkers(readyRemoteWorkers);
+        const fastRemoteWorkerCount = fastRemoteWorkers.length;
+        const bestFastRemoteTflops = fastRemoteWorkers[0]?.estimatedTflops || 0;
+        const localTflops = hardwareSpecs?.estimatedTotalTflops || 0;
+        const preferFastRemotePlanner =
+          remoteWorkerCount > 0 &&
+          Boolean(nodeId) &&
+          (!canRunLocalOllama ||
+            bestFastRemoteTflops >= Math.max(localTflops * 2.5, 2.0));
+
         const targetMicrotasks = isTrivialPrompt(trimmed)
-          ? remoteWorkerCount >= 2
-            ? 2
-            : 1
-          : remoteWorkerCount >= 2
-            ? Math.min(remoteWorkerCount, deepLoopLevel === 'max' ? 5 : 4)
-            : deepLoopLevel === 'max'
-              ? 3
-              : 2;
+          ? 1
+          : fastRemoteWorkerCount >= 2
+            ? Math.min(fastRemoteWorkerCount, deepLoopLevel === 'max' ? 5 : 4)
+            : remoteWorkerCount > 0
+              ? 1
+              : deepLoopLevel === 'max'
+                ? 3
+                : 2;
+
+        // Fast-path atomico: evita scomposizione Foreman + Swarm + Sintesi per singoli task o singolo nodo GPU veloce
+        if (targetMicrotasks === 1 && remoteWorkerCount > 0 && nodeId) {
+          set({
+            loopProgress: {
+              phase: 'draft',
+              pass: 1,
+              maxPasses: 1,
+              executionMode: 'swarm',
+              taskHash,
+              assemblyLocalFallback: false,
+            },
+          });
+
+          let directText = '';
+          try {
+            const directRes = await dispatchRemoteWithRetry({
+              sessionId,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: trimmed,
+              model: swarmModel,
+              language,
+              temperature: 0.2,
+              maxTokens: 1536,
+              numCtx: 2048,
+              phase: 'draft',
+              hasAlternativeWorker: remoteWorkerCount > 1,
+              emitStream: true,
+              onAssigned: (info) => {
+                if (info.e2eEncrypted) usedE2e = true;
+                resolvedModelName = info.model || resolvedModelName;
+                if (info.workerName && !usedRemoteWorkers.includes(info.workerName)) {
+                  usedRemoteWorkers.push(info.workerName);
+                }
+                set({
+                  loopProgress: {
+                    phase: 'draft',
+                    pass: 1,
+                    maxPasses: 1,
+                    executionMode: 'swarm',
+                    e2eEncrypted: info.e2eEncrypted,
+                    taskHash,
+                    assemblyLocalFallback: false,
+                    workerName: info.workerName,
+                    workerTier: info.workerTier,
+                    workerTflops: info.workerTflops,
+                  },
+                });
+              },
+              onChunk: (token) => {
+                if (token) get().appendStreamToken(token);
+              },
+            });
+            directText = directRes.fullResponse;
+            if (directRes.settlement) {
+              remoteSettlements.push(directRes.settlement);
+              if (typeof directRes.settlement.requesterBalanceAfter === 'number') {
+                set({ credits: directRes.settlement.requesterBalanceAfter });
+              }
+            }
+          } catch (remoteErr) {
+            if (!canRunLocalOllama || get().isCancelled) {
+              throw remoteErr;
+            }
+            usedLocal = true;
+            set({ streamingContent: '' });
+            directText = await generateCode({
+              prompt: trimmed,
+              model: localPlannerModel,
+              ollamaUrl,
+              language,
+              temperature: 0.2,
+              maxTokens: 1536,
+              numCtx: 2048,
+              emitStream: true,
+              onBrowserChunk: (chunk) => {
+                if (!isTauriRuntime() && chunk.token) {
+                  get().appendStreamToken(chunk.token);
+                }
+              },
+            });
+          }
+
+          const msgId = `ai-${Date.now()}`;
+          const blocks = extractCodeBlocks(directText, msgId);
+          const lastBlock = blocks[blocks.length - 1] || null;
+          const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
+          const { contributions, totalComputeUnits, totalCreditsCost } =
+            buildContributionsSummary(remoteSettlements);
+
+          const aiMessage: ChatMessage = {
+            id: msgId,
+            role: 'assistant',
+            content: directText,
+            model: resolvedModelName,
+            timestamp: Date.now(),
+            codeBlocks: blocks,
+            loopSummary: {
+              enabled: true,
+              passesUsed: 1,
+              maxPasses: 1,
+              earlyExit: true,
+              durationSec,
+              creditsCost: totalCreditsCost,
+              executionMode: contributions.length > 0 ? 'swarm' : 'local',
+              e2eEncrypted: usedE2e,
+              taskHash,
+              microtasksCount: 1,
+              reassembledLocally: usedLocal && contributions.length === 0,
+              contributions: contributions.length > 0 ? contributions : undefined,
+              totalComputeUnits: totalComputeUnits > 0 ? totalComputeUnits : undefined,
+              swarmBranchesCount: 1,
+            },
+          };
+
+          set((state) => ({
+            messages: [...state.messages, aiMessage],
+            isGenerating: false,
+            isCancelled: false,
+            loopProgress: null,
+            streamingContent: '',
+            codeBlocks: blocks.length > 0 ? blocks : state.codeBlocks,
+            activeCodeBlockId: lastBlock ? lastBlock.id : state.activeCodeBlockId,
+            editableCode: lastBlock ? lastBlock.code : state.editableCode,
+          }));
+          return;
+        }
 
         set({
           loopProgress: {
@@ -1041,21 +1182,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           const foreman = buildForemanPrompt(trimmed, targetMicrotasks, language);
           let foremanRaw = '';
 
-          if (canRunLocalOllama) {
-            usedLocal = true;
-            foremanRaw = await generateCode({
-              prompt: foreman.prompt,
-              model: localPlannerModel,
-              ollamaUrl,
-              language,
-              systemOverride: foreman.systemOverride,
-              temperature: 0.1,
-              maxTokens: 520,
-              numCtx: 2048,
-              emitStream: false,
-            });
-          } else if (nodeId) {
-            const remoteForeman = await syndNetworkClient.dispatchRemoteTask({
+          const runForemanRemote = async () => {
+            if (!nodeId) {
+              throw new Error('Nodo non ancora registrato sul coordinatore SYND.');
+            }
+            const remoteForeman = await dispatchRemoteWithRetry({
               sessionId,
               requesterNodeId: nodeId,
               authToken,
@@ -1067,19 +1198,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: 520,
               numCtx: 2048,
               phase: 'planning' as unknown as 'draft',
+              hasAlternativeWorker: remoteWorkerCount > 1,
               emitStream: false,
               onAssigned: (info) => {
                 if (info.e2eEncrypted) usedE2e = true;
                 resolvedModelName = info.model || resolvedModelName;
               },
             });
-            foremanRaw = remoteForeman.fullResponse;
             if (remoteForeman.settlement) {
               remoteSettlements.push(remoteForeman.settlement);
               if (typeof remoteForeman.settlement.requesterBalanceAfter === 'number') {
                 set({ credits: remoteForeman.settlement.requesterBalanceAfter });
               }
             }
+            return remoteForeman.fullResponse;
+          };
+
+          const runForemanLocal = async () => {
+            usedLocal = true;
+            return generateCode({
+              prompt: foreman.prompt,
+              model: localPlannerModel,
+              ollamaUrl,
+              language,
+              systemOverride: foreman.systemOverride,
+              temperature: 0.1,
+              maxTokens: 520,
+              numCtx: 2048,
+              emitStream: false,
+            });
+          };
+
+          if (preferFastRemotePlanner || !canRunLocalOllama) {
+            try {
+              foremanRaw = await runForemanRemote();
+            } catch (remoteForemanErr) {
+              if (!canRunLocalOllama) throw remoteForemanErr;
+              foremanRaw = await runForemanLocal();
+            }
+          } else {
+            foremanRaw = await runForemanLocal();
           }
 
           blueprint = parseForemanBlueprint(
@@ -1144,6 +1302,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             autoTrimToWorkers: false,
             allowReassign: true,
+            maxTflopsGap: 8,
             subtasks: microSubtasks,
             onAssigned: (assignments) => {
               liveBranches = assignments.map((a) => {
@@ -1384,7 +1543,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         let finalText = completedParts[0]?.response || '';
         let reassembledLocally = false;
 
-        // Fase 3 Ricomposizione finale: preferisce sempre Ollama locale sulla macchina richiedente
+        // Fase 3 Ricomposizione finale: usa il nodo GPU veloce se molto superiore alla macchina locale
         if (completedParts.length >= 2 && !get().isCancelled) {
           const reassembly = buildReassemblyPrompt(
             trimmed,
@@ -1392,8 +1551,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             completedParts,
             language
           );
+          const synthCtx =
+            reassembly.prompt.length + reassembly.systemOverride.length <= 2800
+              ? 2048
+              : 4096;
 
-          if (canRunLocalOllama) {
+          const runSynthLocal = async () => {
             usedLocal = true;
             reassembledLocally = true;
             set({
@@ -1415,11 +1578,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
 
-            const synthCtx =
-              reassembly.prompt.length + reassembly.systemOverride.length <= 2800
-                ? 2048
-                : 4096;
-
             const localAssembled = await generateCode({
               prompt: reassembly.prompt,
               model: localPlannerModel,
@@ -1439,7 +1597,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (localAssembled.trim()) {
               finalText = localAssembled;
             }
-          } else if (nodeId) {
+          };
+
+          const runSynthRemote = async () => {
+            if (!nodeId) {
+              throw new Error('Nodo non ancora registrato sul coordinatore SYND.');
+            }
             set({
               streamingContent: '',
               loopProgress: {
@@ -1456,12 +1619,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               },
             });
 
-            const remoteSynthCtx =
-              reassembly.prompt.length + reassembly.systemOverride.length <= 2800
-                ? 2048
-                : 4096;
-
-            const synthRes = await syndNetworkClient.dispatchRemoteTask({
+            const synthRes = await dispatchRemoteWithRetry({
               sessionId,
               requesterNodeId: nodeId,
               authToken,
@@ -1471,8 +1629,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               systemOverride: reassembly.systemOverride,
               temperature: 0.15,
               maxTokens: 1536,
-              numCtx: remoteSynthCtx,
+              numCtx: synthCtx,
               phase: 'synthesize',
+              hasAlternativeWorker: remoteWorkerCount > 1,
               emitStream: true,
               onAssigned: (info) => {
                 resolvedModelName = info.model || resolvedModelName;
@@ -1511,6 +1670,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (synthRes.fullResponse.trim()) {
               finalText = synthRes.fullResponse;
             }
+          };
+
+          if (preferFastRemotePlanner || !canRunLocalOllama) {
+            try {
+              await runSynthRemote();
+            } catch (remoteSynthErr) {
+              if (!canRunLocalOllama) throw remoteSynthErr;
+              await runSynthLocal();
+            }
+          } else {
+            await runSynthLocal();
           }
         }
 
@@ -1823,14 +1993,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           'Fix ONLY these verified defects:',
           auditRes,
           '',
-          `Return the complete corrected code inside a fenced markdown block first, then 1-2 short sentences in ${replyLanguage}.`,
+          'Return ONLY the complete corrected code inside a fenced markdown block, with no intro or explanation.',
         ].join('\n');
 
         const refinedResponse = await runPass({
           passPrompt: refinePrompt,
           phase: 'refine',
           passNumber: cycle + 1,
-          systemOverride: `You are Syndai, Syndicate AI's coding assistant, performing a surgical code refinement. Output ONLY the corrected fenced markdown code block followed by 1-2 concise sentences in ${replyLanguage}.`,
+          systemOverride:
+            "You are Syndai, Syndicate AI's coding assistant, performing a surgical code refinement. Output ONLY the corrected fenced markdown code block with NO intro, NO outro, and NO explanation.",
           temperature: 0.15,
           maxTokens: 1280,
           emitStream: true,

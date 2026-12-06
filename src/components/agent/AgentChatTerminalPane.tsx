@@ -380,7 +380,7 @@ export const AgentChatTerminalPane: React.FC = () => {
       </div>
 
       {/* Stream Chat unificato: Scratchpad libero o Agent su Progetto */}
-      <div className="min-h-0 flex-[3] space-y-2.5 overflow-y-auto px-3 py-2.5">
+      <div className="min-h-0 flex-[1.35] space-y-2 overflow-y-auto px-2.5 py-2">
         {!hasProject ? (
           <>
             {messages.map((msg) => {
@@ -407,13 +407,15 @@ export const AgentChatTerminalPane: React.FC = () => {
                     </span>
                   </div>
 
-                  <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
-                    {renderInlineMarkdown(msg.content)}
-                  </p>
+                  {(isUser || msg.isError || !msg.codeBlocks || msg.codeBlocks.length === 0) && (
+                    <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+                      {renderInlineMarkdown(msg.content)}
+                    </p>
+                  )}
 
                   {msg.codeBlocks && msg.codeBlocks.length > 0 && (
-                    <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-medium text-emerald-400">
-                      <Code2 className="h-3 w-3" />
+                    <div className="flex items-center gap-1.5 text-[10px] font-medium text-emerald-400">
+                      <Code2 className="h-3 w-3 shrink-0" />
                       <span>
                         {msg.codeBlocks.length === 1
                           ? tc.singleBlockSent
@@ -539,15 +541,10 @@ export const AgentChatTerminalPane: React.FC = () => {
                   </div>
                 )}
 
-                {streamingContent ? (
-                  <p className="whitespace-pre-wrap break-words text-[11px] text-slate-200">
-                    {streamingContent}
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-slate-400">
-                    {tc.generatingWith} <strong className="text-cyan-300">{selectedModel}</strong>
-                  </p>
-                )}
+                <p className="text-[11px] text-slate-400">
+                  {tc.generatingWith} <strong className="text-cyan-300">{selectedModel}</strong>
+                  {streamingContent ? ` • ${streamingContent.length} ch` : ''}
+                </p>
               </div>
             )}
 
@@ -739,7 +736,7 @@ export const AgentChatTerminalPane: React.FC = () => {
       </form>
 
       {/* Mini-Terminale Sandbox (Whitelist) */}
-      <div className="flex min-h-0 flex-[2] flex-col border-t border-slate-800 bg-[#050811]">
+      <div className="flex min-h-0 flex-[2.65] flex-col border-t border-slate-800 bg-[#050811]">
         <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-2.5 py-1.5">
           <div className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
             <Terminal className="h-3 w-3" />

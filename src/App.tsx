@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookOpen,
   Bug,
   Cpu,
   Download,
@@ -10,7 +9,6 @@ import {
   Power,
   RefreshCw,
   Settings,
-  Share2,
 } from 'lucide-react';
 import { AgentWorkspace } from './components/agent/AgentWorkspace';
 import { DebugConsoleModal } from './components/DebugConsoleModal';
@@ -18,7 +16,6 @@ import { EngineRecommendationCard } from './components/EngineRecommendationCard'
 import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
-import { TutorialModal } from './components/TutorialModal';
 import { TRANSLATIONS } from './i18n/translations';
 import { syndNetworkClient } from './services/syndNetworkClient';
 import {
@@ -63,7 +60,6 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
-  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const [debugErrorCount, setDebugErrorCount] = useState(0);
@@ -288,7 +284,7 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottone centrale Sharing rapido + Tutorial & Manifesto + alert aggiornamento */}
+        {/* Bottone centrale Sharing rapido + alert aggiornamento */}
         <div className="justify-self-center flex items-center gap-2">
           <button
             type="button"
@@ -302,33 +298,6 @@ export const App: React.FC = () => {
           >
             <Power className="h-3 w-3" />
             <span>{isSharing ? t.agent.headerShareOn : t.agent.headerShareOff}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              switchMainView(activeMainView === 'network' ? 'workspace' : 'network')
-            }
-            title={t.header.networkTabTooltip}
-            aria-pressed={activeMainView === 'network'}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
-              activeMainView === 'network'
-                ? 'border-cyan-400/70 bg-cyan-500/20 text-white shadow-[0_0_16px_rgba(34,211,238,0.28)]'
-                : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200'
-            }`}
-          >
-            <Share2 className="h-3.5 w-3.5 text-emerald-400" />
-            <span>{t.header.networkTabBtn}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsTutorialOpen(true)}
-            title={t.header.tutorialTooltip}
-            className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-1 text-xs font-semibold text-cyan-200 shadow-[0_0_16px_rgba(6,182,212,0.18)] transition hover:border-cyan-400/70 hover:bg-cyan-500/20 hover:text-white"
-          >
-            <BookOpen className="h-3.5 w-3.5 text-cyan-300" />
-            <span>{t.header.tutorialButton}</span>
           </button>
 
           {updateInfo?.updateAvailable && (
@@ -398,7 +367,7 @@ export const App: React.FC = () => {
             }
             title={t.header.networkTabTooltip}
             aria-pressed={activeMainView === 'network'}
-            className={`hidden items-center gap-2 rounded-full border px-3 py-1 text-[11px] transition sm:inline-flex ${
+            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] transition ${
               activeMainView === 'network'
                 ? 'border-cyan-400/70 bg-cyan-500/15 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
                 : 'border-slate-800 bg-slate-900 hover:border-cyan-500/45 hover:bg-slate-800/90'
@@ -531,9 +500,6 @@ export const App: React.FC = () => {
 
       {/* Finestra Debug & Console Errori (Cmd+Shift+D) */}
       <DebugConsoleModal />
-
-      {/* Modale Tutorial & Manifesto per principianti (IT / EN) */}
-      <TutorialModal isOpen={isTutorialOpen} onClose={() => setIsTutorialOpen(false)} />
 
       {/* Modale Tech-Noir consigliere motore al primo avvio (dopo lo splash) */}
       {!showSplash && showEngineAdvisorModal && engineRecommendation && (

@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.25",
+        "softwareVersion": "0.1.26",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -939,7 +939,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.25 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.26 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1061,21 +1061,21 @@
 
         <div class="card" style="border-color: rgba(34, 211, 238, 0.28); background: linear-gradient(135deg, rgba(11, 18, 36, 0.96), rgba(8, 13, 26, 0.96))">
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px">
-            <span class="badge b-cyan" data-i18n="relBadge">Release Highlights · v0.1.15 – v0.1.25</span>
-            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Latest: v0.1.25</span>
+            <span class="badge b-cyan" data-i18n="relBadge">Release Highlights · v0.1.15 – v0.1.26</span>
+            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Latest: v0.1.26</span>
           </div>
           <div class="cards-3" style="gap: 14px">
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Stream-Aware Timeouts &amp; Auto Failover (v0.1.25)</h3>
-              <p style="font-size:12.5px" data-i18n="rel1Desc">Coordinator resets idle timeout during active streaming (120s stall / 360s cap), Auto P2P avoids slow CPU-only peers, and remote jobs retry alternate workers or fall back locally.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Fast-Node Swarm &amp; Code-Only IDE (v0.1.26)</h3>
+              <p style="font-size:12.5px" data-i18n="rel1Desc">TFLOPS-filtered Swarm keeps slow nodes strictly as fallback, bypasses 3-pass split for single functions, hides duplicated code/explanations in chat, moves Tutorial into Settings, and expands the Sandbox Terminal.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Low-VRAM Tuning &amp; CPU Validator (v0.1.24)</h3>
-              <p style="font-size:12.5px" data-i18n="rel2Desc">RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, num_ctx 1024/2048, plus multi-OS terminal auto-updater (v0.1.23).</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Stream Timeouts &amp; Low-VRAM Tuning (v0.1.24–25)</h3>
+              <p style="font-size:12.5px" data-i18n="rel2Desc">Stream-aware 120s stall / 360s coordinator cap, RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, and parallel CPU validation.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">Agent IDE, Credits View &amp; WebKit Fix (v0.1.15–22)</h3>
-              <p style="font-size:12.5px" data-i18n="rel3Desc">Unified 3-panel Monaco IDE, Network &amp; Credits tab, Cmd+Shift+D Debug Console, fail-closed token sync, and Vite lookbehind rewrite for macOS Monterey WebKit.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">Agent IDE, Auto-Updater &amp; WebKit Fix (v0.1.15–23)</h3>
+              <p style="font-size:12.5px" data-i18n="rel3Desc">Unified 3-panel Monaco IDE, Network &amp; Credits dashboard via Tier pill, multi-OS terminal auto-updater, Cmd+Shift+D Debug Console, and Monterey WebKit support.</p>
             </div>
           </div>
         </div>
@@ -1274,7 +1274,7 @@
           <span class="sec-kicker" data-i18n="instKicker">Get Started</span>
           <h2 data-i18n="instTitle">Install Syndicate AI in Minutes</h2>
           <p data-i18n="instSub">
-            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.25).
+            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.26).
           </p>
         </div>
 
@@ -1451,17 +1451,17 @@
           agt5Title: 'Auto Checkpoints, Cmd+Shift+D Console & macOS Monterey+',
           agt5Desc:
             'Creates Git checkpoints before edits, escalates huge repos (>4,000 lines / >35 files) to E2E Tier S peers, includes a Cmd+Shift+D Debug Console (/debug, JSON export, 1-click AI fix), and ships Vite-transformed Monaco workers compatible with macOS Monterey WebKit.',
-          relBadge: 'Release Highlights · v0.1.15 – v0.1.25',
-          relLatest: 'Latest: v0.1.25',
-          rel1Title: 'Stream-Aware Timeouts & Auto Failover (v0.1.25)',
+          relBadge: 'Release Highlights · v0.1.15 – v0.1.26',
+          relLatest: 'Latest: v0.1.26',
+          rel1Title: 'Fast-Node Swarm & Code-Only IDE (v0.1.26)',
           rel1Desc:
-            'Coordinator resets idle timeout during active streaming (120s stall / 360s cap), Auto P2P avoids slow CPU-only peers, and remote jobs retry alternate workers or fall back locally.',
-          rel2Title: 'Low-VRAM Tuning & CPU Validator (v0.1.24)',
+            'TFLOPS-filtered Swarm keeps slow nodes strictly as fallback, bypasses 3-pass split for single functions, hides duplicated code/explanations in chat, moves Tutorial into Settings, and expands the Sandbox Terminal.',
+          rel2Title: 'Stream Timeouts & Low-VRAM Tuning (v0.1.24–25)',
           rel2Desc:
-            'RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, num_ctx 1024/2048, plus multi-OS terminal auto-updater (v0.1.23).',
-          rel3Title: 'Agent IDE, Credits View & WebKit Fix (v0.1.15–22)',
+            'Stream-aware 120s stall / 360s coordinator cap, RAM keep_alive (-1/30m), dynamic num_gpu from free VRAM, compact 3B/Q3 Swarm routing, and parallel CPU validation.',
+          rel3Title: 'Agent IDE, Auto-Updater & WebKit Fix (v0.1.15–23)',
           rel3Desc:
-            'Unified 3-panel Monaco IDE, Network & Credits tab, Cmd+Shift+D Debug Console, fail-closed token sync, and Vite lookbehind rewrite for macOS Monterey WebKit.',
+            'Unified 3-panel Monaco IDE, Network & Credits dashboard via Tier pill, multi-OS terminal auto-updater, Cmd+Shift+D Debug Console, and Monterey WebKit support.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1514,7 +1514,7 @@
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub:
-            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.25).',
+            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.26).',
           instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
           instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
           instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
@@ -1582,17 +1582,17 @@
           agt5Title: 'Checkpoint Git, Console Cmd+Shift+D & macOS Monterey+',
           agt5Desc:
             'Crea checkpoint Git prima delle modifiche, scala i repo grandi (>4.000 righe / >35 file) su nodi Tier S cifrati E2E, integra la Console Debug Cmd+Shift+D (/debug, export JSON, fix AI in 1 clic) e trasforma i worker Monaco per WebKit su macOS Monterey.',
-          relBadge: 'Novità delle Release · v0.1.15 – v0.1.25',
-          relLatest: 'Ultima: v0.1.25',
-          rel1Title: 'Timeout Streaming-Aware & Failover Auto (v0.1.25)',
+          relBadge: 'Novità delle Release · v0.1.15 – v0.1.26',
+          relLatest: 'Ultima: v0.1.26',
+          rel1Title: 'Swarm su Nodi Veloci & Chat Compatta (v0.1.26)',
           rel1Desc:
-            'Il coordinator rinnova il timeout durante lo streaming attivo (120s stall / 360s max), Auto P2P evita i peer CPU-only lenti e i task remoti riprovano altri worker o passano al locale.',
-          rel2Title: 'Tuning Low-VRAM & Validazione CPU (v0.1.24)',
+            'Lo Swarm dà priorità ai nodi GPU veloci lasciando i nodi lenti solo in fallback, evita 3 passaggi sui prompt singoli, mostra il codice solo nell’editor centrale, sposta Tutorial in Settings e amplia il Terminale Sandbox.',
+          rel2Title: 'Timeout Streaming & Tuning Low-VRAM (v0.1.24–25)',
           rel2Desc:
-            'keep_alive in RAM (-1/30m), num_gpu dinamico su VRAM libera, routing Swarm compatto 3B/Q3, num_ctx 1024/2048 e auto-updater multi-OS via terminale (v0.1.23).',
-          rel3Title: 'Agent IDE, Vista Crediti & Fix WebKit (v0.1.15–22)',
+            'Timeout 120s inattività / 360s max su coordinator, keep_alive in RAM (-1/30m), num_gpu dinamico su VRAM libera, routing Swarm 3B/Q3 e validazione parallela CPU.',
+          rel3Title: 'Agent IDE, Auto-Updater & Fix WebKit (v0.1.15–23)',
           rel3Desc:
-            'Monaco IDE a 3 pannelli, scheda Rete & Crediti, Console Debug Cmd+Shift+D, auth token fail-closed e trasformazione Vite per WKWebView macOS Monterey.',
+            'Monaco IDE a 3 pannelli, dashboard Rete dal badge Tier, auto-updater terminale multi-OS, Console Debug Cmd+Shift+D e supporto WebKit Monterey.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
@@ -1645,7 +1645,7 @@
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub:
-            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.25).',
+            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.26).',
           instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
           instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
           instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',

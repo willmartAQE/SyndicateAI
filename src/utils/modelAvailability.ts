@@ -165,8 +165,28 @@ const COMPACT_SWARM_PRIORITY = [
 ];
 
 /**
+ * Filtra i worker più veloci entro un divario massimo di TFLOPS rispetto al nodo migliore,
+ * evitando che nodi CPU-only estremamente lenti rallentino uno Swarm o forzino un downgrade del modello.
+ */
+export function filterFastSwarmWorkers(
+  workers: LeaderboardEntry[],
+  maxTflopsGap = 8
+): LeaderboardEntry[] {
+  if (workers.length === 0) return [];
+  const sorted = [...workers].sort(
+    (a, b) => (b.estimatedTflops || 0) - (a.estimatedTflops || 0)
+  );
+  const topTflops = sorted[0]?.estimatedTflops || 0;
+  if (topTflops < 1.5) return sorted;
+
+  const minFastTflops = Math.max(0.5, topTflops / maxTflopsGap);
+  const fast = sorted.filter((w) => (w.estimatedTflops || 0) >= minFastTflops);
+  return fast.length > 0 ? fast : sorted;
+}
+
+/**
  * Seleziona il modello più veloce per lo Swarm P2P evitando CPU offload sui worker con VRAM limitata (~3 GB):
- * preferisce `starcoder2:3b`, varianti `Q3_K_M` o modelli `<=4B` disponibili su worker live GPU/idle.
+ * valuta prima il pool veloce di GPU (`filterFastSwarmWorkers`) per non farsi penalizzare dai nodi Tier C lenti.
  */
 export function selectSwarmDispatchModel(params: {
   selectedModel: string;
@@ -174,7 +194,7 @@ export function selectSwarmDispatchModel(params: {
   requesterNodeId: string | null;
 }): { model: string; switchedToCompact: boolean } {
   const { selectedModel, leaderboard, requesterNodeId } = params;
-  const readyWorkers = leaderboard.filter(
+  const allReadyWorkers = leaderboard.filter(
     (entry) =>
       entry.nodeId !== requesterNodeId &&
       entry.isOnline &&
@@ -182,6 +202,8 @@ export function selectSwarmDispatchModel(params: {
       entry.workerReady &&
       (entry.models || []).length > 0
   );
+
+  const readyWorkers = filterFastSwarmWorkers(allReadyWorkers);
 
   if (readyWorkers.length === 0) {
     return { model: selectedModel, switchedToCompact: false };
@@ -196,7 +218,7 @@ export function selectSwarmDispatchModel(params: {
     matchingSelected.every((w) => (w.gpuVramGb || 0) >= 6.5);
 
   if (
-    matchingSelected.length >= 2 &&
+    matchingSelected.length > 0 &&
     (selectedIsCompact || allMatchingHaveHighVram)
   ) {
     return { model: selectedModel, switchedToCompact: false };

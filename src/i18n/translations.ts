@@ -168,6 +168,7 @@ export interface TranslationDict {
     subtitle: string;
     tabGeneral: string;
     tabProfile: string;
+    tabTutorial: string;
     sharingTitle: string;
     sharingDesc: (rate: number, tier: NodeTier) => string;
     privacyNoticeTitle: string;
@@ -539,6 +540,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Configura lingua, condivisione risorse, server SYND e Ollama',
       tabGeneral: 'Generale',
       tabProfile: 'Profilo',
+      tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
       sharingDesc: (rate, tier) =>
         `Invia heartbeat ogni 5s e accumula ${rate.toFixed(2)} Crediti SYND/min (Tier ${tier})`,
@@ -972,6 +974,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Configure language, resource sharing, SYND server, and Ollama',
       tabGeneral: 'General',
       tabProfile: 'Profile',
+      tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
       sharingDesc: (rate, tier) =>
         `Sends a heartbeat every 5s to earn ${rate.toFixed(2)} SYND Credits/min (Tier ${tier})`,

@@ -107,12 +107,20 @@ export function buildMicrotaskHash(taskShortHash: string, index: number): string
 }
 
 /**
- * Valuta se un prompt è talmente piccolo/banale da non richiedere scomposizione multi-stadio.
+ * Valuta se un prompt rappresenta un singolo task atomico (es. una funzione o snippet mirato)
+ * che conviene eseguire in un unico passaggio veloce senza scomposizione multi-stadio.
  */
 export function isTrivialPrompt(prompt: string): boolean {
   const clean = prompt.trim().toLowerCase();
-  if (clean.length >= 40) return false;
-  return !MULTI_COMPONENT_KEYWORDS.some((kw) => clean.includes(kw));
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (clean.length >= 220 || lines.length >= 4) return false;
+
+  if (/(?:^|\s)(?:1\.|2\.|-\s|\*\s|•)/.test(clean)) return false;
+  if (/\b(?:e anche|and also|inoltre|multi-?file|fullstack)\b/.test(clean)) return false;
+
+  return !MULTI_COMPONENT_KEYWORDS.some((kw) =>
+    new RegExp(`\\b${kw}\\b`, 'i').test(clean)
+  );
 }
 
 function clampMicrotaskCount(count: number): number {
@@ -360,9 +368,8 @@ export function estimateMicrotaskNumCtx(prompt: string, systemOverride = ''): nu
 export function buildMicrotaskPrompt(
   blueprint: TaskBlueprint,
   task: MicrotaskSpec,
-  language: Language
+  _language: Language
 ): { prompt: string; systemOverride: string; numCtx: number } {
-  const replyLanguage = language === 'en' ? 'English' : 'Italian';
   const compactContract = trimMicrotaskText(blueprint.sharedContract, 900);
   const compactScope = trimMicrotaskText(task.scope, 1100);
   const compactDeliverable = trimMicrotaskText(task.deliverable, 240);
@@ -370,7 +377,7 @@ export function buildMicrotaskPrompt(
   const systemOverride = [
     `You are a Syndicate AI Assembly-Line Worker executing isolated micro-task #${task.microtaskHash}.`,
     'Implement ONLY your assigned component while strictly respecting the Shared Contract.',
-    `Output clean, production-ready code inside fenced markdown blocks first, followed by at most 1 concise sentence in ${replyLanguage}.`,
+    'Output ONLY clean, production-ready code inside fenced markdown block(s) with NO intro, NO outro, and NO post-code explanation.',
   ].join(' ');
 
   const prompt = [
@@ -400,14 +407,12 @@ export function buildReassemblyPrompt(
   originalPrompt: string,
   blueprint: TaskBlueprint,
   completed: CompletedMicrotask[],
-  language: Language
+  _language: Language
 ): { prompt: string; systemOverride: string } {
-  const replyLanguage = language === 'en' ? 'English' : 'Italian';
-
   const systemOverride = [
     `You are the Syndicate AI Final Assembler for task #${blueprint.taskHash}.`,
     'Stitch all completed micro-task outputs into one unified, cohesive, bug-free solution with consistent imports, types, and naming.',
-    `Output the complete unified code inside fenced markdown blocks first, followed by 1-2 concise sentences in ${replyLanguage}.`,
+    'Output ONLY the complete unified code inside fenced markdown block(s) with NO intro, NO outro, and NO post-code explanation.',
   ].join(' ');
 
   const partsText = completed
@@ -426,7 +431,7 @@ export function buildReassemblyPrompt(
     'Completed Micro-Tasks to reassemble:',
     partsText,
     '',
-    `Assemble and reconcile everything into a single ready-to-use solution. Output fenced markdown code blocks first, then 1-2 concise sentences in ${replyLanguage}.`,
+    'Assemble and reconcile everything into a single ready-to-use solution. Output ONLY fenced markdown code block(s) with zero explanation.',
   ].join('\n');
 
   return { prompt, systemOverride };

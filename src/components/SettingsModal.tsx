@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Award,
+  BookOpen,
   Cpu,
   Globe,
   HardDrive,
@@ -23,6 +24,7 @@ import {
   formatModelOptionLabel,
 } from '../utils/modelAvailability';
 import { EngineRecommendationCard } from './EngineRecommendationCard';
+import { TutorialGuideContent } from './TutorialModal';
 
 const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
   S: 'bg-amber-500/20 text-amber-300 ring-amber-400/50',
@@ -31,7 +33,7 @@ const TIER_BADGE_CLASSES: Record<NodeTier, string> = {
   C: 'bg-slate-700/40 text-slate-300 ring-slate-500/40',
 };
 
-type SettingsTab = 'general' | 'profile';
+type SettingsTab = 'general' | 'profile' | 'tutorial';
 
 export const SettingsModal: React.FC = () => {
   const {
@@ -124,7 +126,11 @@ export const SettingsModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+      <div
+        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl transition-all ${
+          activeTab === 'tutorial' ? 'max-w-3xl' : 'max-w-lg'
+        }`}
+      >
         {/* Header modale */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -171,8 +177,23 @@ export const SettingsModal: React.FC = () => {
             <User className="h-3.5 w-3.5" />
             {t.tabProfile}
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('tutorial')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'tutorial'
+                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            {t.tabTutorial}
+          </button>
         </div>
 
+        {activeTab === 'tutorial' ? (
+          <TutorialGuideContent compact onFinish={() => setSettingsOpen(false)} />
+        ) : (
         <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
             {activeTab === 'general' ? (
@@ -410,6 +431,7 @@ export const SettingsModal: React.FC = () => {
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

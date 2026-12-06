@@ -860,7 +860,7 @@ async fn generate_code(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             format!(
-                "You are Syndai, Syndicate AI's ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                "You are Syndai, Syndicate AI's ultra-concise coding assistant. When generating or editing code, output ONLY clean, bug-free code inside fenced markdown block(s) with NO intro, NO outro, and NO post-code explanation. Answer concisely in {} only for non-coding questions.",
                 explanation_lang
             )
         });
@@ -1079,7 +1079,7 @@ async fn execute_worker_task(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             format!(
-                "You are Syndai, Syndicate AI's ultra-concise expert coding assistant. Output clean, bug-free code inside fenced markdown blocks first, followed by at most 2 concise sentences in {}.",
+                "You are Syndai, Syndicate AI's ultra-concise coding assistant. When generating or editing code, output ONLY clean, bug-free code inside fenced markdown block(s) with NO intro, NO outro, and NO post-code explanation. Answer concisely in {} only for non-coding questions.",
                 explanation_lang
             )
         });

@@ -163,8 +163,12 @@ Syndicate AI launches directly into the unified **3-Panel Agent Workspace** (`Ag
 
 ---
 
-## What's New (`v0.1.15` – `v0.1.25`)
+## What's New (`v0.1.15` – `v0.1.26`)
 
+- **`v0.1.26` — Fast-Node-First Swarm Routing, Code-Only Chat & Expanded Terminal**:
+  - **TFLOPS-aware Swarm scheduling (`filterFastWorkerPool` / `filterFastSwarmWorkers`)**: prioritizes the fastest GPU peers first and holds slow CPU-only nodes solely as fallback instead of creating multi-minute straggler stalls;
+  - **Atomic single-task bypass & fast Pass 1/3**: routes concise/single-function prompts directly to the fastest peer without Foreman/Synthesis overhead, and offloads multi-stage Foreman/Synthesis to the GPU peer when far faster than local CPU;
+  - **Streamlined Workspace UI**: moved `Tutorial & Manifesto` inside Settings, removed the duplicate `Network & Credits` header button (retaining the clickable `Tier | SYND` pill), switched code prompts to pure code-only output (no chat code duplication or verbose explanations), narrowed the chat pane, and expanded the bottom Sandbox Terminal.
 - **`v0.1.25` — Stream-Aware Remote Timeouts, GPU-Safe Auto Routing & Failover**:
   - **Stream-aware coordinator timeout (`JOB_TIMEOUT_MS = 120s` idle / `360s` max)**: active `worker-task-chunk` streams keep refreshing the deadline so heavy remote jobs do not time out mid-generation;
   - **GPU-capable `Auto` P2P routing (`selectAgentP2pRoute`)**: prevents large projects in `Auto` mode from landing on slow Tier `C` CPU-only peers (`gpuVramGb < 6` / low TFLOPS);
@@ -210,7 +214,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.25`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.26`**).
 
 ### Download Prebuilt Installers
 

@@ -150,6 +150,7 @@ export interface DispatchSwarmTaskOptions {
   language: Language;
   autoTrimToWorkers?: boolean;
   allowReassign?: boolean;
+  maxTflopsGap?: number;
   subtasks: SwarmSubtaskInput[];
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
   onSubtaskReassigned?: (info: SwarmReassignmentInfo) => void;
@@ -554,6 +555,9 @@ class SyndNetworkClient {
         language: options.language,
         autoTrimToWorkers: options.autoTrimToWorkers ?? true,
         ...(options.allowReassign ? { allowReassign: true } : {}),
+        ...(typeof options.maxTflopsGap === 'number' && options.maxTflopsGap > 0
+          ? { maxTflopsGap: options.maxTflopsGap }
+          : {}),
         ...(useE2e ? { e2e: true } : {}),
         subtasks: wireSubtasks,
       });
