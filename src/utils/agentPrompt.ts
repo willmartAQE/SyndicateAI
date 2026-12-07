@@ -134,7 +134,7 @@ export function buildAgentExecutionPrompt(params: {
     'To create an empty directory:',
     '<<<SYND_MKDIR path="relative/dir/path" />>>',
     '',
-    'To run a safe whitelisted command (npm, npx, node, cargo, python, pytest, git, tsc, go):',
+    'To run a safe finite check/build/test command (npm test, npm run build, tsc --noEmit, cargo test, pytest — ONE command per block, NO commas, NO &&, and NEVER launch blocking foreground servers like http-server or npm run dev or global npm install -g):',
     '<<<SYND_CMD>>>npm test<<<END_SYND_CMD>>>',
     '',
     `After all tool blocks, add a concise summary in ${replyLang} explaining each change made.`

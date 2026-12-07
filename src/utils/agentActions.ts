@@ -13,6 +13,44 @@ export interface ParsedAgentPlanResponse {
   commitMessage: string;
 }
 
+const DAEMON_OR_GLOBAL_CMD_RE =
+  /^(?:https?-server\b|npx\s+https?-server\b|python3?\s+-m\s+http\.server\b|(?:npm|pnpm|yarn)\s+(?:run\s+dev|start|preview)\b|vite\b|(?:npm|pnpm)\s+install\s+(?:-g|--global)\b)/i;
+
+/**
+ * Pulisce i comandi suggeriti dall'LLM dividendo liste separate da virgole/`&&`/a capo
+ * ed escludendo server foreground infiniti o installazioni globali `-g`.
+ */
+export function sanitizeAgentCommands(rawCommands: string[]): string[] {
+  const cleaned: string[] = [];
+
+  for (const raw of rawCommands) {
+    if (!raw) continue;
+    const chunks = raw
+      .split(/\r?\n|\s*&&\s*|\s*;\s*/g)
+      .flatMap((part) => {
+        // Divide liste tipo "npm test, npm run build" o "npm install -g foo, foo" fuori dalle virgolette
+        if (!part.includes(',')) return [part];
+        if (/["']/.test(part)) return [part];
+        return part.split(/\s*,\s*/g);
+      });
+
+    for (const chunk of chunks) {
+      const normalized = chunk
+        .trim()
+        .replace(/^`+|`+$/g, '')
+        .replace(/,\s*$/, '')
+        .trim();
+      if (!normalized) continue;
+      if (DAEMON_OR_GLOBAL_CMD_RE.test(normalized)) continue;
+      if (!cleaned.includes(normalized)) {
+        cleaned.push(normalized);
+      }
+    }
+  }
+
+  return cleaned;
+}
+
 /**
  * Deduce il linguaggio Monaco Editor dall'estensione del file.
  */
@@ -110,7 +148,7 @@ export function parseAgentPlanResponse(
           });
 
         const commands = Array.isArray(parsed.commands)
-          ? parsed.commands.map((c) => String(c || '').trim()).filter(Boolean)
+          ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
           : [];
 
         const explanation =
@@ -156,7 +194,7 @@ export function parseAgentPlanResponse(
               summary: f.summary?.trim() || '',
             })),
           commands: Array.isArray(parsed.commands)
-            ? parsed.commands.map((c) => c.trim()).filter(Boolean)
+            ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
             : [],
           commitMessage: parsed.commitMessage?.trim() || `feat(agent): ${fallbackPrompt.slice(0, 60)}`,
         };
@@ -219,8 +257,7 @@ export function parseAgentToolActions(
   // 4. <<<SYND_CMD>>>...<<<END_SYND_CMD>>>
   const cmdRegex = /<<<SYND_CMD>>>\s*([\s\S]*?)\s*<<<END_SYND_CMD>>>/g;
   for (const match of rawText.matchAll(cmdRegex)) {
-    const cmd = match[1].trim();
-    if (cmd) {
+    for (const cmd of sanitizeAgentCommands([match[1]])) {
       actions.push({ type: 'run_command', command: cmd });
     }
   }

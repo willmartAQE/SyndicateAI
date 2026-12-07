@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
 import {
   Check,
@@ -31,6 +31,66 @@ function getTabLabel(relPath: string, duplicateNames: Set<string>): string {
   }
   return base;
 }
+
+const SafeDiffEditor: React.FC<{
+  language: string;
+  original: string;
+  modified: string;
+}> = ({ language, original, modified }) => {
+  const modelsRef = useRef<{
+    original?: { isDisposed?: () => boolean; dispose?: () => void } | null;
+    modified?: { isDisposed?: () => boolean; dispose?: () => void } | null;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const captured = modelsRef.current;
+      modelsRef.current = null;
+      if (!captured) return;
+      queueMicrotask(() => {
+        try {
+          if (captured.original && !captured.original.isDisposed?.()) {
+            captured.original.dispose?.();
+          }
+        } catch {
+          // Modello già rilasciato
+        }
+        try {
+          if (captured.modified && !captured.modified.isDisposed?.()) {
+            captured.modified.dispose?.();
+          }
+        } catch {
+          // Modello già rilasciato
+        }
+      });
+    };
+  }, []);
+
+  return (
+    <DiffEditor
+      height="100%"
+      theme="vs-dark"
+      language={language}
+      original={original}
+      modified={modified}
+      keepCurrentOriginalModel
+      keepCurrentModifiedModel
+      onMount={(diffEditor) => {
+        const models = diffEditor.getModel();
+        modelsRef.current = models
+          ? { original: models.original, modified: models.modified }
+          : null;
+      }}
+      options={{
+        readOnly: true,
+        renderSideBySide: false,
+        minimap: { enabled: false },
+        fontSize: 12,
+        scrollBeyondLastLine: false,
+      }}
+    />
+  );
+};
 
 export const AgentEditorDiffPane: React.FC = () => {
   const {
@@ -544,20 +604,11 @@ export const AgentEditorDiffPane: React.FC = () => {
             </div>
           </div>
         ) : showDiffView && pending ? (
-          <DiffEditor
+          <SafeDiffEditor
             key={`diff-${activePath}`}
-            height="100%"
-            theme="vs-dark"
             language={monacoLang}
             original={pending.originalContent}
             modified={pending.proposedContent}
-            options={{
-              readOnly: true,
-              renderSideBySide: false,
-              minimap: { enabled: false },
-              fontSize: 12,
-              scrollBeyondLastLine: false,
-            }}
           />
         ) : (
           <Editor
