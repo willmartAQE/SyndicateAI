@@ -449,6 +449,7 @@ fn build_ollama_generate_body(
     temperature: f64,
     max_tokens: u32,
     num_ctx: u32,
+    images: Option<&[String]>,
 ) -> serde_json::Value {
     let ram_gb = system_ram_gb();
     let keep_alive = recommended_ollama_keep_alive(ram_gb);
@@ -467,7 +468,7 @@ fn build_ollama_generate_body(
         obj.insert("num_gpu".to_string(), serde_json::json!(layers));
     }
 
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "model": target_model,
         "prompt": prompt,
         "system": system_prompt,
@@ -475,7 +476,15 @@ fn build_ollama_generate_body(
         "think": false,
         "keep_alive": keep_alive,
         "options": options
-    })
+    });
+
+    if let (Some(imgs), Some(body_obj)) = (images, body.as_object_mut()) {
+        if !imgs.is_empty() {
+            body_obj.insert("images".to_string(), serde_json::json!(imgs));
+        }
+    }
+
+    body
 }
 
 /// Ritorna true solo se il testo contiene codice o testo utile fuori da semplici recinzioni ``` vuote.
@@ -983,6 +992,7 @@ async fn generate_code(
     max_tokens: Option<u32>,
     num_ctx: Option<u32>,
     emit_stream: Option<bool>,
+    images: Option<Vec<String>>,
 ) -> Result<String, String> {
     state.cancel_generation.store(false, Ordering::SeqCst);
 
@@ -1021,6 +1031,7 @@ async fn generate_code(
         resolved_temp,
         resolved_max_tokens,
         resolved_num_ctx,
+        images.as_deref(),
     );
 
     let response = state
@@ -1217,6 +1228,7 @@ async fn execute_worker_task(
     temperature: Option<f64>,
     max_tokens: Option<u32>,
     num_ctx: Option<u32>,
+    images: Option<Vec<String>>,
 ) -> Result<WorkerJobResult, String> {
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
@@ -1275,6 +1287,7 @@ async fn execute_worker_task(
         resolved_temp,
         resolved_max_tokens,
         resolved_worker_ctx,
+        images.as_deref(),
     );
 
     let response = state
@@ -3706,8 +3719,25 @@ mod tests {
             0.2,
             1536,
             2048,
+            None,
         );
         assert_eq!(body.get("think"), Some(&serde_json::json!(false)));
+        assert!(body.get("images").is_none());
+
+        let img_list = vec!["AQID".to_string()];
+        let body_with_img = build_ollama_generate_body(
+            "qwen3.5:4b",
+            "Descrivi immagine",
+            "System prompt",
+            0.2,
+            1024,
+            2048,
+            Some(&img_list),
+        );
+        assert_eq!(
+            body_with_img.get("images"),
+            Some(&serde_json::json!(["AQID"]))
+        );
 
         let recovered = recover_code_from_thinking(
             "",

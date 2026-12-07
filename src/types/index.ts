@@ -266,12 +266,25 @@ export interface LoopSummary {
   swarmBranchesCount?: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'text';
+  mimeType: string;
+  sizeBytes: number;
+  base64?: string;
+  previewUrl?: string;
+  textContent?: string;
+  truncated?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   model?: string;
   timestamp: number;
+  attachments?: ChatAttachment[];
   codeBlocks?: CodeBlock[];
   loopSummary?: LoopSummary;
   isError?: boolean;
@@ -412,6 +425,7 @@ export interface AgentChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: number;
+  attachments?: ChatAttachment[];
   model?: string;
   plan?: AgentActionPlan;
   commandResult?: CommandOutputResult;

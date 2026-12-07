@@ -68,6 +68,7 @@ export interface DispatchRemoteTaskOptions {
   excludeNodeIds?: string[];
   modelStrategy?: 'exact' | 'best-fit';
   emitStream: boolean;
+  images?: string[];
   onAssigned?: (info: RemoteTaskAssignedInfo) => void;
   onChunk?: (token: string) => void;
 }
@@ -172,6 +173,7 @@ interface SealedTaskPayload {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  images?: string[];
 }
 
 interface PendingOutboundRequest {
@@ -440,6 +442,7 @@ class SyndNetworkClient {
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       numCtx: options.numCtx,
+      ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
     };
 
     return new Promise<RemoteTaskResult>((resolve, reject) => {
@@ -488,6 +491,7 @@ class SyndNetworkClient {
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
               ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
+              ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
             }
       );
 
@@ -1295,6 +1299,9 @@ class SyndNetworkClient {
       typeof msg.temperature === 'number' ? msg.temperature : undefined;
     let maxTokens = typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined;
     let numCtx = typeof msg.numCtx === 'number' ? msg.numCtx : undefined;
+    let images = Array.isArray(msg.images)
+      ? msg.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      : undefined;
 
     if (isE2e) {
       if (
@@ -1327,6 +1334,9 @@ class SyndNetworkClient {
         temperature = decrypted.temperature;
         maxTokens = decrypted.maxTokens;
         numCtx = decrypted.numCtx;
+        images = Array.isArray(decrypted.images)
+          ? decrypted.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
+          : undefined;
 
         this.workerJobKeys.set(jobId, aesKey);
         this.workerSendQueues.set(jobId, Promise.resolve());
@@ -1363,6 +1373,7 @@ class SyndNetworkClient {
         temperature,
         maxTokens,
         numCtx,
+        images,
         onChunk: (chunk) => {
           // Modalita' Web Preview: i chunk arrivano dal callback invece che dall'evento Tauri
           this.forwardWorkerChunk(chunk);

@@ -7,6 +7,7 @@ import {
   AgentPendingChange,
   AgentPermissionMode,
   AppWorkspaceMode,
+  ChatAttachment,
   ChatMessage,
   CodeBlock,
   CommandOutputResult,
@@ -85,6 +86,7 @@ import {
   extractCodeBlocks,
   hasUsableCodeOrText,
 } from '../utils/codeExtractor';
+import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attachments';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
@@ -219,7 +221,7 @@ interface AppStoreState {
   activateRecommendedEngine: () => void;
   cancelEngineInstall: () => Promise<void>;
   refreshLeaderboard: () => Promise<void>;
-  sendPrompt: (prompt: string) => Promise<void>;
+  sendPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
   appendStreamToken: (token: string) => void;
   setActiveCodeBlock: (blockId: string) => void;
   setEditableCode: (code: string) => void;
@@ -269,7 +271,7 @@ interface AppStoreState {
   selectAgentFile: (relativePath: string) => Promise<void>;
   closeAgentTab: (relativePath: string) => void;
   saveManualAgentFile: (relativePath: string, content: string) => Promise<void>;
-  sendAgentPrompt: (prompt: string) => Promise<void>;
+  sendAgentPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
   proceedAgentPlan: (planId: string) => Promise<void>;
   cancelAgentPlan: (planId: string) => void;
   acceptAgentFileChange: (path: string, editedContent?: string) => Promise<void>;
@@ -342,6 +344,7 @@ async function dispatchRemoteWithRetry(params: {
   temperature: number;
   maxTokens: number;
   numCtx?: number;
+  images?: string[];
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   initialExcludeIds?: string[];
   hasAlternativeWorker: boolean;
@@ -376,6 +379,7 @@ async function dispatchRemoteWithRetry(params: {
       excludeNodeIds: excludeIds,
       modelStrategy: params.modelStrategy,
       emitStream: params.emitStream,
+      images: params.images,
       onAssigned: (info) => {
         assignedWorkerId = info.workerNodeId;
         params.onAssigned?.(info);
@@ -404,6 +408,7 @@ async function dispatchRemoteWithRetry(params: {
       excludeNodeIds: excludeIds,
       modelStrategy: params.modelStrategy,
       emitStream: params.emitStream,
+      images: params.images,
       onAssigned: params.onAssigned,
       onChunk: params.onChunk,
     });
@@ -928,9 +933,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  sendPrompt: async (prompt: string) => {
-    const trimmed = prompt.trim();
-    if (!trimmed || get().isGenerating) return;
+  sendPrompt: async (prompt: string, attachments: ChatAttachment[] = []) => {
+    const rawTrimmed = prompt.trim();
+    if ((!rawTrimmed && attachments.length === 0) || get().isGenerating) return;
 
     const {
       selectedModel,
@@ -942,7 +947,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       routingMode,
       nodeId,
       authToken,
+      leaderboard,
     } = get();
+
+    const trimmed =
+      rawTrimmed ||
+      (language === 'en'
+        ? 'Analyze the attached files and images carefully.'
+        : 'Analizza attentamente i file e le immagini allegate.');
+    const { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
+    const hasImages = images.length > 0;
+
+    const localVisionModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
+    const remoteVisionWorker = leaderboard.find(
+      (w) =>
+        w.nodeId !== nodeId &&
+        w.isOnline &&
+        w.isSharing &&
+        w.workerReady &&
+        (w.models || []).some((m) => isVisionCapableModel(m))
+    );
+    const remoteVisionModel =
+      remoteVisionWorker?.models?.find((m) => isVisionCapableModel(m)) || null;
+
+    const effectiveSelectedModel =
+      hasImages && !isVisionCapableModel(selectedModel)
+        ? localVisionModel || remoteVisionModel || selectedModel
+        : selectedModel;
 
     const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
     const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
@@ -950,16 +981,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     const localModelAvailable =
-      ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+      ollamaStatus.running && hasLocalModelInstalled(models, effectiveSelectedModel);
     const shouldUseSwarm = routingMode === 'swarm';
     const shouldUseNetwork =
-      routingMode === 'network' || (routingMode === 'auto' && !localModelAvailable);
+      routingMode === 'network' ||
+      (routingMode === 'auto' &&
+        (!localModelAvailable || (hasImages && !localVisionModel && Boolean(remoteVisionModel))));
 
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
       content: trimmed,
       timestamp: Date.now(),
+      attachments: attachments.length > 0 ? attachments : undefined,
     };
 
     set((state) => ({
@@ -983,7 +1017,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const usedRemoteWorkers: string[] = [];
     let usedLocal = false;
     let usedE2e = false;
-    let resolvedModelName = selectedModel;
+    let resolvedModelName = effectiveSelectedModel;
 
     // Modalita' Catena di Montaggio (Swarm Dinamico):
     // 1. Hash SHA-256 + Capofficina (Blueprint + Contratto Condiviso)
@@ -991,10 +1025,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     // 3. Ricomposizione finale sul nodo richiedente
     if (shouldUseSwarm) {
       try {
-        const { leaderboard, tier: localTier, hardwareSpecs } = get();
-        // In Best-Fit per nodo passiamo la preferenza originale dell'utente:
+        const { tier: localTier, hardwareSpecs } = get();
+        // In Best-Fit per nodo passiamo la preferenza originale dell'utente (o modello vision se ci sono immagini):
         // ogni worker sceglie il match esatto (se sicuro in VRAM) oppure il miglior modello instruct disponibile.
-        const swarmModel = selectedModel;
+        const swarmModel = effectiveSelectedModel;
         // Con Best-Fit per nodo tutti i worker pronti con almeno un modello partecipano allo Swarm
         const readyRemoteWorkers = leaderboard
           .filter(
@@ -1080,9 +1114,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const totalFastCapacity =
           fastRemoteWorkerCount + (localCompetitiveForSwarm ? 1 : 0);
 
-        const targetMicrotasks = isTrivialPrompt(trimmed)
-          ? 1
-          : totalFastCapacity >= 2
+        const targetMicrotasks =
+          hasImages || isTrivialPrompt(trimmed)
+            ? 1
+            : totalFastCapacity >= 2
             ? Math.min(
                 Math.max(2, totalFastCapacity + (fastRemoteWorkerCount >= 2 ? 1 : 0)),
                 deepLoopLevel === 'max' ? 5 : 4
@@ -1114,16 +1149,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
           if (shouldRunAtomicLocalInstead) {
             usedLocal = true;
-            resolvedModelName = localBestFitModel;
+            const atomicLocalModel =
+              hasImages && localVisionModel ? localVisionModel : localBestFitModel;
+            resolvedModelName = atomicLocalModel;
             directText = await generateCode({
-              prompt: trimmed,
-              model: localBestFitModel,
+              prompt: promptForModel,
+              model: atomicLocalModel,
               ollamaUrl,
               language,
               temperature: 0.2,
               maxTokens: 1536,
-              numCtx: 2048,
+              numCtx: promptForModel.length > 3500 ? 4096 : 2048,
               emitStream: true,
+              images: hasImages ? images : undefined,
               onBrowserChunk: (chunk) => {
                 if (!isTauriRuntime() && chunk.token) {
                   get().appendStreamToken(chunk.token);
@@ -1136,18 +1174,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 sessionId,
                 requesterNodeId: nodeId,
                 authToken,
-                prompt: trimmed,
+                prompt: promptForModel,
                 model: swarmModel,
                 language,
                 temperature: 0.2,
                 maxTokens: 1536,
-                numCtx: 2048,
+                numCtx: promptForModel.length > 3500 ? 4096 : 2048,
                 phase: 'draft',
                 hasAlternativeWorker: canRunLocalOllama
                   ? viableFastRemoteCount > 1
                   : remoteWorkerCount > 1,
-                modelStrategy: 'best-fit',
+                modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
                 emitStream: true,
+                images: hasImages ? images : undefined,
               onAssigned: (info) => {
                 if (info.e2eEncrypted) usedE2e = true;
                 resolvedModelName = info.model || resolvedModelName;
@@ -1188,17 +1227,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               throw remoteErr;
             }
             usedLocal = true;
-            resolvedModelName = localBestFitModel;
+            const atomicFallbackModel =
+              hasImages && localVisionModel ? localVisionModel : localBestFitModel;
+            resolvedModelName = atomicFallbackModel;
             set({ streamingContent: '' });
             directText = await generateCode({
-              prompt: trimmed,
-              model: localBestFitModel,
+              prompt: promptForModel,
+              model: atomicFallbackModel,
               ollamaUrl,
               language,
               temperature: 0.2,
               maxTokens: 1536,
-              numCtx: 2048,
+              numCtx: promptForModel.length > 3500 ? 4096 : 2048,
               emitStream: true,
+              images: hasImages ? images : undefined,
               onBrowserChunk: (chunk) => {
                 if (!isTauriRuntime() && chunk.token) {
                   get().appendStreamToken(chunk.token);
@@ -1980,6 +2022,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       maxTokens: number;
       numCtx?: number;
       emitStream: boolean;
+      images?: string[];
     }): Promise<string> => {
       if (shouldUseNetwork) {
         if (!nodeId) {
@@ -1996,7 +2039,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             w.isOnline &&
             w.isSharing &&
             w.workerReady &&
-            workerMatchesModel(w.models, selectedModel)
+            workerMatchesModel(w.models, effectiveSelectedModel)
         ).length;
         const anyReadyCount = get().leaderboard.filter(
           (w) =>
@@ -2013,17 +2056,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             requesterNodeId: nodeId,
             authToken,
             prompt: opts.passPrompt,
-            model: selectedModel,
+            model: effectiveSelectedModel,
             language,
             systemOverride: opts.systemOverride,
             temperature: opts.temperature,
             maxTokens: opts.maxTokens,
             numCtx: opts.numCtx,
+            images: opts.images,
             phase: opts.phase,
             initialExcludeIds: usedRemoteWorkers,
             hasAlternativeWorker: anyReadyCount > 1,
             modelStrategy:
-              routingMode === 'auto' || readyCount === 0 ? 'best-fit' : 'exact',
+              routingMode === 'auto' && !(hasImages && remoteVisionModel) && readyCount === 0
+                ? 'best-fit'
+                : 'exact',
             emitStream: opts.emitStream,
             onAssigned: (info) => {
               if (!usedRemoteWorkers.includes(info.workerNodeId)) {
@@ -2077,11 +2123,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               resolveBestFitModelForHardware({
                 installedModels: models.map((m) => m.name),
                 gpuVramGb: get().hardwareSpecs?.gpuVramGb || 0,
-                preferredModel: selectedModel,
+                preferredModel: effectiveSelectedModel,
               }) ||
               (localModelAvailable
-                ? selectedModel
-                : models[0]?.name || selectedModel);
+                ? effectiveSelectedModel
+                : models[0]?.name || effectiveSelectedModel);
             resolvedModelName = fallbackLocalModel;
             return generateCode({
               prompt: opts.passPrompt,
@@ -2093,6 +2139,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: opts.maxTokens,
               numCtx: opts.numCtx,
               emitStream: opts.emitStream,
+              images: opts.images,
               onBrowserChunk: (chunk) => {
                 if (!isTauriRuntime() && opts.emitStream && chunk.token) {
                   get().appendStreamToken(chunk.token);
@@ -2107,7 +2154,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       usedLocal = true;
       return generateCode({
         prompt: opts.passPrompt,
-        model: selectedModel,
+        model: effectiveSelectedModel,
         ollamaUrl,
         language,
         systemOverride: opts.systemOverride,
@@ -2115,6 +2162,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         maxTokens: opts.maxTokens,
         numCtx: opts.numCtx,
         emitStream: opts.emitStream,
+        images: opts.images,
         onBrowserChunk: (chunk) => {
           if (!isTauriRuntime() && opts.emitStream && chunk.token) {
             get().appendStreamToken(chunk.token);
@@ -2126,12 +2174,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       // Pass 1: Bozza iniziale veloce a bassa temperatura (code-first)
       const draftResponse = await runPass({
-        passPrompt: trimmed,
+        passPrompt: promptForModel,
         phase: 'draft',
         passNumber: 1,
         temperature: 0.2,
         maxTokens: 1024,
+        numCtx: promptForModel.length > 3500 ? 4096 : undefined,
         emitStream: true,
+        images: hasImages ? images : undefined,
       });
 
       let bestText = draftResponse || get().streamingContent;
@@ -2881,9 +2931,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
-  sendAgentPrompt: async (prompt: string) => {
-    const trimmed = prompt.trim();
-    if (!trimmed || get().agentIsBusy || get().isGenerating) return;
+  sendAgentPrompt: async (prompt: string, attachments: ChatAttachment[] = []) => {
+    const rawTrimmed = prompt.trim();
+    if ((!rawTrimmed && attachments.length === 0) || get().agentIsBusy || get().isGenerating) return;
 
     const {
       language,
@@ -2898,6 +2948,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       agentProjectOverview,
       agentPermissionMode,
     } = get();
+
+    const trimmed =
+      rawTrimmed ||
+      (language === 'en'
+        ? 'Analyze the attached files and images carefully.'
+        : 'Analizza attentamente i file e le immagini allegate.');
 
     // Supporta `/debug` per aprire la finestra errori e `/open` anche senza progetto aperto
     if (trimmed.toLowerCase() === '/debug') {
@@ -2922,6 +2978,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               role: 'user',
               content: trimmed,
               timestamp: Date.now(),
+              attachments: attachments.length > 0 ? attachments : undefined,
             },
             {
               id: `sys-${Date.now() + 1}`,
@@ -2937,15 +2994,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }));
         return;
       }
-      await get().sendPrompt(trimmed);
+      await get().sendPrompt(trimmed, attachments);
       return;
     }
+
+    const { promptForModel: agentPromptWithAttachments, images: agentImages } =
+      buildPromptWithAttachments(trimmed, attachments);
+    const agentHasImages = agentImages.length > 0;
+    const localVisionAgentModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
+    const effectiveAgentModel =
+      agentHasImages && !isVisionCapableModel(selectedModel) && localVisionAgentModel
+        ? localVisionAgentModel
+        : selectedModel;
 
     const userMsg: AgentChatMessage = {
       id: `agent-u-${Date.now()}`,
       role: 'user',
       content: trimmed,
       timestamp: Date.now(),
+      attachments: attachments.length > 0 ? attachments : undefined,
     };
     set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
 
@@ -3120,7 +3187,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
 
       const systemPrompt = buildAgentSystemPrompt(context, language);
-      const planPrompt = buildAgentPlanPrompt(trimmed, context, language, openFileSnippets);
+      const planPrompt = buildAgentPlanPrompt(
+        agentPromptWithAttachments,
+        context,
+        language,
+        openFileSnippets
+      );
       const adaptivePlanCtx = Math.min(
         10240,
         Math.max(4096, Math.ceil((systemPrompt.length + planPrompt.length) / 3 / 1024) * 1024 + 1024)
@@ -3143,7 +3215,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             requesterNodeId: nodeId,
             authToken,
             prompt: planPrompt,
-            model: selectedModel,
+            model: effectiveAgentModel,
             language,
             systemOverride: systemPrompt,
             temperature: 0.1,
@@ -3152,13 +3224,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             phase: 'draft',
             hasAlternativeWorker: eligibleWorkers.length > 1,
             emitStream: false,
+            images: agentHasImages ? agentImages : undefined,
           });
           rawPlanText = remoteRes.fullResponse;
           planCost = remoteRes.settlement?.creditsTransferred || 0;
           usedP2PPlan = true;
         } catch (remotePlanErr) {
           if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
-            const fallbackModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+            const fallbackModel = localAvailable
+              ? effectiveAgentModel
+              : models[0]?.name || effectiveAgentModel;
             rawPlanText = await generateCode({
               prompt: planPrompt,
               model: fallbackModel,
@@ -3169,6 +3244,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               maxTokens: 1000,
               numCtx: adaptivePlanCtx,
               emitStream: true,
+              images: agentHasImages ? agentImages : undefined,
             });
           } else {
             throw remotePlanErr;
@@ -3182,7 +3258,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : 'Ollama è offline e non ci sono worker P2P disponibili.'
           );
         }
-        const planModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+        const planModel = localAvailable
+          ? effectiveAgentModel
+          : models[0]?.name || effectiveAgentModel;
         rawPlanText = await generateCode({
           prompt: planPrompt,
           model: planModel,
@@ -3193,6 +3271,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           maxTokens: 1000,
           numCtx: adaptivePlanCtx,
           emitStream: true,
+          images: agentHasImages ? agentImages : undefined,
         });
       }
 

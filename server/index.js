@@ -1265,7 +1265,7 @@ app.use(
 app.use(express.json({ limit: MAX_BODY_SIZE }));
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 24 * 1024 * 1024 });
 
 // Keepalive ping/pong ogni 25s per evitare timeout su proxy HTTPS/WSS pubblici
 const wsKeepaliveTimer = setInterval(() => {
@@ -2003,6 +2003,9 @@ wss.on('connection', (ws) => {
             typeof msg.temperature === 'number' ? msg.temperature : undefined,
           maxTokens: typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined,
           numCtx: typeof msg.numCtx === 'number' ? msg.numCtx : undefined,
+          ...(Array.isArray(msg.images) && msg.images.length > 0
+            ? { images: msg.images }
+            : {}),
         });
       }
 

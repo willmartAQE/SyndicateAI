@@ -333,6 +333,12 @@ export interface TranslationDict {
     networkTab: string;
     headerShareOn: string;
     headerShareOff: string;
+    attachFilesTooltip: string;
+    thinkingPanelTitle: string;
+    dropToAttachHint: string;
+    terminalExpandTooltip: string;
+    terminalCollapseTooltip: string;
+    noVisionModelNote: string;
   };
   debug: {
     title: string;
@@ -772,6 +778,13 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       networkTab: 'Rete SYND',
       headerShareOn: 'Condivisione Attiva',
       headerShareOff: 'Condividi GPU',
+      attachFilesTooltip: 'Allega file o immagini (oppure trascina / incolla Ctrl+V)',
+      thinkingPanelTitle: 'Syndicate AI Thinking & Ragionamento',
+      dropToAttachHint: 'Rilascia file o immagini qui per allegarli',
+      terminalExpandTooltip: 'Espandi Terminale Sandbox',
+      terminalCollapseTooltip: 'Comprimi Terminale Sandbox',
+      noVisionModelNote:
+        'Nota: il modello locale attivo non supporta immagini (installa es. qwen3.5:4b / gemma4 / llava oppure usa Auto/Rete con un nodo vision).',
     },
     debug: {
       title: 'Debug & Console Errori',
@@ -1209,6 +1222,13 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       networkTab: 'SYND Network',
       headerShareOn: 'Sharing ON',
       headerShareOff: 'Share GPU',
+      attachFilesTooltip: 'Attach files or images (or drag & drop / Ctrl+V paste)',
+      thinkingPanelTitle: 'Syndicate AI Thinking & Reasoning',
+      dropToAttachHint: 'Drop files or images here to attach',
+      terminalExpandTooltip: 'Expand Sandboxed Terminal',
+      terminalCollapseTooltip: 'Collapse Sandboxed Terminal',
+      noVisionModelNote:
+        'Note: the active local model is text-only (pull a vision model like qwen3.5:4b / gemma4 / llava or use Auto/Net with a vision peer).',
     },
     debug: {
       title: 'Debug & Error Console',

@@ -157,6 +157,7 @@ export interface GenerateCodeOptions {
   maxTokens?: number;
   numCtx?: number;
   emitStream?: boolean;
+  images?: string[];
   onBrowserChunk?: (payload: OllamaStreamPayload) => void;
 }
 
@@ -170,6 +171,7 @@ export interface ExecuteWorkerTaskOptions {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  images?: string[];
   onChunk?: (payload: WorkerJobChunkPayload) => void;
 }
 
@@ -220,6 +222,7 @@ export async function executeWorkerTask(
     temperature = 0.2,
     maxTokens = 1024,
     numCtx,
+    images,
     onChunk,
   } = options;
 
@@ -241,6 +244,7 @@ export async function executeWorkerTask(
       temperature,
       maxTokens,
       numCtx: resolvedNumCtx,
+      images: images && images.length > 0 ? images : null,
     });
   }
 
@@ -266,6 +270,7 @@ export async function executeWorkerTask(
       stream: true,
       think: false,
       keep_alive: -1,
+      ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
         top_p: 0.9,
@@ -431,6 +436,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     maxTokens = 1024,
     numCtx,
     emitStream = true,
+    images,
     onBrowserChunk,
   } = options;
 
@@ -445,6 +451,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       maxTokens,
       numCtx: numCtx ?? null,
       emitStream,
+      images: images && images.length > 0 ? images : null,
     });
   }
 
@@ -469,6 +476,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       stream: true,
       think: false,
       keep_alive: '10m',
+      ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
         top_p: 0.9,

@@ -1,34 +1,36 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Bot,
   CheckCircle2,
   Code2,
   Cpu,
+  FileText,
   Globe,
+  Image as ImageIcon,
   Loader2,
   Lock,
+  Paperclip,
   Play,
   Repeat,
   Send,
   Shield,
+  Sparkles,
   Square,
-  Terminal,
   Trash2,
   User,
-  Wand2,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
 import { useAppStore } from '../../store/useAppStore';
-import { CommandOutputResult, DeepLoopLevel, RoutingMode } from '../../types';
+import { ChatAttachment, DeepLoopLevel, RoutingMode } from '../../types';
+import { isVisionCapableModel, readChatAttachments } from '../../utils/attachments';
 import {
   buildModelAvailabilityOptions,
   formatModelOptionLabel,
 } from '../../utils/modelAvailability';
-import { extractTerminalErrors, TerminalErrorItem } from '../../utils/terminalErrors';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -53,6 +55,49 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   });
 }
 
+function formatBytesCompact(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+const AttachmentMessageChips: React.FC<{ attachments?: ChatAttachment[] }> = ({
+  attachments,
+}) => {
+  if (!attachments || attachments.length === 0) return null;
+  return (
+    <div className="mb-1.5 flex flex-wrap gap-1.5">
+      {attachments.map((att) =>
+        att.kind === 'image' && att.previewUrl ? (
+          <div
+            key={att.id}
+            className="group relative overflow-hidden rounded-md border border-cyan-500/35 bg-slate-900"
+            title={`${att.name} (${formatBytesCompact(att.sizeBytes)})`}
+          >
+            <img
+              src={att.previewUrl}
+              alt={att.name}
+              className="h-14 w-14 object-cover"
+            />
+            <span className="block max-w-[56px] truncate bg-slate-950/85 px-1 py-0.5 font-mono text-[8px] text-slate-300">
+              {att.name}
+            </span>
+          </div>
+        ) : (
+          <span
+            key={att.id}
+            className="inline-flex max-w-[180px] items-center gap-1 rounded border border-cyan-500/30 bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200"
+            title={`${att.name} (${formatBytesCompact(att.sizeBytes)})`}
+          >
+            <FileText className="h-3 w-3 shrink-0 text-cyan-400" />
+            <span className="truncate">{att.name}</span>
+          </span>
+        )
+      )}
+    </div>
+  );
+};
+
 export const AgentChatTerminalPane: React.FC = () => {
   const {
     language,
@@ -71,7 +116,6 @@ export const AgentChatTerminalPane: React.FC = () => {
     streamingContent,
     agentPermissionMode,
     agentMessages,
-    agentTerminalHistory,
     agentIsBusy,
     agentStatusText,
     agentStreamingText,
@@ -84,7 +128,6 @@ export const AgentChatTerminalPane: React.FC = () => {
     stopGeneration,
     proceedAgentPlan,
     cancelAgentPlan,
-    runAgentTerminalCommand,
     refreshLeaderboard,
     clearAgentChat,
     clearChat,
@@ -94,9 +137,12 @@ export const AgentChatTerminalPane: React.FC = () => {
   const tc = TRANSLATIONS[language].chat;
 
   const [chatInput, setChatInput] = useState('');
-  const [cmdInput, setCmdInput] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const [attachWarnings, setAttachWarnings] = useState<string[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
   const chatEndRef = useRef<HTMLDivElement>(null);
-  const terminalEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const lastModelRefreshRef = useRef<number>(0);
 
   const isBusy = agentIsBusy || isGenerating;
@@ -112,19 +158,6 @@ export const AgentChatTerminalPane: React.FC = () => {
     streamingContent,
     loopProgress,
   ]);
-
-  useEffect(() => {
-    terminalEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [agentTerminalHistory]);
-
-  const totalTerminalErrors = useMemo(
-    () =>
-      agentTerminalHistory.reduce(
-        (sum, item) => sum + extractTerminalErrors(item).length,
-        0
-      ),
-    [agentTerminalHistory]
-  );
 
   const modelOptions = buildModelAvailabilityOptions({
     selectedModel,
@@ -148,12 +181,78 @@ export const AgentChatTerminalPane: React.FC = () => {
     ? formatModelOptionLabel(activeModelOption, modelLabels)
     : selectedModel;
 
+  const hasAttachedImages = pendingAttachments.some((a) => a.kind === 'image');
+  const hasAnyVisionAvailable = useMemo(() => {
+    if (isVisionCapableModel(selectedModel)) return true;
+    if (models.some((m) => isVisionCapableModel(m.name))) return true;
+    if (
+      routingMode !== 'local' &&
+      leaderboard.some(
+        (w) =>
+          w.nodeId !== nodeId &&
+          w.isOnline &&
+          w.isSharing &&
+          w.workerReady &&
+          (w.models || []).some((m) => isVisionCapableModel(m))
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }, [selectedModel, models, routingMode, leaderboard, nodeId]);
+
   const handleModelDropdownRefresh = () => {
     const now = Date.now();
     if (now - lastModelRefreshRef.current >= 3000) {
       lastModelRefreshRef.current = now;
       void refreshLeaderboard();
     }
+  };
+
+  const handleIncomingFiles = async (fileList: FileList | File[]) => {
+    if (isBusy) return;
+    const { attachments, warnings } = await readChatAttachments(
+      fileList,
+      pendingAttachments.length
+    );
+    if (attachments.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...attachments]);
+    }
+    if (warnings.length > 0) {
+      setAttachWarnings(warnings);
+      window.setTimeout(() => setAttachWarnings([]), 4500);
+    } else {
+      setAttachWarnings([]);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (isBusy) return;
+    const files: File[] = [];
+    for (const item of Array.from(e.clipboardData?.items || [])) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void handleIncomingFiles(files);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFiles(false);
+    if (isBusy) return;
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      void handleIncomingFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleRemoveAttachment = (attId: string) => {
+    setPendingAttachments((prev) => prev.filter((a) => a.id !== attId));
   };
 
   const routingOptions: Array<{ value: RoutingMode; label: string }> = [
@@ -189,30 +288,13 @@ export const AgentChatTerminalPane: React.FC = () => {
 
   const handleChatSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!chatInput.trim() || isBusy) return;
+    if ((!chatInput.trim() && pendingAttachments.length === 0) || isBusy) return;
     const text = chatInput;
+    const attachmentsToSend = pendingAttachments;
     setChatInput('');
-    await sendAgentPrompt(text);
-  };
-
-  const handleTerminalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cmdInput.trim()) return;
-    const cmd = cmdInput;
-    setCmdInput('');
-    await runAgentTerminalCommand(cmd);
-  };
-
-  const handleFixTerminalError = async (
-    cmdItem: CommandOutputResult,
-    errItem: TerminalErrorItem
-  ) => {
-    if (isBusy) return;
-    const fixPrompt =
-      language === 'en'
-        ? `Diagnose and fix this error produced while running \`${cmdItem.command}\` (exit ${cmdItem.exitCode}):\n\n\`\`\`text\n${errItem.fullBlock}\n\`\`\``
-        : `Analizza e risolvi questo errore emerso eseguendo \`${cmdItem.command}\` (exit ${cmdItem.exitCode}):\n\n\`\`\`text\n${errItem.fullBlock}\n\`\`\``;
-    await sendAgentPrompt(fixPrompt);
+    setPendingAttachments([]);
+    setAttachWarnings([]);
+    await sendAgentPrompt(text, attachmentsToSend);
   };
 
   const handleClearActiveChat = () => {
@@ -224,9 +306,9 @@ export const AgentChatTerminalPane: React.FC = () => {
   };
 
   return (
-    <aside className="flex h-full flex-col border-l border-slate-800/80 bg-slate-900/65">
+    <aside className="flex h-full min-h-0 flex-col border-l border-slate-800/80 bg-slate-900/65">
       {/* Header Chat Unificata */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-500/20 text-violet-300">
             <Bot className="h-3.5 w-3.5" />
@@ -259,7 +341,7 @@ export const AgentChatTerminalPane: React.FC = () => {
       </div>
 
       {/* Controlli Modello + Routing (Local/Auto/Net/Swarm) + Deep Loop + Permessi */}
-      <div className="space-y-1.5 border-b border-slate-800/60 bg-slate-950/50 px-3 py-2 text-[11px]">
+      <div className="shrink-0 space-y-1.5 border-b border-slate-800/60 bg-slate-950/50 px-3 py-2 text-[11px]">
         <div className="flex items-center gap-2">
           <Cpu className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
           <select
@@ -379,8 +461,8 @@ export const AgentChatTerminalPane: React.FC = () => {
         )}
       </div>
 
-      {/* Stream Chat unificato: Scratchpad libero o Agent su Progetto */}
-      <div className="min-h-0 flex-[1.35] space-y-2 overflow-y-auto px-2.5 py-2">
+      {/* Area Chat & Syndicate AI Thinking espansa su tutto lo spazio recuperato */}
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5">
         {!hasProject ? (
           <>
             {messages.map((msg) => {
@@ -403,9 +485,15 @@ export const AgentChatTerminalPane: React.FC = () => {
                       <Bot className="h-3 w-3 text-violet-300" />
                     )}
                     <span className="font-semibold">
-                      {isUser ? t.youLabel : msg.model ? `Syndicate (${msg.model})` : 'Syndicate AI'}
+                      {isUser
+                        ? t.youLabel
+                        : msg.model
+                          ? `Syndicate (${msg.model})`
+                          : 'Syndicate AI'}
                     </span>
                   </div>
+
+                  {isUser && <AttachmentMessageChips attachments={msg.attachments} />}
 
                   {(isUser || msg.isError || !msg.codeBlocks || msg.codeBlocks.length === 0) && (
                     <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
@@ -501,13 +589,11 @@ export const AgentChatTerminalPane: React.FC = () => {
             })}
 
             {isGenerating && (
-              <div className="space-y-1.5 rounded-lg border border-cyan-500/30 bg-slate-900/80 p-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200">
-                    <Loader2 className="h-3 w-3 animate-spin text-violet-300" />
-                    {loopProgress
-                      ? `${tc.passLabel(loopProgress.pass, loopProgress.maxPasses)} • ${activePhaseText}`
-                      : activePhaseText}
+              <div className="space-y-2 rounded-lg border border-cyan-500/35 bg-slate-950/85 p-2.5 text-xs shadow-sm">
+                <div className="flex items-center justify-between gap-1.5 text-[10px] font-semibold text-violet-300">
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="h-3 w-3 text-violet-300" />
+                    {t.thinkingPanelTitle}
                   </span>
                   {loopProgress?.e2eEncrypted && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
@@ -515,15 +601,24 @@ export const AgentChatTerminalPane: React.FC = () => {
                       {tc.e2eBadge}
                     </span>
                   )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200">
+                    <Loader2 className="h-3 w-3 animate-spin text-violet-300" />
+                    {loopProgress
+                      ? `${tc.passLabel(loopProgress.pass, loopProgress.maxPasses)} • ${activePhaseText}`
+                      : activePhaseText}
+                  </span>
                   {loopProgress?.taskHash && (
-                    <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] text-violet-300">
+                    <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-violet-300">
                       #{loopProgress.taskHash}
                     </span>
                   )}
                 </div>
 
                 {loopProgress?.swarmBranches && loopProgress.swarmBranches.length > 0 && (
-                  <div className="space-y-1 rounded bg-slate-950/80 p-2 font-mono text-[10px]">
+                  <div className="space-y-1 rounded bg-slate-900/90 p-2 font-mono text-[10px]">
                     {loopProgress.swarmBranches.map((b) => (
                       <div key={b.subtaskId} className="flex items-center justify-between gap-2">
                         <span className="truncate text-slate-300">
@@ -545,6 +640,12 @@ export const AgentChatTerminalPane: React.FC = () => {
                   {tc.generatingWith} <strong className="text-cyan-300">{selectedModel}</strong>
                   {streamingContent ? ` • ${streamingContent.length} ch` : ''}
                 </p>
+
+                {streamingContent && (
+                  <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-800/80 bg-[#050811] p-2 font-mono text-[10px] text-slate-300">
+                    {streamingContent.slice(-1400)}
+                  </pre>
+                )}
               </div>
             )}
 
@@ -613,6 +714,8 @@ export const AgentChatTerminalPane: React.FC = () => {
                   </span>
                 </div>
 
+                {msg.role === 'user' && <AttachmentMessageChips attachments={msg.attachments} />}
+
                 <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
                   {renderInlineMarkdown(msg.content)}
                 </div>
@@ -677,14 +780,20 @@ export const AgentChatTerminalPane: React.FC = () => {
             ))}
 
             {agentStatusText && (
-              <div className="space-y-1.5 rounded border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-2 text-[11px] text-cyan-200">
+              <div className="space-y-2 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-2.5 text-[11px] text-cyan-200">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-violet-200">
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="h-3 w-3 text-violet-300" />
+                    {t.thinkingPanelTitle}
+                  </span>
+                </div>
                 <div className="flex items-center gap-2">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-300" />
                   <span className="font-medium">{agentStatusText}</span>
                 </div>
                 {agentStreamingText && (
-                  <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-950/80 p-1.5 font-mono text-[10px] text-slate-300">
-                    {agentStreamingText.slice(-900)}
+                  <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-800/80 bg-slate-950/90 p-2 font-mono text-[10px] text-slate-300">
+                    {agentStreamingText.slice(-1800)}
                   </pre>
                 )}
               </div>
@@ -694,160 +803,153 @@ export const AgentChatTerminalPane: React.FC = () => {
         <div ref={chatEndRef} />
       </div>
 
-      {/* Input Prompt + Stop/Send */}
+      {/* Finestra di dialogo ancorata in basso in stile Google Antigravity + Upload File & Immagini */}
       <form
         onSubmit={(e) => void handleChatSubmit(e)}
-        className="border-t border-slate-800/80 bg-slate-950/60 p-2"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingFiles(true);
+        }}
+        onDragLeave={() => setIsDraggingFiles(false)}
+        onDrop={handleDrop}
+        className="mt-auto shrink-0 border-t border-slate-800/80 bg-[#070b14] p-2.5"
       >
-        <div className="flex items-end gap-1.5">
-          <textarea
-            rows={2}
-            value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleChatSubmit();
-              }
-            }}
-            placeholder={hasProject ? t.chatPlaceholderReady : tc.placeholderReady}
-            disabled={isBusy}
-            className="min-w-0 flex-1 resize-none rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500 disabled:opacity-50"
-          />
-          {isBusy ? (
-            <button
-              type="button"
-              onClick={() => void stopGeneration()}
-              title={tc.stop}
-              className="rounded-md bg-rose-500/25 p-2 text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/35"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              disabled={!chatInput.trim()}
-              className="rounded-md bg-cyan-500 p-2 text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
-            >
-              <Send className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </form>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/*,.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.hpp,.css,.scss,.html,.xml,.yaml,.yml,.toml,.sh,.sql,.log,.env"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              void handleIncomingFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
 
-      {/* Mini-Terminale Sandbox (Whitelist) */}
-      <div className="flex min-h-0 flex-[2.65] flex-col border-t border-slate-800 bg-[#050811]">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/80 px-2.5 py-1.5">
-          <div className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
-            <Terminal className="h-3 w-3" />
-            <span>{t.terminalTitle}</span>
-            {totalTerminalErrors > 0 && (
-              <span className="rounded bg-rose-500/25 px-1 text-[9px] font-bold text-rose-300">
-                {totalTerminalErrors}
-              </span>
-            )}
+        {attachWarnings.length > 0 && (
+          <div className="mb-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+            {attachWarnings.join(' • ')}
           </div>
+        )}
 
-          <span className="truncate font-mono text-[9px] text-slate-500">
-            {t.terminalWhitelistNote}
-          </span>
-        </div>
+        {hasAttachedImages && !hasAnyVisionAvailable && (
+          <div className="mb-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+            {t.noVisionModelNote}
+          </div>
+        )}
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5 font-mono text-[11px]">
-              {agentTerminalHistory.length === 0 ? (
-                <p className="text-slate-500">{t.terminalEmpty}</p>
-              ) : (
-                agentTerminalHistory.map((item, idx) => {
-                  const detectedErrors = extractTerminalErrors(item);
-                  return (
-                    <div key={`${item.timestamp}-${idx}`} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-cyan-300">$ {item.command}</span>
-                        <span
-                          className={`rounded px-1 text-[9px] font-bold ${
-                            item.success
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-rose-500/20 text-rose-300'
-                          }`}
-                        >
-                          {item.exitCode} ({item.durationMs}ms)
-                        </span>
-                      </div>
-                      {item.stdout && (
-                        <pre className="whitespace-pre-wrap break-words text-slate-200">
-                          {item.stdout}
-                        </pre>
-                      )}
-                      {item.stderr && (
-                        <pre className="whitespace-pre-wrap break-words text-rose-300">
-                          {item.stderr}
-                        </pre>
-                      )}
-
-                      {detectedErrors.length > 0 && (
-                        <div className="mt-1 space-y-1 rounded border border-rose-500/35 bg-rose-950/25 p-1.5 font-sans">
-                          <div className="flex items-center gap-1 text-[10px] font-semibold text-rose-300">
-                            <AlertCircle className="h-3 w-3 shrink-0" />
-                            <span>{t.terminalErrorsHeader}</span>
-                          </div>
-                          <div className="space-y-1">
-                            {detectedErrors.map((errItem) => (
-                              <button
-                                key={errItem.id}
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleFixTerminalError(item, errItem)}
-                                className="flex w-full items-center justify-between gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-left transition hover:border-rose-400 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-                                title={errItem.fullBlock}
-                              >
-                                <div className="min-w-0 flex-1 overflow-hidden">
-                                  {errItem.location && (
-                                    <span className="mb-0.5 inline-block rounded bg-slate-900 px-1 py-0.5 font-mono text-[9px] text-amber-300">
-                                      {errItem.location}
-                                    </span>
-                                  )}
-                                  <span className="block truncate font-mono text-[10px] text-rose-100">
-                                    {errItem.headline}
-                                  </span>
-                                </div>
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-violet-500/25 px-1.5 py-0.5 text-[9px] font-bold text-violet-200">
-                                  <Wand2 className="h-2.5 w-2.5" />
-                                  {t.fixErrorWithAi}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+        <div
+          className={`flex flex-col rounded-xl border bg-slate-900/95 transition ${
+            isDraggingFiles
+              ? 'border-cyan-400 ring-2 ring-cyan-500/30'
+              : 'border-slate-700/90 focus-within:border-cyan-500/80'
+          }`}
+        >
+          {pendingAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-b border-slate-800/80 px-2.5 py-2">
+              {pendingAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="group relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/90 px-2 py-1 text-[10px] text-slate-200"
+                >
+                  {att.kind === 'image' && att.previewUrl ? (
+                    <img
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="h-7 w-7 rounded object-cover"
+                    />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  )}
+                  <div className="max-w-[120px] leading-tight">
+                    <div className="truncate font-mono text-[10px]">{att.name}</div>
+                    <div className="font-mono text-[8px] text-slate-500">
+                      {formatBytesCompact(att.sizeBytes)}
                     </div>
-                  );
-                })
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveAttachment(att.id)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {isDraggingFiles ? (
+            <div className="px-3 py-4 text-center text-xs font-medium text-cyan-300">
+              {t.dropToAttachHint}
+            </div>
+          ) : (
+            <textarea
+              rows={3}
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleChatSubmit();
+                }
+              }}
+              placeholder={hasProject ? t.chatPlaceholderReady : tc.placeholderReady}
+              disabled={isBusy}
+              className="w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-xs text-slate-100 outline-none placeholder:text-slate-500 disabled:opacity-50"
+            />
+          )}
+
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => fileInputRef.current?.click()}
+                title={t.attachFilesTooltip}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-[10px] font-medium text-slate-200 transition hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-45"
+              >
+                <Paperclip className="h-3 w-3 text-cyan-300" />
+                <ImageIcon className="h-3 w-3 text-violet-300" />
+                <span>+</span>
+              </button>
+              {pendingAttachments.length > 0 && (
+                <span className="font-mono text-[10px] text-cyan-300">
+                  {pendingAttachments.length}/6
+                </span>
               )}
-              <div ref={terminalEndRef} />
             </div>
 
-            <form
-              onSubmit={(e) => void handleTerminalSubmit(e)}
-              className="flex items-center gap-1.5 border-t border-slate-800/80 px-2.5 py-1.5"
-            >
-              <span className="font-mono text-xs font-bold text-emerald-400">$</span>
-              <input
-                type="text"
-                value={cmdInput}
-                onChange={(e) => setCmdInput(e.target.value)}
-                placeholder={hasProject ? 'npm test' : t.terminalDisabledPlaceholder}
-                disabled={!hasProject}
-                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-slate-100 outline-none placeholder:text-slate-600"
-              />
-              <button
-                type="submit"
-                disabled={!hasProject || !cmdInput.trim()}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
-              >
-                Run
-              </button>
-            </form>
-      </div>
+            <div className="flex items-center gap-2">
+              <span className="hidden text-[9px] text-slate-500 sm:inline">
+                {tc.shiftEnterHint}
+              </span>
+              {isBusy ? (
+                <button
+                  type="button"
+                  onClick={() => void stopGeneration()}
+                  title={tc.stop}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-500/25 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/35"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>{tc.stop}</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!chatInput.trim() && pendingAttachments.length === 0}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
+                >
+                  <Send className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </form>
     </aside>
   );
 };
