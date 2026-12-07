@@ -147,6 +147,11 @@ export interface TranslationDict {
     activeJobsLabel: string;
     workerReadyBadge: (count: number) => string;
     workerBusyBadge: (count: number) => string;
+    liveTasksTitle: string;
+    liveTasksEmpty: string;
+    liveTasksYourTask: string;
+    liveTasksPeerTask: string;
+    liveTasksWaitingTokens: string;
     settlementsTitle: string;
     settlementsEmpty: string;
     settlementEarned: string;
@@ -525,6 +530,11 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       activeJobsLabel: 'Job remoti attivi',
       workerReadyBadge: (count) => `Worker pronto • ${count} modelli`,
       workerBusyBadge: (count) => `${count} job in esecuzione`,
+      liveTasksTitle: 'Nodi al lavoro in diretta',
+      liveTasksEmpty: 'Nessun nodo remoto impegnato ora. Lancia un task in Rete, Auto o Swarm per monitorarlo live.',
+      liveTasksYourTask: 'Tuo task',
+      liveTasksPeerTask: 'Rete',
+      liveTasksWaitingTokens: 'Avvio modello / attesa primi token…',
       settlementsTitle: 'Task & Accrediti Live',
       settlementsEmpty: 'Nessun task distribuito completato finora.',
       settlementEarned: 'Ricevuti',
@@ -972,6 +982,11 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       activeJobsLabel: 'Active remote jobs',
       workerReadyBadge: (count) => `Worker ready • ${count} models`,
       workerBusyBadge: (count) => `${count} running job(s)`,
+      liveTasksTitle: 'Live Workers on Tasks',
+      liveTasksEmpty: 'No remote worker is busy right now. Run a task in Net, Auto, or Swarm to track it live.',
+      liveTasksYourTask: 'Your task',
+      liveTasksPeerTask: 'Peer',
+      liveTasksWaitingTokens: 'Warming model / awaiting tokens…',
       settlementsTitle: 'Live Tasks & Settlements',
       settlementsEmpty: 'No distributed tasks settled yet.',
       settlementEarned: 'Earned',

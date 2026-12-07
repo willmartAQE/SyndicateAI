@@ -1196,6 +1196,31 @@ function getNetworkStats(now = Date.now()) {
   };
 }
 
+function getActiveJobsSnapshot() {
+  const jobs = [];
+  for (const job of activeJobs.values()) {
+    jobs.push({
+      jobId: job.jobId,
+      requesterNodeId: job.requesterNodeId,
+      workerNodeId: job.workerNodeId,
+      workerName: job.workerName || job.workerNodeId,
+      workerTier: job.workerTier || 'C',
+      model: job.model,
+      phase: job.phase || 'draft',
+      swarmId: job.swarmId || null,
+      subtaskId: job.subtaskId || null,
+      subtaskLabel: job.subtaskLabel || null,
+      state: job.state || 'running',
+      startedAt: job.startedAt,
+      lastChunkAt: job.lastChunkAt || null,
+      chunksReceived: Number(job.chunksReceived || 0),
+      charsReceived: Number(job.charsReceived || 0),
+      e2e: Boolean(job.e2e),
+    });
+  }
+  return jobs;
+}
+
 function getNodeCreditBreakdown(nodeRow) {
   const summary = stmtNodeSettlementSummary.get({ nodeId: nodeRow.id });
   return {
@@ -1298,10 +1323,32 @@ const wsPresenceTimer = setInterval(() => {
   }
 }, 10_000);
 
+// Finche' ci sono job attivi, invia telemetria live leggera (solo snapshot activeJobs, nessuna query SQLite)
+const wsActiveJobsTimer = setInterval(() => {
+  if (activeJobs.size === 0 || wss.clients.size === 0) return;
+  broadcastActiveJobsUpdate();
+}, 1500);
+
 server.on('close', () => {
   clearInterval(wsKeepaliveTimer);
   clearInterval(wsPresenceTimer);
+  clearInterval(wsActiveJobsTimer);
 });
+
+function broadcastActiveJobsUpdate() {
+  if (wss.clients.size === 0) return;
+  const payload = JSON.stringify({
+    type: 'active-jobs-update',
+    activeRemoteJobs: activeJobs.size,
+    activeJobs: getActiveJobsSnapshot(),
+    timestamp: Date.now(),
+  });
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      client.send(payload);
+    }
+  }
+}
 
 /**
  * Invia in broadcast gli aggiornamenti di stato rete ai client connessi via WebSocket.
@@ -1317,6 +1364,7 @@ function broadcastNetworkUpdate(eventType = 'network-update') {
     leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
     networkModels: getNetworkModels(),
     recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
+    activeJobs: getActiveJobsSnapshot(),
     timestamp: now,
   });
 
@@ -1373,6 +1421,8 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
     requesterNodeId: swarm.requesterNodeId,
     workerWs: selected.worker.ws,
     workerNodeId: selected.worker.nodeId,
+    workerName: selected.row.name,
+    workerTier: selected.row.tier,
     model: selected.matchedModel,
     phase: subtaskPhase,
     e2e: isE2e,
@@ -1382,10 +1432,14 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
         ? sub.requesterE2ePublicKey.trim()
         : null,
     startedAt,
+    lastChunkAt: null,
+    chunksReceived: 0,
+    charsReceived: 0,
     timeoutHandle: null,
     onTimeout: null,
   };
   activeJobs.set(jobId, swarmJob);
+  broadcastActiveJobsUpdate();
 
   const onSwarmTimeout = (timedOut) => {
     if (timedOut.state === 'running') {
@@ -1597,16 +1651,22 @@ function handleSwarmSubtaskFailure(job, code, error) {
         requesterNodeId: swarm.requesterNodeId,
         workerWs: fallback.worker.ws,
         workerNodeId: fallback.worker.nodeId,
+        workerName: fallback.row.name,
+        workerTier: fallback.row.tier,
         model: fallback.matchedModel,
         phase: meta.phase,
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
         requesterE2ePublicKey: null,
         startedAt,
+        lastChunkAt: null,
+        chunksReceived: 0,
+        charsReceived: 0,
         timeoutHandle: null,
         onTimeout: null,
       };
       activeJobs.set(newJobId, reassignedJob);
+      broadcastActiveJobsUpdate();
 
       const onSwarmTimeout = (timedOut) => {
         if (timedOut.state === 'running') {
@@ -1768,6 +1828,7 @@ wss.on('connection', (ws) => {
       leaderboard: stmtLeaderboard.all({ cutoff }).map((row) => serializeNode(row, now)),
       networkModels: getNetworkModels(),
       recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
+      activeJobs: getActiveJobsSnapshot(),
       timestamp: now,
     })
   );
@@ -1933,17 +1994,23 @@ wss.on('connection', (ws) => {
         requesterNodeId,
         workerWs: selected.worker.ws,
         workerNodeId: selected.worker.nodeId,
+        workerName: selected.row.name,
+        workerTier: selected.row.tier,
         model: selected.matchedModel,
         phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
         requesterE2ePublicKey: isE2e ? requesterE2ePublicKey : null,
         startedAt,
+        lastChunkAt: null,
+        chunksReceived: 0,
+        charsReceived: 0,
         timeoutHandle: null,
         onTimeout: null,
       };
       activeJobs.set(jobId, singleJob);
       requestIdToJobId.set(requestId, jobId);
+      broadcastActiveJobsUpdate();
 
       const onSingleTaskTimeout = (timedOut) => {
         if (timedOut.state === 'running') {
@@ -2350,9 +2417,19 @@ wss.on('connection', (ws) => {
         armRunningJobTimeout(job, job.onTimeout);
       }
 
+      const tokenStr = typeof msg.token === 'string' ? msg.token : '';
+      const approxChars = job.e2e
+        ? msg.encryptedChunk && typeof msg.encryptedChunk.ciphertext === 'string'
+          ? Math.max(1, Math.round(msg.encryptedChunk.ciphertext.length * 0.75))
+          : 0
+        : tokenStr.length;
+      job.chunksReceived = (job.chunksReceived || 0) + 1;
+      job.charsReceived = (job.charsReceived || 0) + approxChars;
+      job.lastChunkAt = Date.now();
+
       const chunkData = job.e2e
         ? { e2e: true, encryptedChunk: msg.encryptedChunk || null }
-        : { token: typeof msg.token === 'string' ? msg.token : '' };
+        : { token: tokenStr };
 
       if (job.swarmId) {
         sendWsJson(job.requesterWs, {
@@ -2878,6 +2955,7 @@ app.get('/leaderboard', (_req, res) => {
       stats,
       networkModels: getNetworkModels(),
       recentSettlements: stmtRecentSettlements.all(15).map(enrichSettlementRow),
+      activeJobs: getActiveJobsSnapshot(),
       timestamp: now,
     });
   } catch (err) {

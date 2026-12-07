@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod external_links;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -3678,7 +3679,8 @@ fn main() {
             agent::get_command_output,
             agent::build_project_context,
             agent::run_parallel_cpu_validation,
-            read_dropped_attachment
+            read_dropped_attachment,
+            external_links::fetch_external_links
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

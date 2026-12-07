@@ -257,6 +257,47 @@ export function parseAgentPlanResponse(
   };
 }
 
+const SYND_TOOL_DELIMITER_RE =
+  /<<<(?:SYND_WRITE|END_SYND_WRITE|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
+
+const SHELL_FENCE_LANGS = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'shell',
+  'console',
+  'terminal',
+  'cmd',
+  'powershell',
+  'ps1',
+]);
+
+function isValidAgentFileContent(filePath: string, content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+
+  const isSyndicatePromptOrParser = /(?:^|\/)(?:agentActions\.ts|agentPrompt\.ts)$/i.test(
+    filePath
+  );
+  if (!isSyndicatePromptOrParser && SYND_TOOL_DELIMITER_RE.test(trimmed)) {
+    return false;
+  }
+
+  const lowerPath = filePath.toLowerCase();
+  if (/(?:^|\/)package(?:-lock)?\.json$/i.test(lowerPath)) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Boolean(parsed && typeof parsed === 'object');
+    } catch {
+      return false;
+    }
+  }
+  if (lowerPath.endsWith('.json')) {
+    return trimmed.startsWith('{') || trimmed.startsWith('[');
+  }
+  return true;
+}
+
 /**
  * Estrae tutte le azioni tool (write_file, delete_file, create_directory, run_command)
  * dalla risposta Fase 2 dell'Agente, includendo un fallback su blocchi codice annotati con percorso file.
@@ -276,7 +317,7 @@ export function parseAgentToolActions(
     if (content.endsWith('\n')) {
       content = content.slice(0, -1);
     }
-    if (filePath) {
+    if (filePath && isValidAgentFileContent(filePath, content)) {
       actions.push({ type: 'write_file', path: filePath, content });
     }
   }
@@ -314,8 +355,10 @@ export function parseAgentToolActions(
     for (const match of rawText.matchAll(fenceRegex)) {
       const lang = (match[1] || '').toLowerCase();
       if (lang === 'json') continue;
+      const body = match[3] || '';
+      if (SYND_TOOL_DELIMITER_RE.test(body)) continue;
+
       let pathHint = (match[2] || '').trim().replace(/^file:\s*/i, '').replace(/^\.\//, '');
-      let body = match[3] || '';
 
       if (!pathHint) {
         const firstLine = body.split('\n')[0]?.trim() || '';
@@ -325,12 +368,17 @@ export function parseAgentToolActions(
         }
       }
 
+      if (!pathHint && SHELL_FENCE_LANGS.has(lang)) {
+        continue;
+      }
+
       if (!pathHint && plannedPaths[idx]) {
         pathHint = plannedPaths[idx];
       }
 
-      if (pathHint && body.trim().length > 0) {
-        actions.push({ type: 'write_file', path: pathHint, content: body.replace(/\n$/, '') });
+      const cleanContent = body.replace(/\n$/, '');
+      if (pathHint && isValidAgentFileContent(pathHint, cleanContent)) {
+        actions.push({ type: 'write_file', path: pathHint, content: cleanContent });
         idx += 1;
       }
     }

@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
+  ActiveNetworkJob,
   CpuValidationResult,
   EngineInstallProgress,
   EngineInstallResult,
   EngineRecommendation,
+  ExternalLinkContent,
   HardwareSpecs,
   HeartbeatPayload,
   Language,
@@ -1082,6 +1084,7 @@ export async function fetchLeaderboardFromServer(serverUrl: string): Promise<{
   stats: NetworkStats;
   networkModels?: NetworkModelInfo[];
   recentSettlements?: TaskSettlement[];
+  activeJobs?: ActiveNetworkJob[];
 }> {
   const baseUrl = serverUrl.replace(/\/+$/, '');
   const res = await fetch(`${baseUrl}/leaderboard`);
@@ -1138,6 +1141,16 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/**
+ * Legge e interpreta fino a 4 link esterni (GitHub repo/blob/tree/gist/issue, JSON, Markdown o HTML) tramite backend Rust.
+ */
+export async function fetchExternalLinks(urls: string[]): Promise<ExternalLinkContent[]> {
+  if (!isTauriRuntime() || urls.length === 0) {
+    return [];
+  }
+  return invoke<ExternalLinkContent[]>('fetch_external_links', { urls });
 }
 
 // ============================================================================

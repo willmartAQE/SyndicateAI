@@ -1,0 +1,1013 @@
+use futures_util::future::join_all;
+use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::{redirect, Client, Url};
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
+
+const MAX_EXTERNAL_URLS: usize = 4;
+const MAX_DOWNLOAD_BYTES: usize = 512 * 1024;
+const MAX_CONTENT_CHARS: usize = 10_000;
+const LINK_REQUEST_TIMEOUT_SECS: u64 = 12;
+const LINK_USER_AGENT: &str = "SyndicateAI-LinkReader/1.0 (+https://github.com/willmartAQE/SyndicateAI)";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLinkContent {
+    pub url: String,
+    pub resolved_url: String,
+    pub kind: String,
+    pub title: String,
+    pub content: String,
+    pub truncated: bool,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitHubTarget {
+    Repo { owner: String, repo: String },
+    Blob { owner: String, repo: String, tail: String },
+    Tree { owner: String, repo: String, ref_and_path: Vec<String> },
+    IssueOrPr { owner: String, repo: String, number: String },
+    Gist { gist_id: String },
+}
+
+fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // CGNAT 100.64.0.0/10
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+}
+
+fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_disallowed_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // Unique local fc00::/7
+        || (seg0 & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_disallowed_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_ipv6(v6),
+    }
+}
+
+/// Verifica che l'URL sia HTTP/HTTPS pubblico valido (blocca localhost, IP privati e credenziali inline).
+pub fn validate_external_url(raw_url: &str) -> Result<Url, String> {
+    let trimmed = raw_url.trim();
+    let url = Url::parse(trimmed).map_err(|e| format!("URL non valido: {}", e))?;
+
+    match url.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(format!("Schema URL non supportato ({}).", other));
+        }
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URL con credenziali incorporate non consentito.".to_string());
+    }
+
+    let host = url
+        .host_str()
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "Host mancante nell'URL.".to_string())?;
+
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "metadata.google.internal"
+    {
+        return Err(format!("Host locale/privato non consentito ({}).", host));
+    }
+
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err(format!("Indirizzo IP privato/locale non consentito ({}).", host));
+        }
+    }
+
+    Ok(url)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let end_byte = text
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    (format!("{}\n... [contenuto troncato]", &text[..end_byte]), true)
+}
+
+fn parse_github_target(url: &Url) -> Option<GitHubTarget> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let segments: Vec<String> = url
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+
+    if host == "gist.github.com" {
+        if segments.len() >= 2 {
+            return Some(GitHubTarget::Gist {
+                gist_id: segments[1].clone(),
+            });
+        }
+        if segments.len() == 1 {
+            return Some(GitHubTarget::Gist {
+                gist_id: segments[0].clone(),
+            });
+        }
+        return None;
+    }
+
+    if host != "github.com" && host != "www.github.com" {
+        return None;
+    }
+
+    if segments.len() < 2 {
+        return None;
+    }
+
+    let owner = segments[0].clone();
+    // Ignora rotte speciali GitHub non-repo
+    const NON_REPO_PREFIXES: &[&str] = &[
+        "topics",
+        "search",
+        "explore",
+        "marketplace",
+        "sponsors",
+        "settings",
+        "orgs",
+        "features",
+        "pricing",
+        "about",
+        "login",
+        "signup",
+        "notifications",
+    ];
+    if NON_REPO_PREFIXES.contains(&owner.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+
+    let repo = segments[1].trim_end_matches(".git").to_string();
+    if repo.is_empty() {
+        return None;
+    }
+
+    if segments.len() == 2 {
+        return Some(GitHubTarget::Repo { owner, repo });
+    }
+
+    match segments[2].as_str() {
+        "blob" if segments.len() >= 5 => Some(GitHubTarget::Blob {
+            owner,
+            repo,
+            tail: segments[3..].join("/"),
+        }),
+        "tree" if segments.len() >= 4 => Some(GitHubTarget::Tree {
+            owner,
+            repo,
+            ref_and_path: segments[3..].to_vec(),
+        }),
+        "issues" | "pull" if segments.len() >= 4 => Some(GitHubTarget::IssueOrPr {
+            owner,
+            repo,
+            number: segments[3].clone(),
+        }),
+        _ => Some(GitHubTarget::Repo { owner, repo }),
+    }
+}
+
+async fn read_limited_text(resp: reqwest::Response) -> Result<String, String> {
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+
+    while let Some(chunk_res) = futures_util::StreamExt::next(&mut stream).await {
+        let chunk = chunk_res.map_err(|e| format!("Errore lettura risposta HTTP: {}", e))?;
+        let remaining = MAX_DOWNLOAD_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= MAX_DOWNLOAD_BYTES {
+            break;
+        }
+    }
+
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn fetch_github_json(client: &Client, api_url: &str) -> Result<serde_json::Value, String> {
+    let resp = client
+        .get(api_url)
+        .header(USER_AGENT, LINK_USER_AGENT)
+        .header(ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Richiesta GitHub API fallita: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API HTTP {}", resp.status()));
+    }
+
+    let text = read_limited_text(resp).await?;
+    serde_json::from_str(&text).map_err(|e| format!("JSON GitHub API non valido: {}", e))
+}
+
+async fn fetch_raw_text(client: &Client, url: &str) -> Result<String, String> {
+    let resp = client
+        .get(url)
+        .header(USER_AGENT, LINK_USER_AGENT)
+        .header(ACCEPT, "text/plain, text/markdown, */*;q=0.5")
+        .send()
+        .await
+        .map_err(|e| format!("Download file fallito: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let text = read_limited_text(resp).await?;
+    Ok(text)
+}
+
+async fn fetch_github_target(
+    client: &Client,
+    original_url: &str,
+    target: GitHubTarget,
+) -> Result<ExternalLinkContent, String> {
+    match target {
+        GitHubTarget::Blob { owner, repo, tail } => {
+            let raw_url = format!("https://raw.githubusercontent.com/{}/{}/{}", owner, repo, tail);
+            let raw_text = fetch_raw_text(client, &raw_url).await?;
+            let (content, truncated) = truncate_chars(raw_text.trim(), MAX_CONTENT_CHARS);
+            Ok(ExternalLinkContent {
+                url: original_url.to_string(),
+                resolved_url: raw_url,
+                kind: "github-file".to_string(),
+                title: format!("{}/{} — {}", owner, repo, tail),
+                content,
+                truncated,
+                ok: true,
+                error: None,
+            })
+        }
+
+        GitHubTarget::Gist { gist_id } => {
+            let api_url = format!("https://api.github.com/gists/{}", gist_id);
+            let json = fetch_github_json(client, &api_url).await?;
+            let desc = json
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+
+            let mut parts = Vec::new();
+            if !desc.is_empty() {
+                parts.push(format!("Description: {}", desc));
+            }
+            if let Some(files) = json.get("files").and_then(|v| v.as_object()) {
+                for (fname, fobj) in files {
+                    let body = fobj.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    parts.push(format!("--- File: {} ---\n{}", fname, body));
+                }
+            }
+            let (content, truncated) = truncate_chars(&parts.join("\n\n"), MAX_CONTENT_CHARS);
+            Ok(ExternalLinkContent {
+                url: original_url.to_string(),
+                resolved_url: api_url,
+                kind: "github-gist".to_string(),
+                title: format!("GitHub Gist {}", gist_id),
+                content,
+                truncated,
+                ok: true,
+                error: None,
+            })
+        }
+
+        GitHubTarget::IssueOrPr {
+            owner,
+            repo,
+            number,
+        } => {
+            let api_url = format!(
+                "https://api.github.com/repos/{}/{}/issues/{}",
+                owner, repo, number
+            );
+            let json = fetch_github_json(client, &api_url).await?;
+            let issue_title = json
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Issue / PR");
+            let state = json
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let body = json
+                .get("body")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let combined = format!("Title: {} [{}]\n\n{}", issue_title, state, body);
+            let (content, truncated) = truncate_chars(&combined, MAX_CONTENT_CHARS);
+            Ok(ExternalLinkContent {
+                url: original_url.to_string(),
+                resolved_url: api_url,
+                kind: "github-issue".to_string(),
+                title: format!("{}/{} #{}: {}", owner, repo, number, issue_title),
+                content,
+                truncated,
+                ok: true,
+                error: None,
+            })
+        }
+
+        GitHubTarget::Tree {
+            owner,
+            repo,
+            ref_and_path,
+        } => {
+            let branch = ref_and_path
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "HEAD".to_string());
+            let sub_path = if ref_and_path.len() > 1 {
+                ref_and_path[1..].join("/")
+            } else {
+                String::new()
+            };
+            let api_url = if sub_path.is_empty() {
+                format!(
+                    "https://api.github.com/repos/{}/{}/contents?ref={}",
+                    owner, repo, branch
+                )
+            } else {
+                format!(
+                    "https://api.github.com/repos/{}/{}/contents/{}?ref={}",
+                    owner, repo, sub_path, branch
+                )
+            };
+
+            let items = fetch_github_json(client, &api_url).await?;
+            let mut entries = Vec::new();
+            if let Some(arr) = items.as_array() {
+                for item in arr.iter().take(60) {
+                    let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("file");
+                    let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                    let icon = if kind == "dir" { "[dir]" } else { "[file]" };
+                    entries.push(format!("{} {}", icon, path));
+                }
+            }
+
+            // Se nella directory c'e' un README, proviamo a leggerlo
+            let readme_path = if sub_path.is_empty() {
+                "README.md".to_string()
+            } else {
+                format!("{}/README.md", sub_path)
+            };
+            let raw_readme_url = format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                owner, repo, branch, readme_path
+            );
+            let mut sections = vec![format!(
+                "Directory `{}` (branch `{}`):\n{}",
+                if sub_path.is_empty() { "/" } else { &sub_path },
+                branch,
+                entries.join("\n")
+            )];
+            if let Ok(readme) = fetch_raw_text(client, &raw_readme_url).await {
+                if !readme.trim().is_empty() {
+                    sections.push(format!("--- {} ---\n{}", readme_path, readme.trim()));
+                }
+            }
+
+            let (content, truncated) = truncate_chars(&sections.join("\n\n"), MAX_CONTENT_CHARS);
+            Ok(ExternalLinkContent {
+                url: original_url.to_string(),
+                resolved_url: api_url,
+                kind: "github-tree".to_string(),
+                title: format!(
+                    "{}/{} ({})",
+                    owner,
+                    repo,
+                    if sub_path.is_empty() { &branch } else { &sub_path }
+                ),
+                content,
+                truncated,
+                ok: true,
+                error: None,
+            })
+        }
+
+        GitHubTarget::Repo { owner, repo } => {
+            let repo_api = format!("https://api.github.com/repos/{}/{}", owner, repo);
+            let contents_api = format!("https://api.github.com/repos/{}/{}/contents", owner, repo);
+            let readme_api = format!("https://api.github.com/repos/{}/{}/readme", owner, repo);
+
+            let (meta_res, contents_res, readme_res) = tokio::join!(
+                fetch_github_json(client, &repo_api),
+                fetch_github_json(client, &contents_api),
+                async {
+                    let resp = client
+                        .get(&readme_api)
+                        .header(USER_AGENT, LINK_USER_AGENT)
+                        .header(ACCEPT, "application/vnd.github.raw+json")
+                        .send()
+                        .await
+                        .map_err(|e| format!("README fetch failed: {}", e))?;
+                    if !resp.status().is_success() {
+                        return Err(format!("README HTTP {}", resp.status()));
+                    }
+                    read_limited_text(resp).await
+                }
+            );
+
+            let mut default_branch = "HEAD".to_string();
+            let mut title = format!("{}/{}", owner, repo);
+            let mut sections = Vec::new();
+
+            if let Ok(meta) = meta_res {
+                let full_name = meta
+                    .get("full_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&title)
+                    .to_string();
+                let desc = meta
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let lang = meta
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown");
+                let stars = meta
+                    .get("stargazers_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(br) = meta.get("default_branch").and_then(|v| v.as_str()) {
+                    if !br.trim().is_empty() {
+                        default_branch = br.trim().to_string();
+                    }
+                }
+                title = full_name.clone();
+                sections.push(format!(
+                    "Repository: {}\nDescription: {}\nPrimary Language: {} | Default Branch: {} | Stars: {}",
+                    full_name,
+                    if desc.is_empty() { "-" } else { desc },
+                    lang,
+                    default_branch,
+                    stars
+                ));
+            }
+
+            let mut root_files = Vec::new();
+            let mut manifest_names = Vec::new();
+            if let Ok(contents) = contents_res {
+                if let Some(arr) = contents.as_array() {
+                    for item in arr.iter().take(60) {
+                        let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("file");
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let icon = if kind == "dir" { "[dir]" } else { "[file]" };
+                        root_files.push(format!("{} {}", icon, name));
+                        if kind == "file"
+                            && matches!(
+                                name,
+                                "package.json" | "Cargo.toml" | "pyproject.toml" | "go.mod"
+                            )
+                        {
+                            manifest_names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+
+            if !root_files.is_empty() {
+                sections.push(format!("Root Files:\n{}", root_files.join("\n")));
+            }
+
+            if let Some(manifest) = manifest_names.first() {
+                let raw_manifest = format!(
+                    "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                    owner, repo, default_branch, manifest
+                );
+                if let Ok(manifest_text) = fetch_raw_text(client, &raw_manifest).await {
+                    let (trimmed_manifest, _) = truncate_chars(manifest_text.trim(), 2200);
+                    sections.push(format!("--- {} ---\n{}", manifest, trimmed_manifest));
+                }
+            }
+
+            match readme_res {
+                Ok(readme) if !readme.trim().is_empty() => {
+                    sections.push(format!("--- README ---\n{}", readme.trim()));
+                }
+                _ => {
+                    let fallback_readme = format!(
+                        "https://raw.githubusercontent.com/{}/{}/{}/README.md",
+                        owner, repo, default_branch
+                    );
+                    if let Ok(readme) = fetch_raw_text(client, &fallback_readme).await {
+                        if !readme.trim().is_empty() {
+                            sections.push(format!("--- README.md ---\n{}", readme.trim()));
+                        }
+                    }
+                }
+            }
+
+            if sections.is_empty() {
+                return Err(format!(
+                    "Impossibile leggere il repository GitHub {}/{}.",
+                    owner, repo
+                ));
+            }
+
+            let (content, truncated) = truncate_chars(&sections.join("\n\n"), MAX_CONTENT_CHARS);
+            Ok(ExternalLinkContent {
+                url: original_url.to_string(),
+                resolved_url: repo_api,
+                kind: "github-repo".to_string(),
+                title,
+                content,
+                truncated,
+                ok: true,
+                error: None,
+            })
+        }
+    }
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx..];
+        if let Some(semi_idx) = after_amp[..after_amp.len().min(12)].find(';') {
+            let entity = &after_amp[..=semi_idx];
+            let replacement = match entity {
+                "&amp;" => Some("&".to_string()),
+                "&lt;" => Some("<".to_string()),
+                "&gt;" => Some(">".to_string()),
+                "&quot;" => Some("\"".to_string()),
+                "&#39;" | "&apos;" => Some("'".to_string()),
+                "&nbsp;" => Some(" ".to_string()),
+                _ if entity.starts_with("&#x") || entity.starts_with("&#X") => {
+                    let hex = &entity[3..entity.len() - 1];
+                    u32::from_str_radix(hex, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string())
+                }
+                _ if entity.starts_with("&#") => {
+                    let dec = &entity[2..entity.len() - 1];
+                    dec.parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string())
+                }
+                _ => None,
+            };
+            if let Some(rep) = replacement {
+                out.push_str(&rep);
+                rest = &after_amp[semi_idx + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &rest[amp_idx + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_tag_blocks_ci(html: &str, tag_name: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag_name);
+    let close_pat = format!("</{}>", tag_name);
+    let mut result = String::with_capacity(html.len());
+    let mut cursor = 0;
+
+    while cursor < html.len() {
+        if let Some(rel_start) = lower[cursor..].find(&open_pat) {
+            let start = cursor + rel_start;
+            let next_char = lower.as_bytes().get(start + open_pat.len()).copied();
+            let valid_tag_boundary = matches!(
+                next_char,
+                Some(b' ') | Some(b'>') | Some(b'\n') | Some(b'\r') | Some(b'\t')
+            );
+            if !valid_tag_boundary {
+                result.push_str(&html[cursor..start + open_pat.len()]);
+                cursor = start + open_pat.len();
+                continue;
+            }
+            result.push_str(&html[cursor..start]);
+            if let Some(rel_end) = lower[start..].find(&close_pat) {
+                cursor = start + rel_end + close_pat.len();
+            } else {
+                break;
+            }
+        } else {
+            result.push_str(&html[cursor..]);
+            break;
+        }
+    }
+
+    result
+}
+
+fn strip_html_comments(html: &str) -> String {
+    let mut result = String::with_capacity(html.len());
+    let mut cursor = 0;
+    while cursor < html.len() {
+        if let Some(rel_start) = html[cursor..].find("<!--") {
+            let start = cursor + rel_start;
+            result.push_str(&html[cursor..start]);
+            if let Some(rel_end) = html[start + 4..].find("-->") {
+                cursor = start + 4 + rel_end + 3;
+            } else {
+                break;
+            }
+        } else {
+            result.push_str(&html[cursor..]);
+            break;
+        }
+    }
+    result
+}
+
+/// Estrae titolo e testo leggibile da una pagina HTML rimuovendo script, stili e markup.
+pub fn extract_readable_html(html: &str) -> (String, String) {
+    let without_comments = strip_html_comments(html);
+    let mut cleaned = strip_tag_blocks_ci(&without_comments, "script");
+    for tag in ["style", "noscript", "svg"] {
+        cleaned = strip_tag_blocks_ci(&cleaned, tag);
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    let title = if let (Some(t_open), Some(t_close)) = (lower.find("<title"), lower.find("</title>")) {
+        if let Some(gt) = cleaned[t_open..].find('>') {
+            let start = t_open + gt + 1;
+            if start <= t_close {
+                decode_html_entities(cleaned[start..t_close].trim())
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    // Rimuove header/nav/footer rumorosi solo dopo aver estratto il <title>
+    for tag in ["nav", "footer"] {
+        cleaned = strip_tag_blocks_ci(&cleaned, tag);
+    }
+
+    let mut text = String::with_capacity(cleaned.len() / 2);
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+
+    for ch in cleaned.chars() {
+        if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+            continue;
+        }
+        if ch == '>' && in_tag {
+            in_tag = false;
+            let tag_lower = tag_buf
+                .trim()
+                .trim_start_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                tag_lower.as_str(),
+                "p" | "div"
+                    | "section"
+                    | "article"
+                    | "br"
+                    | "li"
+                    | "tr"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "pre"
+                    | "blockquote"
+            ) {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            } else if matches!(tag_lower.as_str(), "td" | "th") && !text.ends_with(' ') {
+                text.push(' ');
+            }
+            continue;
+        }
+        if in_tag {
+            if tag_buf.len() < 48 {
+                tag_buf.push(ch);
+            }
+        } else {
+            text.push(ch);
+        }
+    }
+
+    let decoded = decode_html_entities(&text);
+    let normalized_lines: Vec<String> = decoded
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    (
+        title.split_whitespace().collect::<Vec<_>>().join(" "),
+        normalized_lines.join("\n"),
+    )
+}
+
+async fn fetch_generic_url(client: &Client, url: &Url) -> Result<ExternalLinkContent, String> {
+    let url_str = url.as_str().to_string();
+    let resp = client
+        .get(url.clone())
+        .header(USER_AGENT, LINK_USER_AGENT)
+        .header(
+            ACCEPT,
+            "text/markdown, text/plain, application/json, text/html;q=0.9, */*;q=0.2",
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Richiesta HTTP fallita: {}", e))?;
+
+    let final_url = resp.url().to_string();
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let is_binary = content_type.starts_with("image/")
+        || content_type.starts_with("video/")
+        || content_type.starts_with("audio/")
+        || content_type.contains("application/pdf")
+        || content_type.contains("application/zip")
+        || content_type.contains("application/octet-stream");
+    if is_binary {
+        return Err(format!("Contenuto binario non testuale ({}).", content_type));
+    }
+
+    let body = read_limited_text(resp).await?;
+
+    if content_type.contains("application/json") || content_type.contains("+json") {
+        let formatted = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+            .unwrap_or(body);
+        let (content, truncated) = truncate_chars(formatted.trim(), MAX_CONTENT_CHARS);
+        return Ok(ExternalLinkContent {
+            url: url_str,
+            resolved_url: final_url,
+            kind: "json".to_string(),
+            title: url.host_str().unwrap_or("JSON API").to_string(),
+            content,
+            truncated,
+            ok: true,
+            error: None,
+        });
+    }
+
+    let looks_like_html = content_type.contains("text/html")
+        || content_type.contains("application/xhtml")
+        || body.trim_start().starts_with("<!DOCTYPE")
+        || body.trim_start().to_ascii_lowercase().starts_with("<html");
+
+    if looks_like_html {
+        let (title, extracted) = extract_readable_html(&body);
+        let (content, truncated) = truncate_chars(extracted.trim(), MAX_CONTENT_CHARS);
+        return Ok(ExternalLinkContent {
+            url: url_str,
+            resolved_url: final_url,
+            kind: "webpage".to_string(),
+            title: if title.is_empty() {
+                url.host_str().unwrap_or("Webpage").to_string()
+            } else {
+                title
+            },
+            content,
+            truncated,
+            ok: true,
+            error: None,
+        });
+    }
+
+    let kind = if url.path().to_ascii_lowercase().ends_with(".md")
+        || content_type.contains("text/markdown")
+    {
+        "markdown"
+    } else {
+        "text"
+    };
+    let (content, truncated) = truncate_chars(body.trim(), MAX_CONTENT_CHARS);
+    Ok(ExternalLinkContent {
+        url: url_str,
+        resolved_url: final_url,
+        kind: kind.to_string(),
+        title: url.path_segments().and_then(|s| s.last()).filter(|s| !s.is_empty()).unwrap_or_else(|| url.host_str().unwrap_or("Document")).to_string(),
+        content,
+        truncated,
+        ok: true,
+        error: None,
+    })
+}
+
+async fn fetch_single_external_link(client: &Client, raw_url: &str) -> ExternalLinkContent {
+    let parsed_url = match validate_external_url(raw_url) {
+        Ok(u) => u,
+        Err(err) => {
+            return ExternalLinkContent {
+                url: raw_url.to_string(),
+                resolved_url: raw_url.to_string(),
+                kind: "invalid".to_string(),
+                title: raw_url.to_string(),
+                content: String::new(),
+                truncated: false,
+                ok: false,
+                error: Some(err),
+            };
+        }
+    };
+
+    let result = if let Some(gh_target) = parse_github_target(&parsed_url) {
+        match fetch_github_target(client, raw_url, gh_target).await {
+            Ok(ok_res) => Ok(ok_res),
+            // Fallback alla lettura HTML/testo generica se la GitHub API rate-limita o non risponde
+            Err(_) => fetch_generic_url(client, &parsed_url).await,
+        }
+    } else {
+        fetch_generic_url(client, &parsed_url).await
+    };
+
+    match result {
+        Ok(res) => res,
+        Err(err) => ExternalLinkContent {
+            url: raw_url.to_string(),
+            resolved_url: raw_url.to_string(),
+            kind: "error".to_string(),
+            title: raw_url.to_string(),
+            content: String::new(),
+            truncated: false,
+            ok: false,
+            error: Some(err),
+        },
+    }
+}
+
+/// Legge in parallelo fino a 4 link esterni (GitHub repo/blob/tree/gist/issue, JSON, Markdown o HTML).
+#[tauri::command]
+pub async fn fetch_external_links(urls: Vec<String>) -> Result<Vec<ExternalLinkContent>, String> {
+    let mut unique_urls = Vec::new();
+    for raw in urls {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() && !unique_urls.contains(&trimmed) {
+            unique_urls.push(trimmed);
+            if unique_urls.len() >= MAX_EXTERNAL_URLS {
+                break;
+            }
+        }
+    }
+
+    if unique_urls.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let policy = redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Troppi redirect HTTP");
+        }
+        if let Err(err) = validate_external_url(attempt.url().as_str()) {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    });
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(LINK_REQUEST_TIMEOUT_SECS))
+        .redirect(policy)
+        .build()
+        .map_err(|e| format!("Inizializzazione client HTTP link esterni fallita: {}", e))?;
+
+    let futures = unique_urls
+        .iter()
+        .map(|u| fetch_single_external_link(&client, u));
+    Ok(join_all(futures).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_private_and_local_urls_for_ssrf_safety() {
+        assert!(validate_external_url("http://127.0.0.1:8080/test").is_err());
+        assert!(validate_external_url("http://localhost:3000").is_err());
+        assert!(validate_external_url("http://192.168.1.10/admin").is_err());
+        assert!(validate_external_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("https://user:pass@github.com/a/b").is_err());
+        assert!(validate_external_url("https://github.com/willmartAQE/SyndicateAI").is_ok());
+    }
+
+    #[test]
+    fn parses_github_repo_blob_and_tree_urls() {
+        let repo = validate_external_url("https://github.com/vercel/next.js").unwrap();
+        assert_eq!(
+            parse_github_target(&repo),
+            Some(GitHubTarget::Repo {
+                owner: "vercel".into(),
+                repo: "next.js".into(),
+            })
+        );
+
+        let blob = validate_external_url(
+            "https://github.com/vercel/next.js/blob/canary/packages/next/package.json",
+        )
+        .unwrap();
+        assert_eq!(
+            parse_github_target(&blob),
+            Some(GitHubTarget::Blob {
+                owner: "vercel".into(),
+                repo: "next.js".into(),
+                tail: "canary/packages/next/package.json".into(),
+            })
+        );
+
+        let tree =
+            validate_external_url("https://github.com/vercel/next.js/tree/canary/examples")
+                .unwrap();
+        assert_eq!(
+            parse_github_target(&tree),
+            Some(GitHubTarget::Tree {
+                owner: "vercel".into(),
+                repo: "next.js".into(),
+                ref_and_path: vec!["canary".into(), "examples".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn extracts_clean_text_from_html_stripping_scripts_and_styles() {
+        let html = r#"
+        <html>
+          <head>
+            <title>Nasdaq &amp; Docs</title>
+            <style>.hidden { display: none; }</style>
+            <script>console.log("secret_js");</script>
+          </head>
+          <body>
+            <nav><a href="/">Menu</a></nav>
+            <h1>Top 10 Stocks</h1>
+            <p>Use <code>GET /api/nasdaq</code> &mdash; fast JSON.</p>
+          </body>
+        </html>
+        "#;
+        let (title, body) = extract_readable_html(html);
+        assert_eq!(title, "Nasdaq & Docs");
+        assert!(body.contains("Top 10 Stocks"));
+        assert!(body.contains("GET /api/nasdaq"));
+        assert!(!body.contains("secret_js"));
+        assert!(!body.contains("display: none"));
+        assert!(!body.contains("Menu"));
+    }
+}
+

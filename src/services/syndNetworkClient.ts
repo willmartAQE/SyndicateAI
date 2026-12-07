@@ -1,4 +1,5 @@
 import {
+  ActiveNetworkJob,
   Language,
   LeaderboardEntry,
   NetworkModelInfo,
@@ -38,7 +39,15 @@ export interface NetworkSnapshotHandlers {
     leaderboard: LeaderboardEntry[];
     networkModels: NetworkModelInfo[];
     recentSettlements: TaskSettlement[];
+    activeJobs?: ActiveNetworkJob[];
   }) => void;
+  onActiveJobsUpdate?: (payload: {
+    activeRemoteJobs: number;
+    activeJobs: ActiveNetworkJob[];
+  }) => void;
+  onRequesterJobStarted?: (job: ActiveNetworkJob) => void;
+  onRequesterJobChunk?: (jobId: string, chunkChars: number) => void;
+  onRequesterJobEnded?: (jobId: string) => void;
   onWorkerJobsCountChange?: (activeCount: number) => void;
   onWorkerJobSettled?: (settlement?: { creditsEarned?: number }) => void;
 }
@@ -178,6 +187,8 @@ interface SealedTaskPayload {
 
 interface PendingOutboundRequest {
   requestId: string;
+  requesterNodeId: string;
+  phase: string;
   emitStream: boolean;
   e2eKeyPair?: E2eKeyPair;
   sealedPayload: SealedTaskPayload;
@@ -191,6 +202,7 @@ interface PendingOutboundRequest {
 
 interface PendingSwarmRequest {
   swarmId: string;
+  requesterNodeId: string;
   taskHash?: string;
   language: Language;
   subtaskMap: Map<
@@ -384,6 +396,7 @@ class SyndNetworkClient {
     if (!jobId) return;
     this.requesterJobKeys.delete(jobId);
     this.requesterDecryptQueues.delete(jobId);
+    this.handlers?.onRequesterJobEnded?.(jobId);
   }
 
   private failAllPending(reason: string) {
@@ -449,6 +462,8 @@ class SyndNetworkClient {
       this.activeRequestIds.add(requestId);
       this.pendingRequests.set(requestId, {
         requestId,
+        requesterNodeId: options.requesterNodeId,
+        phase: options.phase,
         emitStream: options.emitStream,
         e2eKeyPair,
         sealedPayload,
@@ -543,6 +558,7 @@ class SyndNetworkClient {
       this.activeSwarmIds.add(swarmId);
       this.pendingSwarms.set(swarmId, {
         swarmId,
+        requesterNodeId: options.requesterNodeId,
         taskHash: options.taskHash,
         language: options.language,
         subtaskMap,
@@ -607,6 +623,9 @@ class SyndNetworkClient {
       const networkModels = (msg.networkModels as NetworkModelInfo[] | undefined) || [];
       const recentSettlements =
         (msg.recentSettlements as TaskSettlement[] | undefined) || [];
+      const activeJobs = Array.isArray(msg.activeJobs)
+        ? (msg.activeJobs as ActiveNetworkJob[])
+        : undefined;
 
       if (stats && leaderboard) {
         this.handlers?.onNetworkUpdate({
@@ -614,8 +633,20 @@ class SyndNetworkClient {
           leaderboard,
           networkModels,
           recentSettlements,
+          activeJobs,
         });
       }
+      return;
+    }
+
+    if (type === 'active-jobs-update') {
+      const activeJobs = Array.isArray(msg.activeJobs)
+        ? (msg.activeJobs as ActiveNetworkJob[])
+        : [];
+      this.handlers?.onActiveJobsUpdate?.({
+        activeRemoteJobs: Number(msg.activeRemoteJobs ?? activeJobs.length),
+        activeJobs,
+      });
       return;
     }
 
@@ -765,7 +796,7 @@ class SyndNetworkClient {
       }
     }
 
-    pending.onAssigned?.({
+    const assignedInfo: RemoteTaskAssignedInfo = {
       jobId,
       workerNodeId: String(msg.workerNodeId || ''),
       workerName: String(msg.workerName || ''),
@@ -773,16 +804,33 @@ class SyndNetworkClient {
       workerTflops: Number(msg.workerTflops || 0),
       model: String(msg.model || ''),
       e2eEncrypted: isE2e,
+    };
+    this.handlers?.onRequesterJobStarted?.({
+      jobId,
+      requesterNodeId: pending.requesterNodeId,
+      workerNodeId: assignedInfo.workerNodeId,
+      workerName: assignedInfo.workerName || assignedInfo.workerNodeId,
+      workerTier: assignedInfo.workerTier,
+      model: assignedInfo.model,
+      phase: pending.phase,
+      state: 'running',
+      startedAt: Date.now(),
+      lastChunkAt: null,
+      chunksReceived: 0,
+      charsReceived: 0,
+      e2e: isE2e,
     });
+    pending.onAssigned?.(assignedInfo);
   }
 
   private handleTaskChunk(msg: Record<string, unknown>) {
     const reqId = String(msg.requestId || '');
     const pending = this.pendingRequests.get(reqId);
-    if (!pending || !pending.emitStream) return;
+    if (!pending) return;
+
+    const jobId = String(msg.jobId || pending.assignedJobId || '');
 
     if (msg.e2e === true && msg.encryptedChunk) {
-      const jobId = String(msg.jobId || pending.assignedJobId || '');
       const env = msg.encryptedChunk as EncryptedEnvelope;
       const prevQueue = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
       const nextQueue = prevQueue
@@ -795,7 +843,12 @@ class SyndNetworkClient {
             env
           );
           if (decrypted.token) {
-            pending.onChunk?.(decrypted.token);
+            if (jobId) {
+              this.handlers?.onRequesterJobChunk?.(jobId, decrypted.token.length);
+            }
+            if (pending.emitStream) {
+              pending.onChunk?.(decrypted.token);
+            }
           }
         })
         .catch(() => {});
@@ -805,7 +858,12 @@ class SyndNetworkClient {
 
     const token = typeof msg.token === 'string' ? msg.token : '';
     if (token) {
-      pending.onChunk?.(token);
+      if (jobId) {
+        this.handlers?.onRequesterJobChunk?.(jobId, token.length);
+      }
+      if (pending.emitStream) {
+        pending.onChunk?.(token);
+      }
     }
   }
 
@@ -935,6 +993,28 @@ class SyndNetworkClient {
       }
     }
 
+    for (const a of rawAssignments) {
+      const subEntry = pending.subtaskMap.get(a.subtaskId);
+      this.handlers?.onRequesterJobStarted?.({
+        jobId: a.jobId,
+        requesterNodeId: pending.requesterNodeId,
+        workerNodeId: a.workerNodeId,
+        workerName: a.workerName || a.workerNodeId,
+        workerTier: a.workerTier,
+        model: a.model,
+        phase: subEntry?.input.phase || 'swarm',
+        swarmId,
+        subtaskId: a.subtaskId,
+        subtaskLabel: a.label,
+        state: 'running',
+        startedAt: Date.now(),
+        lastChunkAt: null,
+        chunksReceived: 0,
+        charsReceived: 0,
+        e2e: isE2e,
+      });
+    }
+
     pending.onAssigned?.(
       rawAssignments.map((a) => ({
         ...a,
@@ -1005,6 +1085,25 @@ class SyndNetworkClient {
         return;
       }
     }
+
+    this.handlers?.onRequesterJobStarted?.({
+      jobId: raw.jobId,
+      requesterNodeId: pending.requesterNodeId,
+      workerNodeId: raw.workerNodeId,
+      workerName: raw.workerName || raw.workerNodeId,
+      workerTier: raw.workerTier,
+      model: raw.model,
+      phase: entry.input.phase || 'swarm',
+      swarmId,
+      subtaskId: raw.subtaskId,
+      subtaskLabel: raw.label,
+      state: 'running',
+      startedAt: Date.now(),
+      lastChunkAt: null,
+      chunksReceived: 0,
+      charsReceived: 0,
+      e2e: isE2e || pending.e2eEncrypted,
+    });
 
     pending.onSubtaskAssigned?.({
       ...raw,
@@ -1080,6 +1179,25 @@ class SyndNetworkClient {
       }
     }
 
+    this.handlers?.onRequesterJobStarted?.({
+      jobId: newJobId,
+      requesterNodeId: pending.requesterNodeId,
+      workerNodeId: String(msg.workerNodeId || ''),
+      workerName: String(msg.workerName || ''),
+      workerTier: (msg.workerTier as NodeTier) || 'C',
+      model: String(msg.model || ''),
+      phase: entry.input.phase || 'swarm',
+      swarmId,
+      subtaskId,
+      subtaskLabel: String(msg.label || entry.input.label),
+      state: 'running',
+      startedAt: Date.now(),
+      lastChunkAt: null,
+      chunksReceived: 0,
+      charsReceived: 0,
+      e2e: isE2e || pending.e2eEncrypted,
+    });
+
     pending.onSubtaskReassigned?.({
       subtaskId,
       microtaskHash:
@@ -1118,6 +1236,9 @@ class SyndNetworkClient {
           if (!aesKey) return;
           const dec = await decryptJsonPayload<{ token: string }>(aesKey, jobId, env);
           if (dec.token) {
+            if (jobId) {
+              this.handlers?.onRequesterJobChunk?.(jobId, dec.token.length);
+            }
             pending.onSubtaskChunk?.(subtaskId, dec.token);
           }
         })
@@ -1128,6 +1249,10 @@ class SyndNetworkClient {
 
     const token = typeof msg.token === 'string' ? msg.token : '';
     if (token) {
+      const jobId = String(msg.jobId || '');
+      if (jobId) {
+        this.handlers?.onRequesterJobChunk?.(jobId, token.length);
+      }
       pending.onSubtaskChunk?.(subtaskId, token);
     }
   }
@@ -1180,6 +1305,7 @@ class SyndNetworkClient {
     };
 
     pending.decryptedSubtasks.set(jobId, subResult);
+    this.handlers?.onRequesterJobEnded?.(jobId);
     pending.onSubtaskComplete?.(subResult);
   }
 

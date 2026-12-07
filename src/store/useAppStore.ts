@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   AcceptChangesResult,
+  ActiveNetworkJob,
   AgentActionPlan,
   AgentChatMessage,
   AgentFileDiff,
@@ -89,6 +90,10 @@ import {
   hasUsableCodeOrText,
 } from '../utils/codeExtractor';
 import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attachments';
+import {
+  enrichPromptWithExternalLinks,
+  extractExternalUrls,
+} from '../utils/externalLinks';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
@@ -198,6 +203,7 @@ interface AppStoreState {
   networkStats: NetworkStats;
   networkModels: NetworkModelInfo[];
   recentSettlements: TaskSettlement[];
+  activeNetworkJobs: ActiveNetworkJob[];
   activeWorkerJobs: number;
   lastHeartbeat: number | null;
   lastEarnedTick: number;
@@ -236,8 +242,16 @@ interface AppStoreState {
     stats: NetworkStats,
     leaderboard: LeaderboardEntry[],
     networkModels?: NetworkModelInfo[],
-    recentSettlements?: TaskSettlement[]
+    recentSettlements?: TaskSettlement[],
+    activeJobs?: ActiveNetworkJob[]
   ) => void;
+  applyActiveJobsSnapshot: (
+    activeJobs: ActiveNetworkJob[],
+    activeRemoteJobs?: number
+  ) => void;
+  upsertRequesterActiveJob: (job: ActiveNetworkJob) => void;
+  incrementRequesterActiveJobChunk: (jobId: string, chunkChars: number) => void;
+  removeRequesterActiveJob: (jobId: string) => void;
   setSelectedModel: (model: string) => void;
   setSettingsOpen: (open: boolean) => void;
   setDebugOpen: (open: boolean) => void;
@@ -344,6 +358,24 @@ function resolveLocalBestFitModel(
     preferredModel,
   });
   return bestFit || models[0]?.name || preferredModel;
+}
+
+function mergeActiveNetworkJobs(
+  existing: ActiveNetworkJob[],
+  incoming: ActiveNetworkJob[]
+): ActiveNetworkJob[] {
+  const byId = new Map(existing.map((job) => [job.jobId, job]));
+  return incoming.map((serverJob) => {
+    const prev = byId.get(serverJob.jobId);
+    if (!prev) return serverJob;
+    return {
+      ...serverJob,
+      startedAt: Math.min(prev.startedAt, serverJob.startedAt),
+      chunksReceived: Math.max(prev.chunksReceived || 0, serverJob.chunksReceived || 0),
+      charsReceived: Math.max(prev.charsReceived || 0, serverJob.charsReceived || 0),
+      lastChunkAt: Math.max(prev.lastChunkAt || 0, serverJob.lastChunkAt || 0) || null,
+    };
+  });
 }
 
 async function dispatchRemoteWithRetry(params: {
@@ -577,6 +609,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   networkStats: EMPTY_NETWORK_STATS,
   networkModels: [],
   recentSettlements: [],
+  activeNetworkJobs: [],
   activeWorkerJobs: 0,
   lastHeartbeat: null,
   lastEarnedTick: 0,
@@ -932,6 +965,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         networkStats: data.stats,
         networkModels: data.networkModels ?? state.networkModels,
         recentSettlements: data.recentSettlements ?? state.recentSettlements,
+        activeNetworkJobs: data.activeJobs
+          ? mergeActiveNetworkJobs(state.activeNetworkJobs, data.activeJobs)
+          : state.activeNetworkJobs,
         serverConnected: true,
         networkError: null,
         credits: selfEntry ? selfEntry.credits : state.credits,
@@ -990,7 +1026,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       (language === 'en'
         ? 'Analyze the attached files and images carefully.'
         : 'Analizza attentamente i file e le immagini allegate.');
-    const { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
+    let { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
     const hasImages = images.length > 0;
 
     const localVisionModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
@@ -1091,6 +1127,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let usedLocal = false;
     let usedE2e = false;
     let resolvedModelName = effectiveSelectedModel;
+
+    if (extractExternalUrls(trimmed).length > 0) {
+      const linkResult = await enrichPromptWithExternalLinks(
+        trimmed,
+        promptForModel,
+        language
+      );
+      promptForModel = linkResult.enrichedPrompt;
+      if (get().isCancelled) {
+        set({ isGenerating: false, loopProgress: null });
+        return;
+      }
+    }
 
     // Modalita' Catena di Montaggio (Swarm Dinamico):
     // 1. Hash SHA-256 + Capofficina (Blueprint + Contratto Condiviso)
@@ -2255,7 +2304,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         passNumber: 1,
         temperature: 0.2,
         maxTokens: 1024,
-        numCtx: promptForModel.length > 3500 ? 4096 : undefined,
+        numCtx: promptForModel.length > 8000 ? 8192 : promptForModel.length > 3500 ? 4096 : undefined,
         emitStream: true,
         images: hasImages ? images : undefined,
       });
@@ -2624,7 +2673,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     stats: NetworkStats,
     leaderboard: LeaderboardEntry[],
     networkModels?: NetworkModelInfo[],
-    recentSettlements?: TaskSettlement[]
+    recentSettlements?: TaskSettlement[],
+    activeJobs?: ActiveNetworkJob[]
   ) => {
     const { nodeId } = get();
     const selfEntry = nodeId ? leaderboard.find((n) => n.nodeId === nodeId) : undefined;
@@ -2634,10 +2684,57 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       leaderboard,
       networkModels: networkModels ?? state.networkModels,
       recentSettlements: recentSettlements ?? state.recentSettlements,
+      activeNetworkJobs: activeJobs
+        ? mergeActiveNetworkJobs(state.activeNetworkJobs, activeJobs)
+        : state.activeNetworkJobs,
       serverConnected: true,
       credits: selfEntry ? selfEntry.credits : state.credits,
       tier: selfEntry ? selfEntry.tier : state.tier,
     }));
+  },
+
+  applyActiveJobsSnapshot: (activeJobs: ActiveNetworkJob[], activeRemoteJobs?: number) => {
+    set((state) => ({
+      activeNetworkJobs: mergeActiveNetworkJobs(state.activeNetworkJobs, activeJobs),
+      networkStats:
+        typeof activeRemoteJobs === 'number'
+          ? { ...state.networkStats, activeRemoteJobs }
+          : state.networkStats,
+    }));
+  },
+
+  upsertRequesterActiveJob: (job: ActiveNetworkJob) => {
+    set((state) => {
+      const others = state.activeNetworkJobs.filter((j) => j.jobId !== job.jobId);
+      return { activeNetworkJobs: [...others, job] };
+    });
+  },
+
+  incrementRequesterActiveJobChunk: (jobId: string, chunkChars: number) => {
+    set((state) => {
+      let found = false;
+      const now = Date.now();
+      const updated = state.activeNetworkJobs.map((job) => {
+        if (job.jobId !== jobId) return job;
+        found = true;
+        return {
+          ...job,
+          chunksReceived: (job.chunksReceived || 0) + 1,
+          charsReceived: (job.charsReceived || 0) + Math.max(0, chunkChars),
+          lastChunkAt: now,
+        };
+      });
+      return found ? { activeNetworkJobs: updated } : state;
+    });
+  },
+
+  removeRequesterActiveJob: (jobId: string) => {
+    set((state) => {
+      const next = state.activeNetworkJobs.filter((j) => j.jobId !== jobId);
+      return next.length === state.activeNetworkJobs.length
+        ? state
+        : { activeNetworkJobs: next };
+    });
   },
 
   setSelectedModel: (model: string) => {
@@ -3262,9 +3359,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         isLargeProject,
       });
 
+      let enrichedAgentPrompt = agentPromptWithAttachments;
+      if (extractExternalUrls(trimmed).length > 0) {
+        set({
+          agentStatusText:
+            language === 'en'
+              ? 'Reading external & GitHub links...'
+              : 'Lettura link esterni / GitHub...',
+        });
+        const linkRes = await enrichPromptWithExternalLinks(
+          trimmed,
+          agentPromptWithAttachments,
+          language
+        );
+        enrichedAgentPrompt = linkRes.enrichedPrompt;
+      }
+
       const systemPrompt = buildAgentSystemPrompt(context, language);
       const planPrompt = buildAgentPlanPrompt(
-        agentPromptWithAttachments,
+        enrichedAgentPrompt,
         context,
         language,
         openFileSnippets
@@ -3366,7 +3479,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const planId = `plan-${Date.now()}`;
       const planObj: AgentActionPlan = {
         id: planId,
-        prompt: trimmed,
+        prompt: enrichedAgentPrompt,
         explanation: parsedPlan.explanation,
         files: parsedPlan.files,
         commands: parsedPlan.commands,

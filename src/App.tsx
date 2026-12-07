@@ -51,6 +51,10 @@ export const App: React.FC = () => {
     appendStreamToken,
     applyHeartbeatPayload,
     applyLiveNetworkUpdate,
+    applyActiveJobsSnapshot,
+    upsertRequesterActiveJob,
+    incrementRequesterActiveJobChunk,
+    removeRequesterActiveJob,
     setActiveWorkerJobs,
     setNetworkError,
     recoverSharingAuth,
@@ -204,8 +208,32 @@ export const App: React.FC = () => {
   // Connessione WebSocket persistente per Task Routing distribuito, worker jobs e leaderboard live
   useEffect(() => {
     const disconnect = syndNetworkClient.connect(serverUrl, {
-      onNetworkUpdate: ({ stats, leaderboard, networkModels, recentSettlements }) => {
-        applyLiveNetworkUpdate(stats, leaderboard, networkModels, recentSettlements);
+      onNetworkUpdate: ({
+        stats,
+        leaderboard,
+        networkModels,
+        recentSettlements,
+        activeJobs,
+      }) => {
+        applyLiveNetworkUpdate(
+          stats,
+          leaderboard,
+          networkModels,
+          recentSettlements,
+          activeJobs
+        );
+      },
+      onActiveJobsUpdate: ({ activeRemoteJobs, activeJobs }) => {
+        applyActiveJobsSnapshot(activeJobs, activeRemoteJobs);
+      },
+      onRequesterJobStarted: (job) => {
+        upsertRequesterActiveJob(job);
+      },
+      onRequesterJobChunk: (jobId, chunkChars) => {
+        incrementRequesterActiveJobChunk(jobId, chunkChars);
+      },
+      onRequesterJobEnded: (jobId) => {
+        removeRequesterActiveJob(jobId);
       },
       onWorkerJobsCountChange: (count) => {
         setActiveWorkerJobs(count);
@@ -228,7 +256,17 @@ export const App: React.FC = () => {
       window.clearInterval(ollamaSyncTimer);
       disconnect();
     };
-  }, [serverUrl, applyLiveNetworkUpdate, setActiveWorkerJobs, refreshLeaderboard, refreshOllama]);
+  }, [
+    serverUrl,
+    applyLiveNetworkUpdate,
+    applyActiveJobsSnapshot,
+    upsertRequesterActiveJob,
+    incrementRequesterActiveJobChunk,
+    removeRequesterActiveJob,
+    setActiveWorkerJobs,
+    refreshLeaderboard,
+    refreshOllama,
+  ]);
 
   // Annuncia in tempo reale al coordinatore i modelli locali disponibili quando il nodo e' in Sharing Mode
   useEffect(() => {

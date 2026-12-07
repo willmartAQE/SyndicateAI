@@ -434,3 +434,33 @@ export interface AgentChatMessage {
   isError?: boolean;
 }
 
+export interface ExternalLinkContent {
+  url: string;
+  resolvedUrl: string;
+  kind: string;
+  title: string;
+  content: string;
+  truncated: boolean;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface ActiveNetworkJob {
+  jobId: string;
+  requesterNodeId: string;
+  workerNodeId: string;
+  workerName: string;
+  workerTier: NodeTier;
+  model: string;
+  phase: string;
+  swarmId?: string | null;
+  subtaskId?: string | null;
+  subtaskLabel?: string | null;
+  state?: string;
+  startedAt: number;
+  lastChunkAt?: number | null;
+  chunksReceived: number;
+  charsReceived: number;
+  e2e?: boolean;
+}
+
