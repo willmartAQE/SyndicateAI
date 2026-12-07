@@ -80,6 +80,7 @@ import {
 import {
   parseAgentPlanResponse,
   parseAgentToolActions,
+  sanitizeAgentCommands,
 } from '../utils/agentActions';
 import {
   calculateLocalTier,
@@ -3638,7 +3639,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         if (!lastCommandFailed) {
-          for (const cmd of cmdsToRun) {
+          for (const cmd of sanitizeAgentCommands(cmdsToRun)) {
             set({
               agentStatusText: `Running \`${cmd}\`...`,
             });

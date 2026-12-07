@@ -14,11 +14,45 @@ export interface ParsedAgentPlanResponse {
 }
 
 const DAEMON_OR_GLOBAL_CMD_RE =
-  /^(?:https?-server\b|npx\s+https?-server\b|python3?\s+-m\s+http\.server\b|(?:npm|pnpm|yarn)\s+(?:run\s+dev|start|preview)\b|vite\b|(?:npm|pnpm)\s+install\s+(?:-g|--global)\b)/i;
+  /^(?:https?-server\b|npx\s+(?:https?-server|serve|vite|live-server|nodemon)\b|python3?\s+-m\s+(?:http\.server|uvicorn|gunicorn|flask)\b|(?:npm|pnpm|yarn|bun)\s+(?:run\s+(?:dev|start|preview|serve)|start)\b|vite\b|(?:npm|pnpm)\s+(?:install|i)\s+(?:-g|--global)\b)/i;
+
+const FINITE_AGENT_ALLOWED_BINARIES = new Set([
+  'npm',
+  'npx',
+  'pnpm',
+  'yarn',
+  'bun',
+  'node',
+  'tsc',
+  'vitest',
+  'jest',
+  'eslint',
+  'prettier',
+  'cargo',
+  'rustc',
+  'rustfmt',
+  'python',
+  'python3',
+  'pytest',
+  'pip',
+  'pip3',
+  'uv',
+  'ruff',
+  'go',
+  'mvn',
+  'gradle',
+  'dotnet',
+  'git',
+  'ls',
+  'dir',
+  'pwd',
+  'echo',
+  'cat',
+]);
 
 /**
- * Pulisce i comandi suggeriti dall'LLM dividendo liste separate da virgole/`&&`/a capo
- * ed escludendo server foreground infiniti o installazioni globali `-g`.
+ * Pulisce i comandi suggeriti dall'LLM dividendo liste separate da virgole/`&&`/a capo,
+ * rimuovendo prefissi tipo `Bash `/`$ ` ed escludendo server foreground o binari non in whitelist.
  */
 export function sanitizeAgentCommands(rawCommands: string[]): string[] {
   const cleaned: string[] = [];
@@ -28,20 +62,31 @@ export function sanitizeAgentCommands(rawCommands: string[]): string[] {
     const chunks = raw
       .split(/\r?\n|\s*&&\s*|\s*;\s*/g)
       .flatMap((part) => {
-        // Divide liste tipo "npm test, npm run build" o "npm install -g foo, foo" fuori dalle virgolette
         if (!part.includes(',')) return [part];
         if (/["']/.test(part)) return [part];
         return part.split(/\s*,\s*/g);
       });
 
     for (const chunk of chunks) {
-      const normalized = chunk
+      let normalized = chunk
         .trim()
         .replace(/^`+|`+$/g, '')
         .replace(/,\s*$/, '')
         .trim();
+      // Rimuove prefissi di tool/shell allucinati da modelli piccoli (es. "Bash npm test", "$ pytest")
+      normalized = normalized
+        .replace(/^(?:Bash|bash|sh|zsh|shell|cmd|powershell)\s*:\s*/i, '')
+        .replace(/^(?:Bash|bash|sh|zsh|shell|\$)\s+/i, '')
+        .trim();
+
       if (!normalized) continue;
       if (DAEMON_OR_GLOBAL_CMD_RE.test(normalized)) continue;
+
+      const firstToken = (normalized.split(/\s+/)[0] || '')
+        .toLowerCase()
+        .replace(/\.(?:exe|cmd|bat)$/, '');
+      if (!FINITE_AGENT_ALLOWED_BINARIES.has(firstToken)) continue;
+
       if (!cleaned.includes(normalized)) {
         cleaned.push(normalized);
       }
