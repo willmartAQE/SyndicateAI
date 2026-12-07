@@ -420,6 +420,11 @@ export const AgentEditorDiffPane: React.FC = () => {
     }
   };
 
+  const liveStreamingWrite = useMemo(
+    () => (agentIsBusy ? extractStreamingWritePreview(agentStreamingText) : null),
+    [agentIsBusy, agentStreamingText]
+  );
+
   // Modalità Scratchpad unificata quando nessuna cartella progetto è aperta
   if (!agentProjectOverview) {
     if (codeBlocks.length === 0 && !isGenerating && !streamingContent) {
@@ -568,11 +573,6 @@ export const AgentEditorDiffPane: React.FC = () => {
       </main>
     );
   }
-
-  const liveStreamingWrite = useMemo(
-    () => (agentIsBusy ? extractStreamingWritePreview(agentStreamingText) : null),
-    [agentIsBusy, agentStreamingText]
-  );
 
   if (agentProjectOverview && liveStreamingWrite) {
     const liveLang = inferMonacoLanguage(liveStreamingWrite.path);
