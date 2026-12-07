@@ -2,6 +2,8 @@
 
 export type Language = 'it' | 'en';
 
+export type ThemeMode = 'dark' | 'light';
+
 export type NodeTier = 'S' | 'A' | 'B' | 'C';
 
 export type RoutingMode = 'local' | 'auto' | 'network' | 'swarm';

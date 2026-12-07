@@ -32,6 +32,7 @@ import {
   RoutingMode,
   SwarmBranchProgress,
   TaskSettlement,
+  ThemeMode,
 } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
 import { syndNetworkClient } from '../services/syndNetworkClient';
@@ -110,6 +111,7 @@ const STORAGE_KEYS = {
   ollamaUrl: 'synd_ai_ollama_url',
   selectedModel: 'synd_ai_selected_model',
   language: 'synd_ai_language',
+  theme: 'synd_ai_theme',
   deepLoopLevel: 'synd_ai_deep_loop',
   routingMode: 'synd_ai_routing_mode',
   authToken: 'synd_ai_auth_token',
@@ -202,12 +204,14 @@ interface AppStoreState {
 
   // Stato UI
   language: Language;
+  theme: ThemeMode;
   isSettingsOpen: boolean;
   isDebugOpen: boolean;
   networkError: string | null;
 
   // Azioni
   setLanguage: (lang: Language) => void;
+  setTheme: (theme: ThemeMode) => void;
   setDeepLoopLevel: (level: DeepLoopLevel) => void;
   setRoutingMode: (mode: RoutingMode) => void;
   setActiveWorkerJobs: (count: number) => void;
@@ -324,14 +328,22 @@ function hasLocalModelInstalled(models: OllamaModel[], selectedModel: string): b
   });
 }
 
-function workerMatchesModel(workerModels: string[] | undefined, requestedModel: string): boolean {
-  if (!Array.isArray(workerModels) || workerModels.length === 0) return false;
-  const req = requestedModel.trim();
-  if (!req) return false;
-  if (workerModels.includes(req)) return true;
-  if (!req.includes(':') && workerModels.includes(`${req}:latest`)) return true;
-  if (req.endsWith(':latest') && workerModels.includes(req.slice(0, -7))) return true;
-  return workerModels.some((candidate) => candidate.endsWith(':latest') && candidate.slice(0, -7) === req);
+function resolveLocalBestFitModel(
+  models: OllamaModel[],
+  hardwareSpecs: HardwareSpecs | null,
+  preferredModel: string,
+  requireVision = false
+): string {
+  if (requireVision) {
+    const localVision = models.find((m) => isVisionCapableModel(m.name));
+    if (localVision) return localVision.name;
+  }
+  const bestFit = resolveBestFitModelForHardware({
+    installedModels: models.map((m) => m.name),
+    gpuVramGb: hardwareSpecs?.gpuVramGb || 0,
+    preferredModel,
+  });
+  return bestFit || models[0]?.name || preferredModel;
 }
 
 async function dispatchRemoteWithRetry(params: {
@@ -487,6 +499,19 @@ function readInitialLanguage(): Language {
   return saved === 'en' ? 'en' : 'it';
 }
 
+function readInitialTheme(): ThemeMode {
+  const saved = readStorage(STORAGE_KEYS.theme, 'dark');
+  return saved === 'light' ? 'light' : 'dark';
+}
+
+export function applyThemeToDocument(theme: ThemeMode) {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme);
+  root.classList.toggle('dark', theme === 'dark');
+  root.classList.toggle('light', theme === 'light');
+}
+
 function readInitialDeepLoop(): DeepLoopLevel {
   const saved = readStorage(STORAGE_KEYS.deepLoopLevel, 'eco');
   if (saved === 'off' || saved === 'eco' || saved === 'max') return saved;
@@ -502,8 +527,10 @@ function readInitialRoutingMode(): RoutingMode {
 }
 
 const initialLanguage = readInitialLanguage();
+const initialTheme = readInitialTheme();
 const initialDeepLoop = readInitialDeepLoop();
 const initialRoutingMode = readInitialRoutingMode();
+applyThemeToDocument(initialTheme);
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   ollamaStatus: {
@@ -555,6 +582,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   lastEarnedTick: 0,
 
   language: initialLanguage,
+  theme: initialTheme,
   isSettingsOpen: false,
   isDebugOpen: false,
   networkError: null,
@@ -585,6 +613,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         m.id === 'welcome-msg' ? { ...m, content: TRANSLATIONS[lang].chat.welcomeMessage } : m
       ),
     }));
+  },
+
+  setTheme: (theme: ThemeMode) => {
+    writeStorage(STORAGE_KEYS.theme, theme);
+    applyThemeToDocument(theme);
+    set({ theme });
   },
 
   setDeepLoopLevel: (level: DeepLoopLevel) => {
@@ -960,7 +994,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const hasImages = images.length > 0;
 
     const localVisionModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
-    const remoteVisionWorker = leaderboard.find(
+    const visionRemoteWorkers = leaderboard.filter(
       (w) =>
         w.nodeId !== nodeId &&
         w.isOnline &&
@@ -968,6 +1002,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         w.workerReady &&
         (w.models || []).some((m) => isVisionCapableModel(m))
     );
+    const remoteVisionWorker = visionRemoteWorkers[0];
     const remoteVisionModel =
       remoteVisionWorker?.models?.find((m) => isVisionCapableModel(m)) || null;
 
@@ -975,6 +1010,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       hasImages && !isVisionCapableModel(selectedModel)
         ? localVisionModel || remoteVisionModel || selectedModel
         : selectedModel;
+
+    const buildNoVisionError = () =>
+      new Error(
+        language === 'en'
+          ? `No vision model available for this image: '${selectedModel}' is text-only. Pull a local vision model (e.g. \`ollama pull qwen3.5:4b\` or \`gemma4\`) or switch to Auto/Net with an online vision node.`
+          : `Nessun modello vision disponibile per analizzare l'immagine: '${selectedModel}' supporta solo testo. Installa un modello multimodale (es. \`ollama pull qwen3.5:4b\` o \`gemma4\`) oppure passa a Auto/Rete con un nodo vision online.`
+      );
+
+    if (
+      hasImages &&
+      !localVisionModel &&
+      (routingMode === 'local' ||
+        (routingMode === 'auto' && !remoteVisionWorker) ||
+        ((routingMode === 'network' || routingMode === 'swarm') && !remoteVisionWorker))
+    ) {
+      const visionMsg = buildNoVisionError().message;
+      set((state) => ({
+        messages: [
+          ...state.messages,
+          {
+            id: `user-${Date.now()}`,
+            role: 'user',
+            content: trimmed,
+            timestamp: Date.now(),
+            attachments: attachments.length > 0 ? attachments : undefined,
+          },
+          {
+            id: `ai-err-${Date.now() + 1}`,
+            role: 'assistant',
+            content: visionMsg,
+            timestamp: Date.now(),
+            isError: true,
+          },
+        ],
+      }));
+      return;
+    }
 
     const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
     const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
@@ -1182,9 +1254,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 maxTokens: 1536,
                 numCtx: promptForModel.length > 3500 ? 4096 : 2048,
                 phase: 'draft',
-                hasAlternativeWorker: canRunLocalOllama
-                  ? viableFastRemoteCount > 1
-                  : remoteWorkerCount > 1,
+                hasAlternativeWorker: hasImages
+                  ? visionRemoteWorkers.length > 1
+                  : canRunLocalOllama
+                    ? viableFastRemoteCount > 1
+                    : remoteWorkerCount > 1,
                 modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
                 emitStream: true,
                 images: hasImages ? images : undefined,
@@ -1224,8 +1298,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
             }
           } catch (remoteErr) {
-            if (!canRunLocalOllama || get().isCancelled) {
-              throw remoteErr;
+            if (!canRunLocalOllama || get().isCancelled || (hasImages && !localVisionModel)) {
+              throw hasImages && !localVisionModel && !get().isCancelled
+                ? buildNoVisionError()
+                : remoteErr;
             }
             usedLocal = true;
             const atomicFallbackModel =
@@ -2034,14 +2110,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           );
         }
 
-        const readyCount = get().leaderboard.filter(
-          (w) =>
-            w.nodeId !== nodeId &&
-            w.isOnline &&
-            w.isSharing &&
-            w.workerReady &&
-            workerMatchesModel(w.models, effectiveSelectedModel)
-        ).length;
         const anyReadyCount = get().leaderboard.filter(
           (w) =>
             w.nodeId !== nodeId &&
@@ -2067,10 +2135,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             phase: opts.phase,
             initialExcludeIds: usedRemoteWorkers,
             hasAlternativeWorker: anyReadyCount > 1,
-            modelStrategy:
-              routingMode === 'auto' && !(hasImages && remoteVisionModel) && readyCount === 0
-                ? 'best-fit'
-                : 'exact',
+            modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
             emitStream: opts.emitStream,
             onAssigned: (info) => {
               if (!usedRemoteWorkers.includes(info.workerNodeId)) {
@@ -2117,18 +2182,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             routingMode === 'auto' &&
             !get().isCancelled &&
             ollamaStatus.running &&
-            models.length > 0
+            models.length > 0 &&
+            !(hasImages && !localVisionModel)
           ) {
             usedLocal = true;
-            const fallbackLocalModel =
-              resolveBestFitModelForHardware({
-                installedModels: models.map((m) => m.name),
-                gpuVramGb: get().hardwareSpecs?.gpuVramGb || 0,
-                preferredModel: effectiveSelectedModel,
-              }) ||
-              (localModelAvailable
-                ? effectiveSelectedModel
-                : models[0]?.name || effectiveSelectedModel);
+            const fallbackLocalModel = resolveLocalBestFitModel(
+              models,
+              get().hardwareSpecs,
+              effectiveSelectedModel,
+              hasImages
+            );
             resolvedModelName = fallbackLocalModel;
             return generateCode({
               prompt: opts.passPrompt,
@@ -2153,9 +2216,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       usedLocal = true;
+      if (hasImages && !localVisionModel && !isVisionCapableModel(effectiveSelectedModel)) {
+        throw buildNoVisionError();
+      }
+      const localExecutionModel = localModelAvailable
+        ? effectiveSelectedModel
+        : resolveLocalBestFitModel(
+            models,
+            get().hardwareSpecs,
+            effectiveSelectedModel,
+            hasImages
+          );
+      resolvedModelName = localExecutionModel;
       return generateCode({
         prompt: opts.passPrompt,
-        model: effectiveSelectedModel,
+        model: localExecutionModel,
         ollamaUrl,
         language,
         systemOverride: opts.systemOverride,
@@ -3224,6 +3299,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             numCtx: adaptivePlanCtx,
             phase: 'draft',
             hasAlternativeWorker: eligibleWorkers.length > 1,
+            modelStrategy:
+              agentHasImages && isVisionCapableModel(effectiveAgentModel) ? 'exact' : 'best-fit',
             emitStream: false,
             images: agentHasImages ? agentImages : undefined,
           });
@@ -3232,9 +3309,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           usedP2PPlan = true;
         } catch (remotePlanErr) {
           if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
-            const fallbackModel = localAvailable
-              ? effectiveAgentModel
-              : models[0]?.name || effectiveAgentModel;
+            const fallbackModel = resolveLocalBestFitModel(
+              models,
+              get().hardwareSpecs,
+              effectiveAgentModel,
+              agentHasImages
+            );
             rawPlanText = await generateCode({
               prompt: planPrompt,
               model: fallbackModel,
@@ -3259,9 +3339,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : 'Ollama è offline e non ci sono worker P2P disponibili.'
           );
         }
-        const planModel = localAvailable
-          ? effectiveAgentModel
-          : models[0]?.name || effectiveAgentModel;
+        const planModel = resolveLocalBestFitModel(
+          models,
+          get().hardwareSpecs,
+          effectiveAgentModel,
+          agentHasImages
+        );
         rawPlanText = await generateCode({
           prompt: planPrompt,
           model: planModel,
@@ -3272,7 +3355,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           maxTokens: 1000,
           numCtx: adaptivePlanCtx,
           emitStream: true,
-          images: agentHasImages ? agentImages : undefined,
+          images:
+            agentHasImages && isVisionCapableModel(planModel)
+              ? agentImages
+              : undefined,
         });
       }
 
@@ -3485,13 +3571,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               numCtx: adaptiveExecCtx,
               phase: 'refine',
               hasAlternativeWorker: eligibleWorkers.length > 1,
+              modelStrategy: 'best-fit',
               emitStream: false,
             });
             rawExecText = remoteRes.fullResponse;
             totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
           } catch (remoteExecErr) {
             if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
-              const execModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+              const execModel = resolveLocalBestFitModel(
+                models,
+                get().hardwareSpecs,
+                selectedModel
+              );
               rawExecText = await generateCode({
                 prompt: execPrompt,
                 model: execModel,
@@ -3508,7 +3599,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           }
         } else {
-          const execModel = localAvailable ? selectedModel : models[0]?.name || selectedModel;
+          const execModel = resolveLocalBestFitModel(
+            models,
+            get().hardwareSpecs,
+            selectedModel
+          );
           rawExecText = await generateCode({
             prompt: execPrompt,
             model: execModel,

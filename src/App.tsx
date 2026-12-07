@@ -25,12 +25,13 @@ import {
   triggerAppUpdate,
   UpdateCheckResult,
 } from './services/tauriBridge';
-import { useAppStore } from './store/useAppStore';
+import { applyThemeToDocument, useAppStore } from './store/useAppStore';
 import { recordDebugLog, subscribeDebugLogs } from './utils/debugLogger';
 
 export const App: React.FC = () => {
   const {
     language,
+    theme,
     ollamaStatus,
     ollamaUrl,
     models,
@@ -147,6 +148,10 @@ export const App: React.FC = () => {
   const didInitRef = useRef(false);
 
   // Inizializzazione app e registrazione listener eventi Tauri al mount
+  useEffect(() => {
+    applyThemeToDocument(theme);
+  }, [theme]);
+
   useEffect(() => {
     if (!didInitRef.current) {
       didInitRef.current = true;

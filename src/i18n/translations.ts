@@ -179,6 +179,9 @@ export interface TranslationDict {
     languageLabel: string;
     languageIt: string;
     languageEn: string;
+    themeLabel: string;
+    themeDark: string;
+    themeBright: string;
     nodeNameLabel: string;
     nodeNamePlaceholder: string;
     serverUrlLabel: string;
@@ -562,6 +565,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       languageLabel: 'Lingua Interfaccia',
       languageIt: 'Italiano',
       languageEn: 'English',
+      themeLabel: 'Tema Interfaccia',
+      themeDark: 'Dark',
+      themeBright: 'Bright',
       nodeNameLabel: 'Alias Anonimo Nodo',
       nodeNamePlaceholder: 'Es. SYND-Alpha-01',
       serverUrlLabel: 'URL Server di Coordinamento SYND',
@@ -1006,6 +1012,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       languageLabel: 'Interface Language',
       languageIt: 'Italiano',
       languageEn: 'English',
+      themeLabel: 'Interface Theme',
+      themeDark: 'Dark',
+      themeBright: 'Bright',
       nodeNameLabel: 'Anonymous Node Alias',
       nodeNamePlaceholder: 'e.g. SYND-Alpha-01',
       serverUrlLabel: 'SYND Coordination Server URL',

@@ -147,6 +147,25 @@ export async function listModels(ollamaUrl: string): Promise<OllamaModel[]> {
   }));
 }
 
+export interface DroppedAttachmentPayload {
+  name: string;
+  kind: 'image' | 'text' | string;
+  mimeType: string;
+  sizeBytes: number;
+  base64?: string | null;
+  textContent?: string | null;
+  truncated: boolean;
+}
+
+export async function readDroppedAttachment(
+  filePath: string
+): Promise<DroppedAttachmentPayload> {
+  if (!isTauriRuntime()) {
+    throw new Error('Lettura percorso drag-and-drop disponibile solo nel runtime desktop.');
+  }
+  return invoke<DroppedAttachmentPayload>('read_dropped_attachment', { filePath });
+}
+
 export interface GenerateCodeOptions {
   prompt: string;
   model: string;
@@ -269,7 +288,7 @@ export async function executeWorkerTask(
       system: systemPrompt,
       stream: true,
       think: false,
-      keep_alive: -1,
+      keep_alive: 0,
       ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
@@ -284,6 +303,15 @@ export async function executeWorkerTask(
   if (!res.ok || !res.body) {
     browserWorkerAbortControllers.delete(jobId);
     const errText = await res.text().catch(() => '');
+    if (
+      res.status === 400 &&
+      (errText.toLowerCase().includes('multimodal') ||
+        errText.toLowerCase().includes('does not support'))
+    ) {
+      throw new Error(
+        `Il modello worker '${targetModel}' non supporta richieste con immagini (multimodali).`
+      );
+    }
     throw new Error(`Errore Ollama worker (HTTP ${res.status}): ${errText}`);
   }
 
@@ -475,7 +503,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       system: systemPrompt,
       stream: true,
       think: false,
-      keep_alive: '10m',
+      keep_alive: 0,
       ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
@@ -492,6 +520,15 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     if (res.status === 404 || errText.includes('not found')) {
       throw new Error(
         `Modello '${targetModel}' non trovato in locale. Esegui \`ollama pull ${targetModel}\` oppure scegli un altro modello.`
+      );
+    }
+    if (
+      res.status === 400 &&
+      (errText.toLowerCase().includes('multimodal') ||
+        errText.toLowerCase().includes('does not support'))
+    ) {
+      throw new Error(
+        `Il modello '${targetModel}' non supporta immagini (multimodali). Installa o seleziona un modello vision (es. qwen3.5:4b o gemma4) oppure usa Auto/Rete.`
       );
     }
     throw new Error(`Errore Ollama (HTTP ${res.status}): ${errText}`);

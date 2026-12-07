@@ -331,12 +331,26 @@ fn system_ram_gb() -> f64 {
     ((sys.total_memory() as f64) / 1024.0_f64.powi(3) * 100.0).round() / 100.0
 }
 
-fn recommended_ollama_keep_alive(ram_gb: f64) -> serde_json::Value {
-    if ram_gb >= 12.0 {
-        serde_json::json!(-1)
-    } else {
-        serde_json::json!("30m")
-    }
+fn recommended_ollama_keep_alive(_ram_gb: f64) -> serde_json::Value {
+    // Scarica subito il modello dalla RAM/VRAM appena termina ogni risposta,
+    // ricaricando quello più adatto all'occorrenza.
+    serde_json::json!(0)
+}
+
+fn spawn_ollama_unload(client: reqwest::Client, endpoint: String, model: String) {
+    tokio::spawn(async move {
+        let unload_url = format!("{}/api/generate", endpoint);
+        let _ = client
+            .post(&unload_url)
+            .json(&serde_json::json!({
+                "model": model,
+                "keep_alive": 0,
+                "stream": false
+            }))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+    });
 }
 
 fn estimate_model_layer_footprint(model_name: &str) -> (u32, f64) {
@@ -978,6 +992,183 @@ fn cancel_generation(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DroppedAttachmentPayload {
+    name: String,
+    kind: String,
+    mime_type: String,
+    size_bytes: u64,
+    base64: Option<String>,
+    text_content: Option<String>,
+    truncated: bool,
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn read_dropped_attachment(file_path: String) -> Result<DroppedAttachmentPayload, String> {
+    let path = std::path::Path::new(&file_path);
+    if !path.exists() || !path.is_file() {
+        return Err(format!("'{}' non è un file valido.", file_path));
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Impossibile leggere '{}': {}", name, e))?;
+    let size_bytes = meta.len();
+
+    let image_mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    };
+
+    if let Some(mime) = image_mime {
+        if size_bytes > 15 * 1024 * 1024 {
+            return Err(format!("{}: immagine troppo grande (max 15 MB).", name));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Errore lettura immagine '{}': {}", name, e))?;
+        return Ok(DroppedAttachmentPayload {
+            name,
+            kind: "image".to_string(),
+            mime_type: mime.to_string(),
+            size_bytes,
+            base64: Some(encode_base64(&bytes)),
+            text_content: None,
+            truncated: false,
+        });
+    }
+
+    if matches!(
+        ext.as_str(),
+        "pdf"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "7z"
+            | "rar"
+            | "exe"
+            | "dmg"
+            | "pkg"
+            | "app"
+            | "bin"
+            | "mp4"
+            | "mov"
+            | "avi"
+            | "mp3"
+            | "wav"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "sqlite"
+            | "db"
+    ) {
+        return Err(format!(
+            "{}: formato binario non testuale; usa file di codice, testo, JSON, CSV o immagini.",
+            name
+        ));
+    }
+
+    if size_bytes > 2 * 1024 * 1024 {
+        return Err(format!("{}: file di testo troppo grande (max 2 MB).", name));
+    }
+
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Errore lettura file '{}': {}", name, e))?;
+    if bytes.contains(&0) {
+        return Err(format!(
+            "{}: contiene byte binari non leggibili come testo.",
+            name
+        ));
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    const MAX_CHARS: usize = 24_000;
+    let mut chars = text.chars();
+    let truncated_str: String = chars.by_ref().take(MAX_CHARS).collect();
+    let truncated = chars.next().is_some();
+
+    Ok(DroppedAttachmentPayload {
+        name,
+        kind: "text".to_string(),
+        mime_type: "text/plain".to_string(),
+        size_bytes,
+        base64: None,
+        text_content: Some(truncated_str),
+        truncated,
+    })
+}
+
+fn friendly_ollama_http_error(
+    status: reqwest::StatusCode,
+    err_body: &str,
+    target_model: &str,
+    worker_prefix: bool,
+) -> String {
+    let lower = err_body.to_ascii_lowercase();
+    if status.as_u16() == 404 || lower.contains("not found") {
+        if worker_prefix {
+            return format!(
+                "Modello worker '{}' non trovato su Ollama locale.",
+                target_model
+            );
+        }
+        return format!(
+            "Modello '{}' non trovato in locale. Esegui `ollama pull {}` oppure seleziona un modello disponibile.",
+            target_model, target_model
+        );
+    }
+    if status.as_u16() == 400
+        && (lower.contains("multimodal") || lower.contains("does not support"))
+    {
+        return format!(
+            "Il modello '{}' non supporta richieste con immagini (multimodali). Seleziona o installa un modello vision (es. `ollama pull qwen3.5:4b` o `gemma4`) oppure usa Auto/Rete con un nodo vision online.",
+            target_model
+        );
+    }
+    if worker_prefix {
+        format!("Errore Ollama worker (HTTP {}): {}", status, err_body)
+    } else {
+        format!("Errore Ollama (HTTP {}): {}", status, err_body)
+    }
+}
+
 /// Chiama Ollama `/api/generate` in modalita' streaming ottimizzata per velocita', precisione e anti-loop.
 #[tauri::command]
 async fn generate_code(
@@ -1023,7 +1214,7 @@ async fn generate_code(
     let resolved_num_ctx = num_ctx.unwrap_or(default_ctx).clamp(512, 32768);
     let should_emit = emit_stream.unwrap_or(true);
 
-    // Mantiene il modello caldo in RAM (keep_alive -1 / 30m) e calcola num_gpu su VRAM libera reale
+    // Richiede a Ollama di scaricare subito il modello (`keep_alive: 0`) e calcola num_gpu su VRAM libera reale
     let body = build_ollama_generate_body(
         &target_model,
         &prompt,
@@ -1049,14 +1240,7 @@ async fn generate_code(
     if !response.status().is_success() {
         let status = response.status();
         let err_body = response.text().await.unwrap_or_default();
-        let friendly = if status.as_u16() == 404 || err_body.contains("not found") {
-            format!(
-                "Modello '{}' non trovato in locale. Esegui `ollama pull {}` oppure seleziona un modello disponibile. (In futuro questo task verra' distribuito alla rete SYND).",
-                target_model, target_model
-            )
-        } else {
-            format!("Errore Ollama (HTTP {}): {}", status, err_body)
-        };
+        let friendly = friendly_ollama_http_error(status, &err_body, &target_model, false);
         let _ = app.emit("ollama-error", friendly.clone());
         return Err(friendly);
     }
@@ -1112,6 +1296,11 @@ async fn generate_code(
 
                     if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
                         full_response.truncate(cut_idx);
+                        spawn_ollama_unload(
+                            state.http_client.clone(),
+                            endpoint.clone(),
+                            target_model.clone(),
+                        );
                         if should_emit {
                             let _ = app.emit(
                                 "ollama-done",
@@ -1176,7 +1365,13 @@ async fn generate_code(
         }
     }
 
-    if !state.cancel_generation.load(Ordering::SeqCst) && !has_visible_content(&full_response) {
+    if state.cancel_generation.load(Ordering::SeqCst) {
+        spawn_ollama_unload(
+            state.http_client.clone(),
+            endpoint.clone(),
+            target_model.clone(),
+        );
+    } else if !has_visible_content(&full_response) {
         let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
         if has_visible_content(&recovered) {
             full_response = recovered;
@@ -1301,7 +1496,7 @@ async fn execute_worker_task(
     if !response.status().is_success() {
         let status = response.status();
         let err_body = response.text().await.unwrap_or_default();
-        return Err(format!("Errore Ollama worker (HTTP {}): {}", status, err_body));
+        return Err(friendly_ollama_http_error(status, &err_body, &target_model, true));
     }
 
     let mut stream = response.bytes_stream();
@@ -1354,6 +1549,11 @@ async fn execute_worker_task(
 
                     if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
                         full_response.truncate(cut_idx);
+                        spawn_ollama_unload(
+                            state.http_client.clone(),
+                            endpoint.clone(),
+                            target_model.clone(),
+                        );
                         let duration_ms = started.elapsed().as_millis() as u64;
                         return Ok(WorkerJobResult {
                             job_id,
@@ -1408,6 +1608,11 @@ async fn execute_worker_task(
     }
 
     if cancel_flag.load(Ordering::SeqCst) {
+        spawn_ollama_unload(
+            state.http_client.clone(),
+            endpoint.clone(),
+            target_model.clone(),
+        );
         return Err("Job annullato dal nodo richiedente.".to_string());
     }
 
@@ -3472,7 +3677,8 @@ fn main() {
             agent::run_terminal_command,
             agent::get_command_output,
             agent::build_project_context,
-            agent::run_parallel_cpu_validation
+            agent::run_parallel_cpu_validation,
+            read_dropped_attachment
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");
@@ -3685,8 +3891,8 @@ mod tests {
 
     #[test]
     fn computes_dynamic_num_gpu_and_keep_alive() {
-        assert_eq!(recommended_ollama_keep_alive(16.0), serde_json::json!(-1));
-        assert_eq!(recommended_ollama_keep_alive(6.9), serde_json::json!("30m"));
+        assert_eq!(recommended_ollama_keep_alive(16.0), serde_json::json!(0));
+        assert_eq!(recommended_ollama_keep_alive(6.9), serde_json::json!(0));
 
         // 8 GB GPU (~7.5 GB free) con StarCoder2:3b -> tutti i layer in VRAM (32)
         assert_eq!(
@@ -3747,6 +3953,9 @@ mod tests {
         assert_eq!(recover_code_from_thinking("", "Solo testo interno"), "");
         assert!(!has_visible_content("```\n\n```\n```rust\n   \n```"));
         assert!(has_visible_content("```rust\nfn main() {}\n```"));
+        assert_eq!(encode_base64(b"Man"), "TWFu");
+        assert_eq!(encode_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_base64(b"M"), "TQ==");
     }
 }
 

@@ -1,4 +1,5 @@
 import { ChatAttachment } from '../types';
+import { readDroppedAttachment } from '../services/tauriBridge';
 
 const MAX_TEXT_CHARS = 24000;
 const MAX_IMAGE_DIM = 1440;
@@ -215,5 +216,62 @@ export function buildPromptWithAttachments(
     promptForModel: parts.join('\n\n'),
     images,
   };
+}
+
+/**
+ * Legge una lista di percorsi locali trascinati dal Finder/Explorer tramite Tauri
+ * e li converte in `ChatAttachment` (con compressione automatica delle immagini).
+ */
+export async function readDroppedAttachmentPaths(
+  paths: string[],
+  existingCount = 0
+): Promise<{ attachments: ChatAttachment[]; warnings: string[] }> {
+  const remaining = Math.max(0, MAX_ATTACHMENTS - existingCount);
+  const selected = paths.slice(0, remaining);
+  const warnings: string[] = [];
+
+  if (paths.length > remaining) {
+    warnings.push(`Puoi allegare al massimo ${MAX_ATTACHMENTS} file/immagini per messaggio.`);
+  }
+
+  const attachments: ChatAttachment[] = [];
+
+  for (const filePath of selected) {
+    try {
+      const payload = await readDroppedAttachment(filePath);
+      const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      if (payload.kind === 'image' && payload.base64) {
+        const rawUrl = `data:${payload.mimeType};base64,${payload.base64}`;
+        const { previewUrl, base64 } = await compressImageDataUrl(
+          rawUrl,
+          payload.mimeType || 'image/png'
+        );
+        attachments.push({
+          id,
+          name: payload.name,
+          kind: 'image',
+          mimeType: payload.mimeType || 'image/png',
+          sizeBytes: payload.sizeBytes,
+          base64,
+          previewUrl,
+        });
+      } else if (typeof payload.textContent === 'string') {
+        attachments.push({
+          id,
+          name: payload.name,
+          kind: 'text',
+          mimeType: payload.mimeType || 'text/plain',
+          sizeBytes: payload.sizeBytes,
+          textContent: payload.textContent,
+          truncated: payload.truncated,
+        });
+      }
+    } catch (err) {
+      warnings.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { attachments, warnings };
 }
 

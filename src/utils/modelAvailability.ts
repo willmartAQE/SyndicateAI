@@ -391,25 +391,31 @@ export function selectAgentP2pRoute(params: {
     isLargeProject,
   } = params;
 
-  const matchingWorkers = leaderboard.filter(
+  const readyWorkers = leaderboard.filter(
     (w) =>
       w.nodeId !== requesterNodeId &&
       w.isOnline &&
       w.isSharing &&
       w.workerReady &&
-      (w.models || []).some((m) => modelNameMatches(m, selectedModel))
+      (w.models || []).length > 0
   );
 
-  if (!requesterNodeId || matchingWorkers.length === 0 || routingMode === 'local') {
+  const matchingWorkers = readyWorkers.filter((w) =>
+    (w.models || []).some((m) => modelNameMatches(m, selectedModel))
+  );
+  // Best-fit routing can dispatch to any ready worker even if it hosts a different model
+  const candidateWorkers = readyWorkers.length > 0 ? readyWorkers : matchingWorkers;
+
+  if (!requesterNodeId || candidateWorkers.length === 0 || routingMode === 'local') {
     return { routeViaP2P: false, eligibleWorkers: [] };
   }
 
   if (routingMode === 'network' || routingMode === 'swarm') {
-    return { routeViaP2P: true, eligibleWorkers: matchingWorkers };
+    return { routeViaP2P: true, eligibleWorkers: candidateWorkers };
   }
 
   if (!localAvailable) {
-    return { routeViaP2P: true, eligibleWorkers: matchingWorkers };
+    return { routeViaP2P: true, eligibleWorkers: candidateWorkers };
   }
 
   if (isLargeProject) {
@@ -419,7 +425,7 @@ export function selectAgentP2pRoute(params: {
       : Math.max(0.5, localTflops * 6);
     const minOffloadTflops = Math.max(localTflops * 1.5, 1.5);
     const minOffloadSpeed = Math.max(localSpeed * 1.5, 10);
-    const fasterTierWorkers = matchingWorkers.filter(
+    const fasterTierWorkers = candidateWorkers.filter(
       (w) =>
         (w.tier === 'S' ||
           w.tier === 'A' ||

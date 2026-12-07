@@ -60,6 +60,134 @@
   border-radius: 9999px;
 }
 
-::-webkit-scrollbar-thumb:hover {
+  ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.55);
+}
+
+/* Tema Bright (Light) adattivo su pannelli, testi, bordi e badge */
+html[data-theme='light'],
+html[data-theme='light'] body,
+html[data-theme='light'] #root {
+  color-scheme: light;
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html[data-theme='light'] .bg-\[\#0b0f19\],
+html[data-theme='light'] .bg-\[\#090d16\],
+html[data-theme='light'] .bg-slate-900,
+html[data-theme='light'] .bg-slate-900\/95,
+html[data-theme='light'] .bg-slate-900\/90,
+html[data-theme='light'] .bg-slate-900\/80,
+html[data-theme='light'] .bg-slate-900\/75,
+html[data-theme='light'] .bg-slate-900\/65,
+html[data-theme='light'] .bg-slate-900\/60 {
+  background-color: #ffffff !important;
+}
+
+html[data-theme='light'] .bg-\[\#070b14\],
+html[data-theme='light'] .bg-\[\#060911\],
+html[data-theme='light'] .bg-\[\#050811\],
+html[data-theme='light'] .bg-slate-950,
+html[data-theme='light'] .bg-slate-950\/95,
+html[data-theme='light'] .bg-slate-950\/90,
+html[data-theme='light'] .bg-slate-950\/85,
+html[data-theme='light'] .bg-slate-950\/70,
+html[data-theme='light'] .bg-slate-950\/60,
+html[data-theme='light'] .bg-slate-950\/50,
+html[data-theme='light'] .bg-slate-950\/40 {
+  background-color: #f1f5f9 !important;
+}
+
+html[data-theme='light'] .fixed.inset-0.bg-slate-950\/80,
+html[data-theme='light'] .fixed.inset-0.bg-slate-950\/85 {
+  background-color: rgba(15, 23, 42, 0.35) !important;
+}
+
+html[data-theme='light'] .bg-slate-800,
+html[data-theme='light'] .bg-slate-800\/80,
+html[data-theme='light'] .bg-slate-800\/60 {
+  background-color: #e2e8f0 !important;
+}
+
+html[data-theme='light'] .hover\:bg-slate-800:hover,
+html[data-theme='light'] .hover\:bg-slate-700:hover,
+html[data-theme='light'] .hover\:bg-slate-900\/70:hover {
+  background-color: #cbd5e1 !important;
+}
+
+html[data-theme='light'] .border-slate-800,
+html[data-theme='light'] .border-slate-800\/90,
+html[data-theme='light'] .border-slate-800\/80,
+html[data-theme='light'] .border-slate-800\/60,
+html[data-theme='light'] .border-slate-700,
+html[data-theme='light'] .border-slate-700\/90,
+html[data-theme='light'] .border-slate-700\/80,
+html[data-theme='light'] .border-slate-700\/70 {
+  border-color: #cbd5e1 !important;
+}
+
+html[data-theme='light'] .text-slate-50,
+html[data-theme='light'] .text-slate-100,
+html[data-theme='light'] .text-slate-200 {
+  color: #0f172a !important;
+}
+
+html[data-theme='light'] .text-slate-300 {
+  color: #1e293b !important;
+}
+
+html[data-theme='light'] .text-slate-400 {
+  color: #475569 !important;
+}
+
+html[data-theme='light'] .text-slate-500,
+html[data-theme='light'] .text-slate-600 {
+  color: #64748b !important;
+}
+
+html[data-theme='light'] .text-cyan-200,
+html[data-theme='light'] .text-cyan-300,
+html[data-theme='light'] .text-cyan-400 {
+  color: #0e7490 !important;
+}
+
+html[data-theme='light'] .text-emerald-200,
+html[data-theme='light'] .text-emerald-300,
+html[data-theme='light'] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html[data-theme='light'] .text-violet-200,
+html[data-theme='light'] .text-violet-300,
+html[data-theme='light'] .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
+html[data-theme='light'] .text-amber-200,
+html[data-theme='light'] .text-amber-300,
+html[data-theme='light'] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+html[data-theme='light'] .text-rose-100,
+html[data-theme='light'] .text-rose-200,
+html[data-theme='light'] .text-rose-300,
+html[data-theme='light'] .text-rose-400 {
+  color: #be123c !important;
+}
+
+html[data-theme='light'] .bg-slate-700.text-white,
+html[data-theme='light'] .bg-violet-500.text-white,
+html[data-theme='light'] .bg-emerald-600.text-white,
+html[data-theme='light'] .bg-cyan-600\/85.text-white {
+  color: #ffffff !important;
+}
+
+html[data-theme='light'] .bg-slate-700.text-white {
+  background-color: #334155 !important;
+}
+
+html[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.4);
 }

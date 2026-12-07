@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   AlertTriangle,
   Bot,
@@ -24,9 +25,14 @@ import {
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
+import { isTauriRuntime } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
 import { ChatAttachment, DeepLoopLevel, RoutingMode } from '../../types';
-import { isVisionCapableModel, readChatAttachments } from '../../utils/attachments';
+import {
+  isVisionCapableModel,
+  readChatAttachments,
+  readDroppedAttachmentPaths,
+} from '../../utils/attachments';
 import {
   buildModelAvailabilityOptions,
   formatModelOptionLabel,
@@ -143,10 +149,15 @@ export const AgentChatTerminalPane: React.FC = () => {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatAsideRef = useRef<HTMLElement>(null);
+  const pendingCountRef = useRef(0);
+  const isBusyRef = useRef(false);
   const lastModelRefreshRef = useRef<number>(0);
 
   const isBusy = agentIsBusy || isGenerating;
   const hasProject = Boolean(agentProjectOverview);
+  pendingCountRef.current = pendingAttachments.length;
+  isBusyRef.current = isBusy;
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -251,6 +262,84 @@ export const AgentChatTerminalPane: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    const isInsideChatPane = (pos: { x: number; y: number } | undefined) => {
+      const aside = chatAsideRef.current;
+      if (!aside || !pos) return true;
+      const dpr = window.devicePixelRatio || 1;
+      const isMac = /mac/i.test(navigator.userAgent);
+      // Su macOS AppKit/WKWebView wry emette coordinate logiche; su Windows/Linux emette pixel fisici
+      const useLogical =
+        isMac && pos.x <= window.innerWidth + 4 && pos.y <= window.innerHeight + 4;
+      const x = useLogical ? pos.x : pos.x / dpr;
+      const y = useLogical ? pos.y : pos.y / dpr;
+      const rect = aside.getBoundingClientRect();
+      return (
+        x >= rect.left - 12 &&
+        x <= rect.right + 12 &&
+        y >= rect.top - 12 &&
+        y <= rect.bottom + 12
+      );
+    };
+
+    void getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        if (!active) return;
+        const payload = event.payload;
+        if (payload.type === 'leave') {
+          setIsDraggingFiles(false);
+          return;
+        }
+        if (payload.type === 'enter' || payload.type === 'over') {
+          if (isBusyRef.current) {
+            setIsDraggingFiles(false);
+            return;
+          }
+          setIsDraggingFiles(isInsideChatPane(payload.position));
+          return;
+        }
+        if (payload.type === 'drop') {
+          setIsDraggingFiles(false);
+          if (isBusyRef.current || !isInsideChatPane(payload.position)) return;
+          if (!payload.paths || payload.paths.length === 0) return;
+          const { attachments, warnings } = await readDroppedAttachmentPaths(
+            payload.paths,
+            pendingCountRef.current
+          );
+          if (!active) return;
+          if (attachments.length > 0) {
+            setPendingAttachments((prev) => [...prev, ...attachments]);
+          }
+          if (warnings.length > 0) {
+            setAttachWarnings(warnings);
+            window.setTimeout(() => setAttachWarnings([]), 4500);
+          } else {
+            setAttachWarnings([]);
+          }
+        }
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // Ignora se non siamo nel runtime WebView Tauri
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   const handleRemoveAttachment = (attId: string) => {
     setPendingAttachments((prev) => prev.filter((a) => a.id !== attId));
   };
@@ -306,7 +395,10 @@ export const AgentChatTerminalPane: React.FC = () => {
   };
 
   return (
-    <aside className="flex h-full min-h-0 flex-col border-l border-slate-800/80 bg-slate-900/65">
+    <aside
+      ref={chatAsideRef}
+      className="flex h-full min-h-0 flex-col border-l border-slate-800/80 bg-slate-900/65"
+    >
       {/* Header Chat Unificata */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -806,11 +898,18 @@ export const AgentChatTerminalPane: React.FC = () => {
       {/* Finestra di dialogo ancorata in basso in stile Google Antigravity + Upload File & Immagini */}
       <form
         onSubmit={(e) => void handleChatSubmit(e)}
+        onDragEnter={(e) => {
+          e.preventDefault();
+          if (!isBusy) setIsDraggingFiles(true);
+        }}
         onDragOver={(e) => {
           e.preventDefault();
-          setIsDraggingFiles(true);
+          if (!isBusy) setIsDraggingFiles(true);
         }}
-        onDragLeave={() => setIsDraggingFiles(false)}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+          setIsDraggingFiles(false);
+        }}
         onDrop={handleDrop}
         className="mt-auto shrink-0 border-t border-slate-800/80 bg-[#070b14] p-2.5"
       >

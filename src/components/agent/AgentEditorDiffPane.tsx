@@ -36,7 +36,8 @@ const SafeDiffEditor: React.FC<{
   language: string;
   original: string;
   modified: string;
-}> = ({ language, original, modified }) => {
+  theme: 'light' | 'vs-dark';
+}> = ({ language, original, modified, theme }) => {
   const modelsRef = useRef<{
     original?: { isDisposed?: () => boolean; dispose?: () => void } | null;
     modified?: { isDisposed?: () => boolean; dispose?: () => void } | null;
@@ -69,7 +70,7 @@ const SafeDiffEditor: React.FC<{
   return (
     <DiffEditor
       height="100%"
-      theme="vs-dark"
+      theme={theme}
       language={language}
       original={original}
       modified={modified}
@@ -95,6 +96,7 @@ const SafeDiffEditor: React.FC<{
 export const AgentEditorDiffPane: React.FC = () => {
   const {
     language,
+    theme,
     agentProjectOverview,
     agentOpenTabs,
     agentSelectedFilePath,
@@ -121,6 +123,7 @@ export const AgentEditorDiffPane: React.FC = () => {
 
   const t = TRANSLATIONS[language].agent;
   const tc = TRANSLATIONS[language].codeViewer;
+  const monacoTheme: 'light' | 'vs-dark' = theme === 'light' ? 'light' : 'vs-dark';
   const activePath = agentSelectedFilePath;
   const pending = activePath ? agentPendingChanges[activePath] : undefined;
   const pendingCount = Object.values(agentPendingChanges).filter(
@@ -367,7 +370,7 @@ export const AgentEditorDiffPane: React.FC = () => {
           <Editor
             key={`scratch-${activeScratchBlock?.id || 'live'}`}
             height="100%"
-            theme="vs-dark"
+            theme={monacoTheme}
             language={scratchMonacoLang}
             value={scratchCode || streamingContent}
             onChange={(val) => setEditableCode(val ?? '')}
@@ -590,7 +593,7 @@ export const AgentEditorDiffPane: React.FC = () => {
               <Editor
                 key={`del-${activePath}`}
                 height="100%"
-                theme="vs-dark"
+                theme={monacoTheme}
                 path={activePath}
                 language={monacoLang}
                 value={pending.originalContent}
@@ -609,12 +612,13 @@ export const AgentEditorDiffPane: React.FC = () => {
             language={monacoLang}
             original={pending.originalContent}
             modified={pending.proposedContent}
+            theme={monacoTheme}
           />
         ) : (
           <Editor
             key={`edit-${activePath}`}
             height="100%"
-            theme="vs-dark"
+            theme={monacoTheme}
             path={activePath}
             language={monacoLang}
             value={draftContent}
