@@ -237,6 +237,14 @@ pub struct MainFileSnippet {
     pub truncated: bool,
 }
 
+const RULE_FILENAMES: &[&str] = &[
+    ".syndrules",
+    "AGENTS.md",
+    "SYND.md",
+    ".cursorrules",
+    ".github/copilot-instructions.md",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectContextPayload {
@@ -249,7 +257,17 @@ pub struct ProjectContextPayload {
     pub recent_commits: Vec<String>,
     pub recent_log_tail: Option<String>,
     pub log_lines_count: usize,
+    pub project_rules: Option<String>,
     pub prompt_context: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSearchMatch {
+    pub path: String,
+    pub line_number: usize,
+    pub line_text: String,
+    pub query: String,
 }
 
 fn current_epoch_ms() -> u64 {
@@ -1385,6 +1403,7 @@ pub async fn build_project_context(
         };
 
         let (recent_log_tail, log_lines_count) = collect_log_tail(&project_path);
+        let project_rules = collect_project_rules(&project_path);
 
         let project_name = project_path
             .file_name()
@@ -1398,6 +1417,10 @@ pub async fn build_project_context(
             ),
             format!("Project structure:\n{}", tree_text),
         ];
+
+        if let Some(ref rules) = project_rules {
+            prompt_sections.push(format!("Project rules (.syndrules / AGENTS.md):\n{}", rules));
+        }
 
         if !main_files.is_empty() {
             let files_block = main_files
@@ -1429,6 +1452,7 @@ pub async fn build_project_context(
             recent_commits,
             recent_log_tail,
             log_lines_count,
+            project_rules,
             prompt_context: prompt_sections.join("\n\n"),
         })
     })
@@ -1706,6 +1730,145 @@ pub async fn run_parallel_cpu_validation(
         .map_err(|e| format!("Errore thread validazione CPU: {}", e))
 }
 
+fn collect_project_rules(project_path: &Path) -> Option<String> {
+    const MAX_RULE_CHARS: usize = 3_500;
+    let mut parts = Vec::new();
+    let mut total_chars = 0usize;
+
+    for rel in RULE_FILENAMES {
+        let full = project_path.join(rel);
+        if !full.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&full) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let remaining = MAX_RULE_CHARS.saturating_sub(total_chars);
+        if remaining < 80 {
+            break;
+        }
+        let clipped: String = trimmed.chars().take(remaining).collect();
+        total_chars += clipped.chars().count();
+        parts.push(format!("[{}]\n{}", rel, clipped));
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
+
+fn search_project_files_blocking(
+    root: &Path,
+    queries: &[String],
+    max_results: usize,
+) -> Vec<CodeSearchMatch> {
+    let clean_queries: Vec<(String, String)> = queries
+        .iter()
+        .map(|q| q.trim().to_string())
+        .filter(|q| q.chars().count() >= 2)
+        .take(6)
+        .map(|q| {
+            let lower = q.to_ascii_lowercase();
+            (q, lower)
+        })
+        .collect();
+    if clean_queries.is_empty() || max_results == 0 {
+        return Vec::new();
+    }
+
+    let mut matches = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let mut visited_files = 0usize;
+
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 10 || matches.len() >= max_results || visited_files >= 600 {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if matches.len() >= max_results || visited_files >= 600 {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = path.is_dir();
+            if should_exclude_entry(&name, is_dir) {
+                continue;
+            }
+            if is_dir {
+                stack.push((path, depth + 1));
+                continue;
+            }
+
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > 256 * 1024 {
+                continue;
+            }
+            visited_files += 1;
+
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bytes.iter().take(512).any(|&b| b == 0) {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+
+            let rel_path = path
+                .strip_prefix(root)
+                .map(normalize_rel_path)
+                .unwrap_or_else(|_| name.clone());
+
+            for (idx, line) in text.lines().enumerate() {
+                let lower_line = line.to_ascii_lowercase();
+                for (orig_q, lower_q) in &clean_queries {
+                    if lower_line.contains(lower_q) {
+                        let snippet: String = line.trim().chars().take(180).collect();
+                        matches.push(CodeSearchMatch {
+                            path: rel_path.clone(),
+                            line_number: idx + 1,
+                            line_text: snippet,
+                            query: orig_q.clone(),
+                        });
+                        break;
+                    }
+                }
+                if matches.len() >= max_results {
+                    break;
+                }
+            }
+        }
+    }
+
+    matches
+}
+
+/// Ricerca rapida case-insensitive nel progetto aperto (nessun embedding richiesto).
+#[tauri::command]
+pub async fn search_in_files(
+    state: State<'_, AppState>,
+    queries: Vec<String>,
+    max_results: Option<usize>,
+) -> Result<Vec<CodeSearchMatch>, String> {
+    let project_root = get_active_project_root(&state)?;
+    let limit = max_results.unwrap_or(15).clamp(1, 40);
+    tokio::task::spawn_blocking(move || search_project_files_blocking(&project_root, &queries, limit))
+        .await
+        .map_err(|e| format!("Errore ricerca file: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1769,6 +1932,34 @@ mod tests {
         let ok_res = validate_project_files_parallel(&tmp, &["valid.json".to_string()]);
         assert!(ok_res.success);
         assert!(ok_res.issues.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn loads_project_rules_and_searches_files_safely() {
+        let tmp = std::env::temp_dir().join(format!("synd_rules_search_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::create_dir_all(tmp.join("src"));
+        let _ = fs::create_dir_all(tmp.join("node_modules/pkg"));
+
+        let _ = fs::write(tmp.join(".syndrules"), "Always use TypeScript strict mode.");
+        let _ = fs::write(
+            tmp.join("src/nasdaq.ts"),
+            "export async function fetchNasdaqTop10() { return []; }\n",
+        );
+        let _ = fs::write(
+            tmp.join("node_modules/pkg/ignored.ts"),
+            "export function fetchNasdaqTop10() {}",
+        );
+
+        let rules = collect_project_rules(&tmp).expect("rules should load");
+        assert!(rules.contains("TypeScript strict mode"));
+
+        let hits = search_project_files_blocking(&tmp, &["fetchNasdaqTop10".into()], 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "src/nasdaq.ts");
+        assert_eq!(hits[0].line_number, 1);
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -377,7 +377,15 @@ export interface ProjectContextPayload {
   recentCommits: string[];
   recentLogTail: string | null;
   logLinesCount: number;
+  projectRules?: string | null;
   promptContext: string;
+}
+
+export interface CodeSearchMatch {
+  path: string;
+  lineNumber: number;
+  lineText: string;
+  query: string;
 }
 
 export interface AgentPlannedFileChange {

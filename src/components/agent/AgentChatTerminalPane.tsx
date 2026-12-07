@@ -37,6 +37,13 @@ import {
   buildModelAvailabilityOptions,
   formatModelOptionLabel,
 } from '../../utils/modelAvailability';
+import {
+  buildMentionSuggestions,
+  extractTrailingMentionQuery,
+  flattenProjectFilePaths,
+  MentionSuggestion,
+} from '../../utils/atMentions';
+import { extractStreamingOperations } from '../../utils/agentActions';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -143,12 +150,19 @@ export const AgentChatTerminalPane: React.FC = () => {
   const tc = TRANSLATIONS[language].chat;
 
   const [chatInput, setChatInput] = useState('');
+  const [mentionQuery, setMentionQuery] = useState<{
+    startIdx: number;
+    endIdx: number;
+    query: string;
+  } | null>(null);
+  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [attachWarnings, setAttachWarnings] = useState<string[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const chatAsideRef = useRef<HTMLElement>(null);
   const pendingCountRef = useRef(0);
   const isBusyRef = useRef(false);
@@ -158,6 +172,40 @@ export const AgentChatTerminalPane: React.FC = () => {
   const hasProject = Boolean(agentProjectOverview);
   pendingCountRef.current = pendingAttachments.length;
   isBusyRef.current = isBusy;
+
+  const projectFilePaths = useMemo(
+    () => flattenProjectFilePaths(agentProjectOverview?.tree || []),
+    [agentProjectOverview?.tree]
+  );
+
+  const mentionSuggestions = useMemo(() => {
+    if (!hasProject || !mentionQuery) return [];
+    return buildMentionSuggestions(mentionQuery.query, projectFilePaths, language);
+  }, [hasProject, mentionQuery, projectFilePaths, language]);
+
+  const streamingOps = useMemo(
+    () => (agentIsBusy ? extractStreamingOperations(agentStreamingText) : []),
+    [agentIsBusy, agentStreamingText]
+  );
+
+  const applyMentionSuggestion = (item: MentionSuggestion) => {
+    if (!mentionQuery) return;
+    const before = chatInput.slice(0, mentionQuery.startIdx);
+    const after = chatInput.slice(mentionQuery.endIdx);
+    const inserted = `${item.insertText} `;
+    const nextValue = `${before}${inserted}${after}`;
+    setChatInput(nextValue);
+    setMentionQuery(null);
+    setMentionHighlightIdx(0);
+    const nextCursor = before.length + inserted.length;
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -730,14 +778,12 @@ export const AgentChatTerminalPane: React.FC = () => {
 
                 <p className="text-[11px] text-slate-400">
                   {tc.generatingWith} <strong className="text-cyan-300">{selectedModel}</strong>
-                  {streamingContent ? ` • ${streamingContent.length} ch` : ''}
+                  {streamingContent
+                    ? language === 'en'
+                      ? ` • Writing directly to editor (${streamingContent.length} ch)`
+                      : ` • Scrittura diretta nell'editor (${streamingContent.length} ch)`
+                    : ''}
                 </p>
-
-                {streamingContent && (
-                  <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-800/80 bg-[#050811] p-2 font-mono text-[10px] text-slate-300">
-                    {streamingContent.slice(-1400)}
-                  </pre>
-                )}
               </div>
             )}
 
@@ -883,10 +929,17 @@ export const AgentChatTerminalPane: React.FC = () => {
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-300" />
                   <span className="font-medium">{agentStatusText}</span>
                 </div>
-                {agentStreamingText && (
-                  <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-800/80 bg-slate-950/90 p-2 font-mono text-[10px] text-slate-300">
-                    {agentStreamingText.slice(-1800)}
-                  </pre>
+                {streamingOps.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {streamingOps.map((op) => (
+                      <span
+                        key={op}
+                        className="rounded border border-cyan-500/30 bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300"
+                      >
+                        {op}
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -940,12 +993,41 @@ export const AgentChatTerminalPane: React.FC = () => {
         )}
 
         <div
-          className={`flex flex-col rounded-xl border bg-slate-900/95 transition ${
+          className={`relative flex flex-col rounded-xl border bg-slate-900/95 transition ${
             isDraggingFiles
               ? 'border-cyan-400 ring-2 ring-cyan-500/30'
               : 'border-slate-700/90 focus-within:border-cyan-500/80'
           }`}
         >
+          {mentionSuggestions.length > 0 && (
+            <div className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-52 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900/95 p-1 shadow-2xl backdrop-blur">
+              {mentionSuggestions.map((item, idx) => {
+                const isSelected = idx === mentionHighlightIdx;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyMentionSuggestion(item);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition ${
+                      isSelected
+                        ? 'bg-cyan-500/20 text-cyan-200'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span className="truncate font-mono">{item.label}</span>
+                    {item.description && (
+                      <span className="shrink-0 text-[10px] text-slate-400">
+                        {item.description}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {pendingAttachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 border-b border-slate-800/80 px-2.5 py-2">
               {pendingAttachments.map((att) => (
@@ -986,11 +1068,49 @@ export const AgentChatTerminalPane: React.FC = () => {
             </div>
           ) : (
             <textarea
+              ref={textareaRef}
               rows={3}
               value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setChatInput(val);
+                const cursor = e.target.selectionStart ?? val.length;
+                const nextMention = hasProject
+                  ? extractTrailingMentionQuery(val, cursor)
+                  : null;
+                setMentionQuery(nextMention);
+                setMentionHighlightIdx(0);
+              }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
+                if (mentionSuggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionHighlightIdx((prev) =>
+                      (prev + 1) % mentionSuggestions.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionHighlightIdx((prev) =>
+                      (prev - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const chosen =
+                      mentionSuggestions[mentionHighlightIdx] || mentionSuggestions[0];
+                    if (chosen) applyMentionSuggestion(chosen);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionQuery(null);
+                    return;
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleChatSubmit();

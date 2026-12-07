@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import {
   ActiveNetworkJob,
+  CodeSearchMatch,
   CpuValidationResult,
   EngineInstallProgress,
   EngineInstallResult,
@@ -1249,6 +1250,16 @@ export async function getCommandOutput(): Promise<import('../types').CommandOutp
 export async function buildProjectContext(): Promise<import('../types').ProjectContextPayload> {
   requireTauriAgent();
   return invoke<import('../types').ProjectContextPayload>('build_project_context');
+}
+
+export async function searchProjectFiles(
+  queries: string[],
+  maxResults = 12
+): Promise<CodeSearchMatch[]> {
+  if (!isTauriRuntime() || queries.length === 0) {
+    return [];
+  }
+  return invoke<CodeSearchMatch[]>('search_in_files', { queries, maxResults });
 }
 
 /**

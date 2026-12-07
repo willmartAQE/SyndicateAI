@@ -3679,6 +3679,7 @@ fn main() {
             agent::get_command_output,
             agent::build_project_context,
             agent::run_parallel_cpu_validation,
+            agent::search_in_files,
             read_dropped_attachment,
             external_links::fetch_external_links
         ])

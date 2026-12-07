@@ -81,6 +81,10 @@ export function sanitizeAgentCommands(rawCommands: string[]): string[] {
 
       if (!normalized) continue;
       if (DAEMON_OR_GLOBAL_CMD_RE.test(normalized)) continue;
+      // Syndicate AI gestisce automaticamente checkpoint e commit git tramite UI/Accept
+      if (/^git\s+(?:init|add|commit|push|checkout|reset|rebase|merge)\b/i.test(normalized)) {
+        continue;
+      }
 
       const firstToken = (normalized.split(/\s+/)[0] || '')
         .toLowerCase()
@@ -157,6 +161,35 @@ export function inferMonacoLanguage(filePath: string): string {
   }
 }
 
+function isValidAgentPlanPath(rawPath: string): boolean {
+  const clean = rawPath.trim().replace(/^\.\//, '');
+  if (!clean) return false;
+  if (clean === '.git' || clean.startsWith('.git/') || clean.includes('/.git')) return false;
+  if (/(?:relative\/(?:dir\/)?path\/|path\/to\/)/i.test(clean)) return false;
+  return true;
+}
+
+function tryParsePlanJsonLenient(rawJson: string): {
+  explanation?: unknown;
+  files?: Array<{ path?: unknown; action?: unknown; summary?: unknown }>;
+  commands?: unknown[];
+  commitMessage?: unknown;
+} | null {
+  try {
+    return JSON.parse(rawJson.trim());
+  } catch {
+    // Ripara comuni errori JSON di modelli piccoli (es. `"create" if not exists`)
+    const repaired = rawJson
+      .trim()
+      .replace(/("\s*(?:create|modify|delete)"\s+)if\s+not\s+exists/gi, '$1');
+    try {
+      return JSON.parse(repaired);
+    } catch {
+      return null;
+    }
+  }
+}
+
 /**
  * Estrae il piano JSON strutturato dalla risposta Fase 1 dell'Agente AI,
  * con fallback euristico se il modello produce testo misto.
@@ -167,94 +200,153 @@ export function parseAgentPlanResponse(
 ): ParsedAgentPlanResponse {
   const jsonBlocks = Array.from(rawText.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
   for (const match of jsonBlocks) {
-    try {
-      const parsed = JSON.parse(match[1].trim()) as {
-        explanation?: unknown;
-        files?: Array<{ path?: unknown; action?: unknown; summary?: unknown }>;
-        commands?: unknown[];
-        commitMessage?: unknown;
-      };
-      if (parsed && (Array.isArray(parsed.files) || typeof parsed.explanation === 'string')) {
-        const files: AgentPlannedFileChange[] = (parsed.files || [])
-          .filter((f) => f && typeof f.path === 'string' && f.path.trim().length > 0)
-          .map((f) => {
-            const act = String(f.action || 'modify').toLowerCase();
-            const action: AgentPlannedFileChange['action'] =
-              act === 'create' || act === 'add'
-                ? 'create'
-                : act === 'delete' || act === 'remove'
-                  ? 'delete'
-                  : 'modify';
-            return {
-              path: String(f.path).trim().replace(/^\.\//, ''),
-              action,
-              summary: typeof f.summary === 'string' ? f.summary.trim() : '',
-            };
-          });
+    const parsed = tryParsePlanJsonLenient(match[1]);
+    if (parsed && (Array.isArray(parsed.files) || typeof parsed.explanation === 'string')) {
+      const files: AgentPlannedFileChange[] = (parsed.files || [])
+        .filter(
+          (f) =>
+            f && typeof f.path === 'string' && isValidAgentPlanPath(f.path)
+        )
+        .map((f) => {
+          const act = String(f.action || 'modify').toLowerCase();
+          const action: AgentPlannedFileChange['action'] =
+            act.includes('create') || act.includes('add')
+              ? 'create'
+              : act.includes('delete') || act.includes('remove')
+                ? 'delete'
+                : 'modify';
+          return {
+            path: String(f.path).trim().replace(/^\.\//, ''),
+            action,
+            summary: typeof f.summary === 'string' ? f.summary.trim() : '',
+          };
+        });
 
-        const commands = Array.isArray(parsed.commands)
-          ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
-          : [];
+      const commands = Array.isArray(parsed.commands)
+        ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
+        : [];
 
-        const explanation =
-          typeof parsed.explanation === 'string' && parsed.explanation.trim()
-            ? parsed.explanation.trim()
-            : rawText.replace(/```[\s\S]*?```/g, '').trim() || fallbackPrompt;
+      const explanation =
+        typeof parsed.explanation === 'string' && parsed.explanation.trim()
+          ? parsed.explanation.trim()
+          : fallbackPrompt.slice(0, 120);
 
-        const commitMessage =
-          typeof parsed.commitMessage === 'string' && parsed.commitMessage.trim()
-            ? parsed.commitMessage.trim()
-            : `feat(agent): ${fallbackPrompt.slice(0, 60)}`;
+      const commitMessage =
+        typeof parsed.commitMessage === 'string' && parsed.commitMessage.trim()
+          ? parsed.commitMessage.trim()
+          : `feat(agent): ${fallbackPrompt.slice(0, 60)}`;
 
-        return { explanation, files, commands, commitMessage };
-      }
-    } catch {
-      // Prova il blocco JSON successivo
+      return { explanation, files, commands, commitMessage };
     }
   }
 
   // Fallback se il modello risponde con JSON senza fence
   const rawJsonMatch = rawText.match(/\{[\s\S]*"files"\s*:\s*\[[\s\S]*\]\s*[\s\S]*\}/);
   if (rawJsonMatch) {
-    try {
-      const parsed = JSON.parse(rawJsonMatch[0]) as {
-        explanation?: string;
-        files?: Array<{ path: string; action?: string; summary?: string }>;
-        commands?: string[];
-        commitMessage?: string;
+    const parsed = tryParsePlanJsonLenient(rawJsonMatch[0]);
+    if (parsed && Array.isArray(parsed.files)) {
+      return {
+        explanation:
+          typeof parsed.explanation === 'string' && parsed.explanation.trim()
+            ? parsed.explanation.trim()
+            : fallbackPrompt.slice(0, 120),
+        files: parsed.files
+          .filter((f) => typeof f.path === 'string' && isValidAgentPlanPath(f.path))
+          .map((f) => ({
+            path: String(f.path).trim().replace(/^\.\//, ''),
+            action:
+              String(f.action || '').toLowerCase().includes('create')
+                ? 'create'
+                : String(f.action || '').toLowerCase().includes('delete')
+                  ? 'delete'
+                  : 'modify',
+            summary: typeof f.summary === 'string' ? f.summary.trim() : '',
+          })),
+        commands: Array.isArray(parsed.commands)
+          ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
+          : [],
+        commitMessage:
+          typeof parsed.commitMessage === 'string' && parsed.commitMessage.trim()
+            ? parsed.commitMessage.trim()
+            : `feat(agent): ${fallbackPrompt.slice(0, 60)}`,
       };
-      if (Array.isArray(parsed.files)) {
-        return {
-          explanation: parsed.explanation?.trim() || rawText.trim(),
-          files: parsed.files
-            .filter((f) => f.path?.trim())
-            .map((f) => ({
-              path: f.path.trim().replace(/^\.\//, ''),
-              action:
-                f.action === 'create'
-                  ? 'create'
-                  : f.action === 'delete'
-                    ? 'delete'
-                    : 'modify',
-              summary: f.summary?.trim() || '',
-            })),
-          commands: Array.isArray(parsed.commands)
-            ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
-            : [],
-          commitMessage: parsed.commitMessage?.trim() || `feat(agent): ${fallbackPrompt.slice(0, 60)}`,
-        };
-      }
-    } catch {
-      // Ignora
     }
   }
 
   return {
-    explanation: rawText.trim() || fallbackPrompt,
+    explanation: rawText.replace(/```[\s\S]*?```/g, '').trim() || fallbackPrompt,
     files: [],
     commands: [],
     commitMessage: `feat(agent): ${fallbackPrompt.slice(0, 60)}`,
   };
+}
+
+export interface StreamingWritePreview {
+  path: string;
+  content: string;
+  isWriting: boolean;
+}
+
+/**
+ * Estrae in tempo reale l'ultimo blocco `<<<SYND_WRITE path="...">>>` dallo stream LLM
+ * per mostrare il codice direttamente dentro Monaco Editor invece che nella box Thinking.
+ */
+export function extractStreamingWritePreview(rawText: string): StreamingWritePreview | null {
+  if (!rawText) return null;
+  const openRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?/g;
+  let lastMatch: RegExpExecArray | null = null;
+  for (const m of rawText.matchAll(openRegex)) {
+    lastMatch = m;
+  }
+  if (!lastMatch || typeof lastMatch.index !== 'number') {
+    return null;
+  }
+  const filePath = lastMatch[1].trim().replace(/^\.\//, '');
+  if (!filePath) return null;
+
+  const afterOpen = rawText.slice(lastMatch.index + lastMatch[0].length);
+  const closeMatch = afterOpen.match(/<<<END_SYND_WRITE>{2,3}/);
+  if (closeMatch && typeof closeMatch.index === 'number') {
+    return {
+      path: filePath,
+      content: afterOpen.slice(0, closeMatch.index).replace(/\n$/, ''),
+      isWriting: false,
+    };
+  }
+  return {
+    path: filePath,
+    content: afterOpen,
+    isWriting: true,
+  };
+}
+
+/**
+ * Estrae solo l'elenco sintetico delle operazioni in corso dallo stream (senza codice sorgente).
+ */
+export function extractStreamingOperations(rawText: string): string[] {
+  if (!rawText) return [];
+  const ops: string[] = [];
+  for (const m of rawText.matchAll(/<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>/g)) {
+    const p = m[1].trim().replace(/^\.\//, '');
+    const label = `write: ${p}`;
+    if (p && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+    const p = m[1].trim().replace(/^\.\//, '');
+    const label = `delete: ${p}`;
+    if (p && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+    const p = m[1].trim().replace(/^\.\//, '');
+    const label = `mkdir: ${p}`;
+    if (p && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_CMD>>>\s*([^\n<]+)/g)) {
+    const cmd = m[1].trim();
+    const label = `cmd: ${cmd}`;
+    if (cmd && !ops.includes(label)) ops.push(label);
+  }
+  return ops;
 }
 
 const SYND_TOOL_DELIMITER_RE =

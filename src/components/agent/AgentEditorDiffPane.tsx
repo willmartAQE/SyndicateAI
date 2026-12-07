@@ -9,15 +9,20 @@ import {
   FilePlus2,
   FolderOpen,
   GitCommit,
+  Loader2,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
 import { saveCodeFile } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
-import { inferMonacoLanguage } from '../../utils/agentActions';
+import {
+  extractStreamingWritePreview,
+  inferMonacoLanguage,
+} from '../../utils/agentActions';
 import { getFilenameForLanguage } from '../../utils/codeExtractor';
 import { ensureMonacoConfigured } from '../../utils/monacoSetup';
 
@@ -104,6 +109,7 @@ export const AgentEditorDiffPane: React.FC = () => {
     agentOpenedFile,
     agentPendingChanges,
     agentIsBusy,
+    agentStreamingText,
     codeBlocks,
     activeCodeBlockId,
     editableCode,
@@ -119,6 +125,8 @@ export const AgentEditorDiffPane: React.FC = () => {
     rollbackAgentCheckpoint,
     setActiveCodeBlock,
     setEditableCode,
+    runInlineCodeEdit,
+    stageAgentInlineChange,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].agent;
@@ -137,6 +145,163 @@ export const AgentEditorDiffPane: React.FC = () => {
   const [scratchCopied, setScratchCopied] = useState(false);
   const [scratchSavedPath, setScratchSavedPath] = useState<string | null>(null);
   const [scratchSaveError, setScratchSaveError] = useState<string | null>(null);
+  const [inlineEditOpen, setInlineEditOpen] = useState(false);
+  const [inlineEditInstruction, setInlineEditInstruction] = useState('');
+  const [inlineEditSelection, setInlineEditSelection] = useState<{
+    text: string;
+    startLine: number;
+    endLine: number;
+  }>({ text: '', startLine: 1, endLine: 1 });
+  const [inlineEditBusy, setInlineEditBusy] = useState(false);
+  const [inlineEditError, setInlineEditError] = useState<string | null>(null);
+  const monacoEditorRef = useRef<
+    Parameters<NonNullable<React.ComponentProps<typeof Editor>['onMount']>>[0] | null
+  >(null);
+
+  const openInlineEditBar = () => {
+    try {
+      const ed = monacoEditorRef.current;
+      const model = ed?.getModel();
+      const sel = ed?.getSelection();
+      if (ed && model && sel && !sel.isEmpty()) {
+        setInlineEditSelection({
+          text: model.getValueInRange(sel),
+          startLine: sel.startLineNumber,
+          endLine: sel.endLineNumber,
+        });
+      } else {
+        setInlineEditSelection({
+          text: '',
+          startLine: 1,
+          endLine: model?.getLineCount() || 1,
+        });
+      }
+    } catch {
+      setInlineEditSelection({ text: '', startLine: 1, endLine: 1 });
+    }
+    setInlineEditError(null);
+    setInlineEditOpen(true);
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!agentProjectOverview && !codeBlocks.length && !streamingContent) return;
+        e.preventDefault();
+        openInlineEditBar();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [agentProjectOverview, codeBlocks.length, streamingContent]);
+
+  const handleSubmitInlineEdit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!inlineEditInstruction.trim() || inlineEditBusy) return;
+
+    const inProject = Boolean(agentProjectOverview && activePath);
+    const currentText = inProject
+      ? draftsByPath[activePath!] !== undefined
+        ? draftsByPath[activePath!]
+        : pending && pending.action !== 'delete'
+          ? pending.proposedContent
+          : agentOpenedFiles[activePath!]?.content ?? agentOpenedFile?.content ?? ''
+      : scratchCode || streamingContent;
+    const targetLang = inProject ? inferMonacoLanguage(activePath!) : scratchMonacoLang;
+
+    setInlineEditBusy(true);
+    setInlineEditError(null);
+    try {
+      const nextCode = await runInlineCodeEdit({
+        filePath: inProject ? activePath : null,
+        fullContent: currentText,
+        selectedText: inlineEditSelection.text,
+        startLine: inlineEditSelection.startLine,
+        endLine: inlineEditSelection.endLine,
+        instruction: inlineEditInstruction.trim(),
+        languageName: targetLang,
+      });
+
+      if (inProject && activePath) {
+        await stageAgentInlineChange({
+          filePath: activePath,
+          originalBaseline: agentOpenedFiles[activePath]?.content ?? currentText,
+          nextContent: nextCode,
+          summary: `Cmd+K: ${inlineEditInstruction.trim()}`,
+        });
+        setDraftsByPath((prev) => {
+          if (!(activePath in prev)) return prev;
+          const next = { ...prev };
+          delete next[activePath];
+          return next;
+        });
+        setActiveManualMode(false);
+      } else {
+        setEditableCode(nextCode);
+      }
+      setInlineEditOpen(false);
+      setInlineEditInstruction('');
+    } catch (err) {
+      setInlineEditError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInlineEditBusy(false);
+    }
+  };
+
+  const inlineEditBar = inlineEditOpen ? (
+    <form
+      onSubmit={(e) => void handleSubmitInlineEdit(e)}
+      className="border-b border-cyan-500/35 bg-slate-900/95 px-3 py-2"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded bg-violet-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+          <Sparkles className="h-3 w-3 text-violet-300" />
+          {inlineEditSelection.text.trim()
+            ? t.inlineEditScopeLines(inlineEditSelection.startLine, inlineEditSelection.endLine)
+            : t.inlineEditScopeFile}
+        </span>
+        <input
+          type="text"
+          autoFocus
+          value={inlineEditInstruction}
+          onChange={(e) => setInlineEditInstruction(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setInlineEditOpen(false);
+            }
+          }}
+          placeholder={t.inlineEditPlaceholder}
+          disabled={inlineEditBusy}
+          className="min-w-[200px] flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-cyan-500 disabled:opacity-50"
+        />
+        <button
+          type="submit"
+          disabled={!inlineEditInstruction.trim() || inlineEditBusy}
+          className="inline-flex items-center gap-1 rounded-md bg-violet-500 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-violet-400 disabled:opacity-45"
+        >
+          {inlineEditBusy ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>{t.inlineEditApplying}</span>
+            </>
+          ) : (
+            <span>{t.inlineEditApply}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setInlineEditOpen(false)}
+          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {inlineEditError && (
+        <p className="mt-1 text-[11px] text-rose-300">{inlineEditError}</p>
+      )}
+    </form>
+  ) : null;
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
@@ -338,6 +503,15 @@ export const AgentEditorDiffPane: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              onClick={openInlineEditBar}
+              disabled={!scratchCode || isGenerating || inlineEditBusy}
+              className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t.inlineEditBtn}
+            </button>
+            <button
+              type="button"
               onClick={() => void handleCopyScratch()}
               disabled={!scratchCode}
               className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
@@ -366,6 +540,8 @@ export const AgentEditorDiffPane: React.FC = () => {
           </div>
         </div>
 
+        {inlineEditBar}
+
         <div className="min-h-0 flex-1">
           <Editor
             key={`scratch-${activeScratchBlock?.id || 'live'}`}
@@ -373,8 +549,62 @@ export const AgentEditorDiffPane: React.FC = () => {
             theme={monacoTheme}
             language={scratchMonacoLang}
             value={scratchCode || streamingContent}
+            onMount={(editor, monaco) => {
+              monacoEditorRef.current = editor;
+              editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
+                openInlineEditBar();
+              });
+            }}
             onChange={(val) => setEditableCode(val ?? '')}
             options={{
+              minimap: { enabled: false },
+              fontSize: 12,
+              wordWrap: 'on',
+              scrollBeyondLastLine: false,
+              automaticLayout: true,
+            }}
+          />
+        </div>
+      </main>
+    );
+  }
+
+  const liveStreamingWrite = useMemo(
+    () => (agentIsBusy ? extractStreamingWritePreview(agentStreamingText) : null),
+    [agentIsBusy, agentStreamingText]
+  );
+
+  if (agentProjectOverview && liveStreamingWrite) {
+    const liveLang = inferMonacoLanguage(liveStreamingWrite.path);
+    return (
+      <main className="flex h-full min-w-0 flex-col bg-[#0b0f19]">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-xs font-semibold text-slate-100">
+              {liveStreamingWrite.path}
+            </span>
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
+              {liveLang}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              {liveStreamingWrite.isWriting ? tc.streamingBadge : t.statusPending}
+            </span>
+          </div>
+          <span className="font-mono text-[10px] text-slate-400">
+            {liveStreamingWrite.content.length} ch
+          </span>
+        </div>
+
+        <div className="min-h-0 flex-1">
+          <Editor
+            key={`live-stream-${liveStreamingWrite.path}`}
+            height="100%"
+            theme={monacoTheme}
+            language={liveLang}
+            value={liveStreamingWrite.content}
+            options={{
+              readOnly: true,
               minimap: { enabled: false },
               fontSize: 12,
               wordWrap: 'on',
@@ -469,7 +699,7 @@ export const AgentEditorDiffPane: React.FC = () => {
       </div>
 
       {/* Header file attivo + azioni approvazione/diff */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-xs font-semibold text-slate-100">
             {activePath}
@@ -500,6 +730,17 @@ export const AgentEditorDiffPane: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {pending?.action !== 'delete' && (
+            <button
+              type="button"
+              onClick={openInlineEditBar}
+              disabled={agentIsBusy || inlineEditBusy}
+              className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-45"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t.inlineEditBtn}
+            </button>
+          )}
           {pending && pending.status === 'pending' && !manualMode && (
             <>
               <button
@@ -581,6 +822,8 @@ export const AgentEditorDiffPane: React.FC = () => {
         </div>
       </div>
 
+      {inlineEditBar}
+
       {/* Monaco DiffEditor o Editor */}
       <div className="min-h-0 flex-1">
         {pending?.action === 'delete' ? (
@@ -622,6 +865,12 @@ export const AgentEditorDiffPane: React.FC = () => {
             path={activePath}
             language={monacoLang}
             value={draftContent}
+            onMount={(editor, monaco) => {
+              monacoEditorRef.current = editor;
+              editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
+                openInlineEditBar();
+              });
+            }}
             onChange={(val) => {
               const nextVal = val ?? '';
               setDraftsByPath((prev) => ({ ...prev, [activePath]: nextVal }));

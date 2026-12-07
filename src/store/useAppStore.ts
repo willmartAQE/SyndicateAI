@@ -94,6 +94,10 @@ import {
   enrichPromptWithExternalLinks,
   extractExternalUrls,
 } from '../utils/externalLinks';
+import {
+  flattenProjectFilePaths,
+  resolveAtMentionsAndSearchContext,
+} from '../utils/atMentions';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
@@ -298,6 +302,21 @@ interface AppStoreState {
   acceptAllAgentChanges: (commitMessage?: string) => Promise<AcceptChangesResult | null>;
   rollbackAgentCheckpoint: () => Promise<void>;
   runAgentTerminalCommand: (command: string) => Promise<CommandOutputResult | null>;
+  runInlineCodeEdit: (params: {
+    filePath: string | null;
+    fullContent: string;
+    selectedText: string;
+    startLine: number;
+    endLine: number;
+    instruction: string;
+    languageName: string;
+  }) => Promise<string>;
+  stageAgentInlineChange: (params: {
+    filePath: string;
+    originalBaseline: string;
+    nextContent: string;
+    summary: string;
+  }) => Promise<void>;
   clearAgentChat: () => void;
 }
 
@@ -3360,6 +3379,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       });
 
       let enrichedAgentPrompt = agentPromptWithAttachments;
+      const overviewTree = get().agentProjectOverview?.tree || [];
+      const projectFiles = flattenProjectFilePaths(overviewTree);
+      enrichedAgentPrompt = await resolveAtMentionsAndSearchContext({
+        rawPrompt: trimmed,
+        basePrompt: enrichedAgentPrompt,
+        context,
+        projectFiles,
+        terminalHistory: get().agentTerminalHistory,
+        alreadyLoadedPaths: openFileSnippets.map((f) => f.path),
+        language,
+      });
+
       if (extractExternalUrls(trimmed).length > 0) {
         set({
           agentStatusText:
@@ -3369,7 +3400,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
         const linkRes = await enrichPromptWithExternalLinks(
           trimmed,
-          agentPromptWithAttachments,
+          enrichedAgentPrompt,
           language
         );
         enrichedAgentPrompt = linkRes.enrichedPrompt;
@@ -3408,7 +3439,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             systemOverride: systemPrompt,
             temperature: 0.1,
-            maxTokens: 1000,
+            maxTokens: 450,
             numCtx: adaptivePlanCtx,
             phase: 'draft',
             hasAlternativeWorker: eligibleWorkers.length > 1,
@@ -3435,9 +3466,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: systemPrompt,
               temperature: 0.1,
-              maxTokens: 1000,
+              maxTokens: 450,
               numCtx: adaptivePlanCtx,
-              emitStream: true,
+              emitStream: false,
               images: agentHasImages ? agentImages : undefined,
             });
           } else {
@@ -3465,9 +3496,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           language,
           systemOverride: systemPrompt,
           temperature: 0.1,
-          maxTokens: 1000,
+          maxTokens: 450,
           numCtx: adaptivePlanCtx,
-          emitStream: true,
+          emitStream: false,
           images:
             agentHasImages && isVisionCapableModel(planModel)
               ? agentImages
@@ -3519,7 +3550,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ],
       }));
 
-      if (agentPermissionMode === 'full-auto') {
+      if (agentPermissionMode === 'full-auto' || agentPermissionMode === 'semi-auto') {
         await get().proceedAgentPlan(planId);
       }
     } catch (err) {
@@ -3685,7 +3716,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               phase: 'refine',
               hasAlternativeWorker: eligibleWorkers.length > 1,
               modelStrategy: 'best-fit',
-              emitStream: false,
+              emitStream: true,
+              onChunk: (token) => get().appendStreamToken(token),
             });
             rawExecText = remoteRes.fullResponse;
             totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
@@ -4071,6 +4103,186 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ],
       }));
     }
+  },
+
+  runInlineCodeEdit: async ({
+    filePath,
+    fullContent,
+    selectedText,
+    startLine,
+    endLine,
+    instruction,
+    languageName,
+  }) => {
+    const {
+      selectedModel,
+      ollamaUrl,
+      ollamaStatus,
+      models,
+      language,
+      routingMode,
+      nodeId,
+      authToken,
+      hardwareSpecs,
+      leaderboard,
+    } = get();
+
+    const lines = fullContent.split('\n');
+    const isSelectionMode = Boolean(selectedText.trim()) && lines.length > 0;
+    const safeStart = isSelectionMode ? Math.max(1, Math.min(startLine, lines.length)) : 1;
+    const safeEnd = isSelectionMode
+      ? Math.max(safeStart, Math.min(endLine, lines.length))
+      : lines.length;
+
+    const targetCode = isSelectionMode
+      ? lines.slice(safeStart - 1, safeEnd).join('\n')
+      : fullContent;
+    const beforeContext = isSelectionMode
+      ? lines.slice(Math.max(0, safeStart - 16), safeStart - 1).join('\n')
+      : '';
+    const afterContext = isSelectionMode
+      ? lines.slice(safeEnd, Math.min(lines.length, safeEnd + 16)).join('\n')
+      : '';
+
+    const systemOverride =
+      'You are a surgical inline code editor. Output ONLY the exact replacement code inside ONE fenced markdown block (```lang ... ```). No prose, no explanations, no line numbers.';
+
+    const promptParts = [
+      `FILE: ${filePath || 'scratchpad'} (${languageName})`,
+      isSelectionMode
+        ? `TARGET LINES ${safeStart}-${safeEnd} TO REPLACE:`
+        : 'FULL FILE TO UPDATE:',
+      ...(beforeContext ? [`--- CONTEXT BEFORE ---\n${beforeContext}`] : []),
+      `\`\`\`${languageName}\n${targetCode}\n\`\`\``,
+      ...(afterContext ? [`--- CONTEXT AFTER ---\n${afterContext}`] : []),
+      `INSTRUCTION: ${instruction.trim()}`,
+      isSelectionMode
+        ? 'Return ONLY the replacement snippet for the TARGET LINES block.'
+        : 'Return ONLY the complete updated file content inside one code block.',
+    ];
+    const inlinePrompt = promptParts.join('\n\n');
+    const adaptiveCtx = Math.min(
+      8192,
+      Math.max(2048, Math.ceil(inlinePrompt.length / 3 / 1024) * 1024 + 1024)
+    );
+
+    const localAvailable =
+      ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+    const shouldUseRemote =
+      (routingMode === 'network' || routingMode === 'swarm' || (routingMode === 'auto' && !localAvailable)) &&
+      Boolean(nodeId);
+
+    let rawOutput = '';
+    if (shouldUseRemote && nodeId) {
+      const readyWorkers = leaderboard.filter(
+        (w) =>
+          w.nodeId !== nodeId &&
+          w.isOnline &&
+          w.isSharing &&
+          w.workerReady &&
+          (w.models || []).length > 0
+      );
+      if (readyWorkers.length > 0) {
+        const res = await dispatchRemoteWithRetry({
+          sessionId: `inline-edit-${Date.now()}`,
+          requesterNodeId: nodeId,
+          authToken,
+          prompt: inlinePrompt,
+          model: selectedModel,
+          language,
+          systemOverride,
+          temperature: 0.15,
+          maxTokens: 2048,
+          numCtx: adaptiveCtx,
+          phase: 'refine',
+          hasAlternativeWorker: readyWorkers.length > 1,
+          modelStrategy: 'best-fit',
+          emitStream: false,
+        });
+        rawOutput = res.fullResponse;
+      }
+    }
+
+    if (!rawOutput) {
+      if (!ollamaStatus.running) {
+        throw new Error(
+          language === 'en'
+            ? 'Ollama is offline and no remote worker is available for Cmd+K.'
+            : 'Ollama non attivo e nessun nodo remoto disponibile per Cmd+K.'
+        );
+      }
+      const targetModel = resolveLocalBestFitModel(models, hardwareSpecs, selectedModel);
+      rawOutput = await generateCode({
+        prompt: inlinePrompt,
+        model: targetModel,
+        ollamaUrl,
+        language,
+        systemOverride,
+        temperature: 0.15,
+        maxTokens: 2048,
+        numCtx: adaptiveCtx,
+        emitStream: false,
+      });
+    }
+
+    const blocks = extractCodeBlocks(rawOutput, 'inline');
+    let replacement =
+      blocks.length > 0
+        ? blocks[0].code
+        : rawOutput
+            .replace(/^```[a-zA-Z0-9_+-]*\r?\n?/, '')
+            .replace(/\r?\n?```$/, '')
+            .trimEnd();
+
+    if (!replacement.trim()) {
+      throw new Error(
+        language === 'en'
+          ? 'The model returned an empty inline edit.'
+          : 'Il modello ha restituito una modifica vuota.'
+      );
+    }
+
+    if (!isSelectionMode) {
+      return replacement;
+    }
+
+    const updatedLines = [
+      ...lines.slice(0, safeStart - 1),
+      ...replacement.split('\n'),
+      ...lines.slice(safeEnd),
+    ];
+    return updatedLines.join('\n');
+  },
+
+  stageAgentInlineChange: async ({ filePath, originalBaseline, nextContent, summary }) => {
+    const existingPending = get().agentPendingChanges[filePath];
+    const baseline = existingPending ? existingPending.originalContent : originalBaseline;
+
+    await createGitCheckpoint().catch(() => null);
+    const writeRes = await writeProjectFile(filePath, nextContent);
+    set((state) => ({
+      agentOpenedFiles: {
+        ...state.agentOpenedFiles,
+        [writeRes.relativePath]: {
+          path: writeRes.relativePath,
+          relativePath: writeRes.relativePath,
+          content: nextContent,
+          sizeBytes: writeRes.bytesWritten,
+          lineCount: nextContent.split('\n').length,
+        },
+      },
+      agentPendingChanges: {
+        ...state.agentPendingChanges,
+        [writeRes.relativePath]: {
+          path: writeRes.relativePath,
+          action: 'modify',
+          status: 'pending',
+          originalContent: baseline,
+          proposedContent: nextContent,
+          summary,
+        },
+      },
+    }));
   },
 
   clearAgentChat: () => set({ agentMessages: [] }),

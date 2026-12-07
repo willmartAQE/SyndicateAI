@@ -347,6 +347,12 @@ export interface TranslationDict {
     terminalExpandTooltip: string;
     terminalCollapseTooltip: string;
     noVisionModelNote: string;
+    inlineEditBtn: string;
+    inlineEditPlaceholder: string;
+    inlineEditApply: string;
+    inlineEditApplying: string;
+    inlineEditScopeFile: string;
+    inlineEditScopeLines: (start: number, end: number) => string;
   };
   debug: {
     title: string;
@@ -801,6 +807,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       terminalCollapseTooltip: 'Comprimi Terminale Sandbox',
       noVisionModelNote:
         'Nota: il modello locale attivo non supporta immagini (installa es. qwen3.5:4b / gemma4 / llava oppure usa Auto/Rete con un nodo vision).',
+      inlineEditBtn: 'Modifica ⌘K',
+      inlineEditPlaceholder: 'Descrivi la modifica mirata sul codice selezionato o file (Invio per applicare, Esc chiudi)...',
+      inlineEditApply: 'Applica',
+      inlineEditApplying: 'Modifica...',
+      inlineEditScopeFile: 'File intero',
+      inlineEditScopeLines: (start, end) => `Righe ${start}–${end}`,
     },
     debug: {
       title: 'Debug & Console Errori',
@@ -1253,6 +1265,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       terminalCollapseTooltip: 'Collapse Sandboxed Terminal',
       noVisionModelNote:
         'Note: the active local model is text-only (pull a vision model like qwen3.5:4b / gemma4 / llava or use Auto/Net with a vision peer).',
+      inlineEditBtn: 'Edit ⌘K',
+      inlineEditPlaceholder: 'Describe targeted edit for selection or full file (Enter to apply, Esc to close)...',
+      inlineEditApply: 'Apply',
+      inlineEditApplying: 'Editing...',
+      inlineEditScopeFile: 'Full file',
+      inlineEditScopeLines: (start, end) => `Lines ${start}–${end}`,
     },
     debug: {
       title: 'Debug & Error Console',
