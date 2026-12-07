@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   AlertTriangle,
+  ArrowDown,
   Bot,
   CheckCircle2,
   Code2,
@@ -159,8 +160,11 @@ export const AgentChatTerminalPane: React.FC = () => {
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [attachWarnings, setAttachWarnings] = useState<string[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const chatAsideRef = useRef<HTMLElement>(null);
@@ -207,8 +211,24 @@ export const AgentChatTerminalPane: React.FC = () => {
     });
   };
 
+  const scrollChatToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    chatEndRef.current?.scrollIntoView({ behavior });
+  };
+
+  const handleChatScroll = () => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 90;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom);
+  };
+
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!isNearBottomRef.current) return;
+    chatEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [
     agentMessages,
     agentStatusText,
@@ -431,6 +451,8 @@ export const AgentChatTerminalPane: React.FC = () => {
     setChatInput('');
     setPendingAttachments([]);
     setAttachWarnings([]);
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
     await sendAgentPrompt(text, attachmentsToSend);
   };
 
@@ -602,7 +624,12 @@ export const AgentChatTerminalPane: React.FC = () => {
       </div>
 
       {/* Area Chat & Syndicate AI Thinking espansa su tutto lo spazio recuperato */}
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={chatScrollRef}
+          onScroll={handleChatScroll}
+          className="h-full space-y-2.5 overflow-y-auto px-3 py-2.5"
+        >
         {!hasProject ? (
           <>
             {messages.map((msg) => {
@@ -866,7 +893,7 @@ export const AgentChatTerminalPane: React.FC = () => {
                       </span>
                       {msg.plan.routedViaNetwork && (
                         <span className="font-mono text-cyan-300">
-                          P2P Tier S
+                          P2P E2E
                           {msg.plan.creditsCost ? ` • -${msg.plan.creditsCost.toFixed(4)} SYND` : ''}
                         </span>
                       )}
@@ -946,6 +973,17 @@ export const AgentChatTerminalPane: React.FC = () => {
           </>
         )}
         <div ref={chatEndRef} />
+        </div>
+        {showScrollToBottom && (
+          <button
+            type="button"
+            onClick={() => scrollChatToBottom('smooth')}
+            title={language === 'en' ? 'Jump to latest' : 'Torna ai messaggi recenti'}
+            className="absolute bottom-2.5 right-3 z-20 inline-flex items-center gap-1 rounded-full border border-cyan-500/40 bg-slate-900/95 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 shadow-lg transition hover:border-cyan-400 hover:bg-slate-800"
+          >
+            <ArrowDown className="h-3 w-3" />
+          </button>
+        )}
       </div>
 
       {/* Finestra di dialogo ancorata in basso in stile Google Antigravity + Upload File & Immagini */}

@@ -221,7 +221,7 @@ On startup (and inside **Settings → General**), the Rust backend (`recommend_e
 
 ## Releases & Versioning
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.37`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.38`**).
 
 ### Download Prebuilt Installers
 

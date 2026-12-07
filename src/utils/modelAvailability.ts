@@ -404,7 +404,9 @@ export function selectAgentP2pRoute(params: {
     (w.models || []).some((m) => modelNameMatches(m, selectedModel))
   );
   // Best-fit routing can dispatch to any ready worker even if it hosts a different model
-  const candidateWorkers = readyWorkers.length > 0 ? readyWorkers : matchingWorkers;
+  const baseCandidates = readyWorkers.length > 0 ? readyWorkers : matchingWorkers;
+  // Esclude eventuali nodi CPU-only ultra-lenti quando sono online worker GPU veloci
+  const candidateWorkers = filterFastSwarmWorkers(baseCandidates);
 
   if (!requesterNodeId || candidateWorkers.length === 0 || routingMode === 'local') {
     return { routeViaP2P: false, eligibleWorkers: [] };

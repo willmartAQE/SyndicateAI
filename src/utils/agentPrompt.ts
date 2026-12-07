@@ -1,4 +1,41 @@
-import { Language, ProjectContextPayload } from '../types';
+import { AgentChatMessage, Language, ProjectContextPayload } from '../types';
+
+/**
+ * Riassume gli ultimi turni di conversazione del progetto così l'LLM può continuare
+ * lo stesso task anche dopo chiusura/riapertura dell'app o del workspace.
+ */
+export function formatRecentAgentHistoryForPrompt(
+  messages: AgentChatMessage[],
+  maxMessages = 10,
+  maxTotalChars = 3000
+): string {
+  const relevant = messages.filter(
+    (m) => (m.role === 'user' || m.role === 'assistant') && !m.isError && m.content.trim()
+  );
+  if (relevant.length === 0) return '';
+
+  const recent = relevant.slice(-maxMessages);
+  const lines: string[] = [];
+  let total = 0;
+
+  for (const msg of recent) {
+    const roleLabel = msg.role === 'user' ? 'User' : 'Assistant';
+    const rawBody = msg.content.replace(/\s+/g, ' ').trim();
+    const maxPerMsg = msg.role === 'user' ? 420 : 520;
+    const clipped =
+      rawBody.length > maxPerMsg ? `${rawBody.slice(0, maxPerMsg)}...` : rawBody;
+    const filesHint =
+      msg.plan && msg.plan.files.length > 0
+        ? ` [files: ${msg.plan.files.map((f) => f.path).join(', ')}]`
+        : '';
+    const line = `[${roleLabel}]: ${clipped}${filesHint}`;
+    if (total + line.length > maxTotalChars && lines.length > 0) break;
+    lines.push(line);
+    total += line.length;
+  }
+
+  return lines.join('\n');
+}
 
 /**
  * Costruisce il System Prompt dettagliato per Syndicate AI in modalità Agent autonoma su filesystem locale.
@@ -42,7 +79,8 @@ export function buildAgentPlanPrompt(
   userRequest: string,
   context: ProjectContextPayload,
   language: Language,
-  openFileSnippets: Array<{ path: string; content: string }> = []
+  openFileSnippets: Array<{ path: string; content: string }> = [],
+  conversationHistory = ''
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
   const openFilesBlock =
@@ -53,9 +91,17 @@ export function buildAgentPlanPrompt(
           ...openFileSnippets.map((f) => `--- OPEN TAB: ${f.path} ---\n${f.content}`),
         ].join('\n')
       : '';
+  const historyBlock = conversationHistory
+    ? [
+        '',
+        '=== PREVIOUS DIALOG IN THIS PROJECT (CONTINUE CONTEXT FROM HERE) ===',
+        conversationHistory,
+      ].join('\n')
+    : '';
 
   return [
     `USER REQUEST: ${userRequest}`,
+    historyBlock,
     '',
     '=== FULL PROJECT CONTEXT ===',
     context.promptContext,
@@ -88,8 +134,17 @@ export function buildAgentExecutionPrompt(params: {
   context: ProjectContextPayload;
   language: Language;
   previousError?: string;
+  conversationHistory?: string;
 }): string {
-  const { userRequest, planSummary, targetFiles, context, language, previousError } = params;
+  const {
+    userRequest,
+    planSummary,
+    targetFiles,
+    context,
+    language,
+    previousError,
+    conversationHistory,
+  } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
 
   const fileContentsSection = targetFiles
@@ -103,6 +158,9 @@ export function buildAgentExecutionPrompt(params: {
 
   const parts = [
     `USER REQUEST: ${userRequest}`,
+    ...(conversationHistory
+      ? [`PREVIOUS DIALOG IN THIS PROJECT:\n${conversationHistory}`]
+      : []),
     `APPROVED PLAN:\n${planSummary}`,
     '',
     '=== PROJECT CONTEXT ===',

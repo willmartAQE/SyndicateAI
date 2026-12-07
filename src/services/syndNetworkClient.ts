@@ -1487,6 +1487,11 @@ class SyndNetworkClient {
 
     this.activeWorkerJobs.add(jobId);
     this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
+    const workerHeartbeatTimer = window.setInterval(() => {
+      if (this.activeWorkerJobs.has(jobId)) {
+        this.sendJson({ type: 'worker-task-heartbeat', jobId });
+      }
+    }, 15_000);
 
     try {
       const result = await executeWorkerTask({
@@ -1543,6 +1548,7 @@ class SyndNetworkClient {
         error: err instanceof Error ? err.message : 'Errore esecuzione worker Ollama.',
       });
     } finally {
+      window.clearInterval(workerHeartbeatTimer);
       this.activeWorkerJobs.delete(jobId);
       this.workerJobKeys.delete(jobId);
       this.workerSendQueues.delete(jobId);

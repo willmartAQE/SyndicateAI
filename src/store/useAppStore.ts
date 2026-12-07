@@ -78,6 +78,7 @@ import {
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
   buildAgentSystemPrompt,
+  formatRecentAgentHistoryForPrompt,
 } from '../utils/agentPrompt';
 import {
   parseAgentPlanResponse,
@@ -98,6 +99,13 @@ import {
   flattenProjectFilePaths,
   resolveAtMentionsAndSearchContext,
 } from '../utils/atMentions';
+import {
+  clearProjectChatHistory,
+  loadLastOpenedProjectPath,
+  loadProjectChatHistory,
+  saveLastOpenedProjectPath,
+  saveProjectChatHistory,
+} from '../utils/projectHistory';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
   buildForemanPrompt,
@@ -289,7 +297,7 @@ interface AppStoreState {
   agentStreamingText: string;
   setWorkspaceMode: (mode: AppWorkspaceMode) => void;
   setAgentPermissionMode: (mode: AgentPermissionMode) => void;
-  openAgentProject: (path?: string) => Promise<void>;
+  openAgentProject: (path?: string, silentRestore?: boolean) => Promise<void>;
   refreshAgentProjectTree: () => Promise<void>;
   selectAgentFile: (relativePath: string) => Promise<void>;
   closeAgentTab: (relativePath: string) => void;
@@ -719,6 +727,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().refreshEngineRecommendation(),
       get().syncInitialRegistration(specs, savedName),
     ]);
+
+    if (isTauriRuntime() && !get().agentProjectOverview) {
+      const lastProject = loadLastOpenedProjectPath();
+      if (lastProject) {
+        await get().openAgentProject(lastProject, true).catch(() => {});
+      }
+    }
   },
 
   refreshEngineRecommendation: async () => {
@@ -2178,14 +2193,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           );
         }
 
-        const anyReadyCount = get().leaderboard.filter(
+        const anyReadyWorkers = get().leaderboard.filter(
           (w) =>
             w.nodeId !== nodeId &&
             w.isOnline &&
             w.isSharing &&
             w.workerReady &&
             (w.models || []).length > 0
-        ).length;
+        );
+        const fastReadyCount = filterFastSwarmWorkers(anyReadyWorkers).length;
 
         try {
           const remoteRes = await dispatchRemoteWithRetry({
@@ -2201,8 +2217,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             numCtx: opts.numCtx,
             images: opts.images,
             phase: opts.phase,
-            initialExcludeIds: usedRemoteWorkers,
-            hasAlternativeWorker: anyReadyCount > 1,
+            initialExcludeIds: fastReadyCount > 1 ? usedRemoteWorkers : [],
+            hasAlternativeWorker: fastReadyCount > 1,
             modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
             emitStream: opts.emitStream,
             onAssigned: (info) => {
@@ -2854,7 +2870,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setAgentPermissionMode: (mode: AgentPermissionMode) => set({ agentPermissionMode: mode }),
 
-  openAgentProject: async (path?: string) => {
+  openAgentProject: async (path?: string, silentRestore = false) => {
     const lang = get().language;
     try {
       const resolvedPath = path?.trim() ? path.trim() : await pickProjectFolder();
@@ -2869,6 +2885,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const context = await buildProjectContext();
       const diffs = await getDiffSinceCheckpoint().catch(() => []);
       const firstPath = context.mainFiles[0]?.path || null;
+      const savedHistory = loadProjectChatHistory(overview.projectRoot);
+      saveLastOpenedProjectPath(overview.projectRoot);
 
       set({
         workspaceMode: 'agent',
@@ -2883,27 +2901,34 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         agentIsBusy: false,
         agentStatusText: null,
         agentLastRefreshedAt: Date.now(),
+        agentMessages: savedHistory,
       });
 
       if (firstPath) {
         await get().selectAgentFile(firstPath);
       }
 
-      set((state) => ({
-        agentMessages: [
-          ...state.agentMessages,
-          {
-            id: `agent-sys-${Date.now()}`,
-            role: 'system',
-            content:
-              lang === 'en'
-                ? `Opened project **${overview.projectName}** (${overview.totalFiles} files, ${overview.totalLines} lines).${overview.isGitRepo ? '' : ' Git will auto-initialize before edits.'}`
-                : `Progetto aperto: **${overview.projectName}** (${overview.totalFiles} file, ${overview.totalLines} righe).${overview.isGitRepo ? '' : ' Git verrà inizializzato automaticamente al primo checkpoint.'}`,
-            timestamp: Date.now(),
-          },
-        ],
-      }));
+      if (!silentRestore || savedHistory.length === 0) {
+        set((state) => ({
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-sys-${Date.now()}`,
+              role: 'system',
+              content:
+                lang === 'en'
+                  ? `Opened project **${overview.projectName}** (${overview.totalFiles} files, ${overview.totalLines} lines).${overview.isGitRepo ? '' : ' Git will auto-initialize before edits.'}`
+                  : `Progetto aperto: **${overview.projectName}** (${overview.totalFiles} file, ${overview.totalLines} righe).${overview.isGitRepo ? '' : ' Git verrà inizializzato automaticamente al primo checkpoint.'}`,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+      }
     } catch (err) {
+      if (silentRestore) {
+        set({ agentIsBusy: false, agentStatusText: null });
+        return;
+      }
       const msg = extractErrorMessage(err, 'Impossibile aprire la cartella progetto.');
       set((state) => ({
         agentIsBusy: false,
@@ -3406,12 +3431,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         enrichedAgentPrompt = linkRes.enrichedPrompt;
       }
 
+      const conversationHistory = formatRecentAgentHistoryForPrompt(
+        get().agentMessages.slice(0, -1)
+      );
       const systemPrompt = buildAgentSystemPrompt(context, language);
       const planPrompt = buildAgentPlanPrompt(
         enrichedAgentPrompt,
         context,
         language,
-        openFileSnippets
+        openFileSnippets,
+        conversationHistory
       );
       const adaptivePlanCtx = Math.min(
         10240,
@@ -3426,8 +3455,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({
           agentStatusText:
             language === 'en'
-              ? 'Planning via P2P Tier S/A network (E2E)...'
-              : 'Pianificazione su rete P2P Tier S/A (E2E)...',
+              ? 'Planning via P2P network (E2E)...'
+              : 'Pianificazione su rete P2P (E2E)...',
         });
         try {
           const remoteRes = await dispatchRemoteWithRetry({
@@ -3439,7 +3468,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             systemOverride: systemPrompt,
             temperature: 0.1,
-            maxTokens: 450,
+            maxTokens: 900,
             numCtx: adaptivePlanCtx,
             phase: 'draft',
             hasAlternativeWorker: eligibleWorkers.length > 1,
@@ -3466,7 +3495,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: systemPrompt,
               temperature: 0.1,
-              maxTokens: 450,
+              maxTokens: 900,
               numCtx: adaptivePlanCtx,
               emitStream: false,
               images: agentHasImages ? agentImages : undefined,
@@ -3496,7 +3525,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           language,
           systemOverride: systemPrompt,
           temperature: 0.1,
-          maxTokens: 450,
+          maxTokens: 900,
           numCtx: adaptivePlanCtx,
           emitStream: false,
           images:
@@ -3685,6 +3714,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 : `Correzione automatica errore (${attempt}/2)...`,
         });
 
+        const execHistory = formatRecentAgentHistoryForPrompt(get().agentMessages);
         const execPrompt = buildAgentExecutionPrompt({
           userRequest: plan.prompt,
           planSummary: planSummaryText,
@@ -3692,6 +3722,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           context,
           language,
           previousError,
+          conversationHistory: execHistory,
         });
 
         const adaptiveExecCtx = Math.min(
@@ -4285,5 +4316,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }));
   },
 
-  clearAgentChat: () => set({ agentMessages: [] }),
+  clearAgentChat: () => {
+    const root = get().agentProjectOverview?.projectRoot;
+    if (root) {
+      clearProjectChatHistory(root);
+    }
+    set({ agentMessages: [] });
+  },
 }));
+
+// Persiste automaticamente lo storico dialog box per progetto ad ogni aggiornamento messaggi
+useAppStore.subscribe((state, prevState) => {
+  if (
+    state.agentMessages !== prevState.agentMessages &&
+    state.agentProjectOverview?.projectRoot
+  ) {
+    saveProjectChatHistory(
+      state.agentProjectOverview.projectRoot,
+      state.agentMessages
+    );
+  }
+});

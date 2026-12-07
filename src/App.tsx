@@ -554,7 +554,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Workspace Unificato Agent-First a 3 colonne + Scheda dedicata Rete SYND & Crediti */}
-      <div className={activeMainView === 'network' ? 'hidden' : 'flex min-h-0 flex-1'}>
+      <div className={activeMainView === 'network' ? 'hidden' : 'flex min-h-0 flex-1 overflow-hidden'}>
         <AgentWorkspace />
       </div>
       {activeMainView === 'network' && (

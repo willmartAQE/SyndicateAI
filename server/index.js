@@ -829,6 +829,21 @@ function selectBestWorker({
     }
   }
 
+  if (allCandidates.length === 0) return null;
+
+  // Se l'esclusione (es. retry/pass 2) lascia solo nodi CPU-only ultra-lenti (< 3 tok/s)
+  // mentre nel cluster esiste un nodo GPU veloce (>= 12 tok/s), evita di bloccare il task per 2 minuti.
+  if (excludedSet.size > 0 && preferredCandidates.length > 0) {
+    const bestAllSpeed = allCandidates.reduce((m, c) => Math.max(m, c.effectiveSpeed || 0), 0);
+    const bestPrefSpeed = preferredCandidates.reduce(
+      (m, c) => Math.max(m, c.effectiveSpeed || 0),
+      0
+    );
+    if (bestAllSpeed >= 12 && bestPrefSpeed < 3.0) {
+      return null;
+    }
+  }
+
   const basePool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
   if (basePool.length === 0) return null;
   const pool = filterFastWorkerPool(basePool, 8, 3);
@@ -2399,6 +2414,24 @@ wss.on('connection', (ws) => {
         error: 'Generazione remota interrotta.',
       });
       broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 3b. Heartbeat del worker durante caricamento modello / prompt eval per evitare falsi timeout di stallo
+    if (msg.type === 'worker-task-heartbeat') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
+      const job = activeJobs.get(jobId);
+      if (!job || job.workerWs !== ws || job.state !== 'running') return;
+      const now = Date.now();
+      const elapsedSinceStart = Math.max(0, now - (job.startedAt || now));
+      const canRenewWithoutTokens = (job.chunksReceived || 0) > 0 || elapsedSinceStart < 180_000;
+      if (
+        canRenewWithoutTokens &&
+        typeof job.onTimeout === 'function' &&
+        now - (job.lastTimeoutArmAt || 0) >= 5000
+      ) {
+        armRunningJobTimeout(job, job.onTimeout);
+      }
       return;
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "synd-ai"
-version = "0.1.37"
+version = "0.1.38"
 description = "Syndicate AI - Applicazione desktop per il Vibe Coding decentralizzato"
 authors = ["Syndicate AI Team"]
 license-file = "../LICENSE"
