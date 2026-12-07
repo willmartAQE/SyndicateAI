@@ -22,10 +22,10 @@ import { useAppStore } from '../store/useAppStore';
 import { getTierCreditsPerMinute } from '../utils/codeExtractor';
 
 const TIER_TASK_FACTOR_FALLBACK: Record<string, number> = {
-  S: 0.05,
-  A: 0.03,
-  B: 0.01,
-  C: 0.005,
+  S: 0.5,
+  A: 0.3,
+  B: 0.1,
+  C: 0.05,
 };
 
 function formatTierFactor(tf: number): string {
@@ -341,7 +341,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
               Math.round((job.charsReceived || 0) / 4)
             );
             const tokPerSec = elapsedSec >= 0.4 ? estTokens / elapsedSec : 0;
-            const tierFactor = TIER_TASK_FACTOR_FALLBACK[job.workerTier] ?? 0.005;
+            const tierFactor = TIER_TASK_FACTOR_FALLBACK[job.workerTier] ?? 0.05;
             const estCredits = tierFactor * Math.min(elapsedSec, 180);
             const isStreamingNow =
               Boolean(job.lastChunkAt) && nowMs - (job.lastChunkAt || 0) < 3500;
@@ -440,7 +440,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
                 const earnedByMe = Boolean(nodeId && item.workerNodeId === nodeId);
                 const spentByMe = Boolean(nodeId && item.requesterNodeId === nodeId);
                 const tierFactor =
-                  item.workerTierFactor ?? TIER_TASK_FACTOR_FALLBACK[item.workerTier] ?? 0.005;
+                  item.workerTierFactor ?? TIER_TASK_FACTOR_FALLBACK[item.workerTier] ?? 0.05;
                 return (
                   <div
                     key={item.jobId}

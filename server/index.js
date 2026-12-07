@@ -15,11 +15,11 @@ const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha invia
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
 const WELCOME_BONUS_CREDITS = 2; // Crediti SYND di benvenuto per ogni nuova macchina registrata
 const TIER_TASK_FACTOR = {
-  S: 0.05,
-  A: 0.03,
-  B: 0.01,
-  C: 0.005,
-}; // Tier Factor (TF, crediti/secondo) del nodo che ESEGUE il lavoro
+  S: 0.5,
+  A: 0.3,
+  B: 0.1,
+  C: 0.05,
+}; // Tier Factor (TF, crediti/secondo) del nodo che ESEGUE il lavoro (10x rispetto al rate/sec idle)
 function getTaskFactorForTier(tier) {
   return TIER_TASK_FACTOR[String(tier || 'C').toUpperCase()] ?? TIER_TASK_FACTOR.C;
 }
@@ -28,7 +28,7 @@ const TIER_CREDITS_PER_MINUTE = {
   A: 1.8,
   B: 0.6,
   C: 0.3,
-}; // Time-for-Compute in Sharing Mode esattamente pari a 60 * TF (SYND/min)
+}; // Time-for-Compute passivo in Sharing Mode (SYND/min)
 function getCreditsPerMinuteForTier(tier) {
   return TIER_CREDITS_PER_MINUTE[String(tier || 'C').toUpperCase()] ?? TIER_CREDITS_PER_MINUTE.C;
 }
@@ -123,10 +123,10 @@ const settlementColumns = new Set(
 if (!settlementColumns.has('worker_tier_factor')) {
   db.exec('ALTER TABLE task_settlements ADD COLUMN worker_tier_factor REAL;');
 }
-// Allinea eventuali record storici alla formula calibrata TF (crediti/s) * secondi
+// Allinea eventuali record storici legacy precedenti alla scala calibrata TF (crediti/s) * secondi
 const legacySettlements = db
   .prepare(
-    'SELECT id, worker_tier, duration_sec, worker_tier_factor FROM task_settlements WHERE worker_tier_factor IS NULL OR worker_tier_factor > 0.05'
+    'SELECT id, worker_tier, duration_sec, worker_tier_factor FROM task_settlements WHERE worker_tier_factor IS NULL OR worker_tier_factor > 0.5'
   )
   .all();
 if (legacySettlements.length > 0) {
