@@ -1154,6 +1154,22 @@ export async function fetchExternalLinks(urls: string[]): Promise<ExternalLinkCo
   return invoke<ExternalLinkContent[]>('fetch_external_links', { urls });
 }
 
+/**
+ * Cerca repository GitHub pubblici e documentazione web/API ufficiale quando l'utente non ha incollato un URL esplicito.
+ */
+export async function searchExternalContext(
+  queries: string[],
+  includeGithub = true
+): Promise<ExternalLinkContent[]> {
+  if (!isTauriRuntime() || queries.length === 0) {
+    return [];
+  }
+  return invoke<ExternalLinkContent[]>('search_external_context', {
+    queries,
+    includeGithub,
+  });
+}
+
 // ============================================================================
 // AGENT MODE BRIDGE (Filesystem, Git Versioning, Terminal & Context)
 // ============================================================================

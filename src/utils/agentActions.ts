@@ -1,6 +1,9 @@
 import { AgentPlannedFileChange } from '../types';
 
 export type ParsedAgentToolAction =
+  | { type: 'read_file'; path: string }
+  | { type: 'fetch_url'; url: string }
+  | { type: 'search_external'; query: string }
   | { type: 'write_file'; path: string; content: string }
   | { type: 'delete_file'; path: string }
   | { type: 'create_directory'; path: string }
@@ -165,7 +168,9 @@ function isValidAgentPlanPath(rawPath: string): boolean {
   const clean = rawPath.trim().replace(/^\.\//, '');
   if (!clean) return false;
   if (clean === '.git' || clean.startsWith('.git/') || clean.includes('/.git')) return false;
-  if (/(?:relative\/(?:dir\/)?path\/|path\/to\/)/i.test(clean)) return false;
+  if (/(?:^|\/)relative\/(?:dir\/|path\/)/i.test(clean) || /path\/to\//i.test(clean)) {
+    return false;
+  }
   return true;
 }
 
@@ -326,6 +331,21 @@ export function extractStreamingWritePreview(rawText: string): StreamingWritePre
 export function extractStreamingOperations(rawText: string): string[] {
   if (!rawText) return [];
   const ops: string[] = [];
+  for (const m of rawText.matchAll(/<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+    const p = m[1].trim().replace(/^\.\//, '');
+    const label = `read: ${p}`;
+    if (p && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+    const u = m[1].trim();
+    const label = `fetch: ${u}`;
+    if (u && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+    const q = m[1].trim();
+    const label = `search: ${q}`;
+    if (q && !ops.includes(label)) ops.push(label);
+  }
   for (const m of rawText.matchAll(/<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>/g)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `write: ${p}`;
@@ -350,7 +370,7 @@ export function extractStreamingOperations(rawText: string): string[] {
 }
 
 const SYND_TOOL_DELIMITER_RE =
-  /<<<(?:SYND_WRITE|END_SYND_WRITE|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
+  /<<<(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
 
 const SHELL_FENCE_LANGS = new Set([
   'bash',
@@ -400,6 +420,31 @@ export function parseAgentToolActions(
 ): { actions: ParsedAgentToolAction[]; summaryText: string } {
   const actions: ParsedAgentToolAction[] = [];
 
+  // 0. Investigation tools: <<<SYND_READ>>>, <<<SYND_FETCH>>>, <<<SYND_SEARCH>>>
+  const readRegex = /<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
+  for (const match of rawText.matchAll(readRegex)) {
+    const filePath = match[1].trim().replace(/^\.\//, '');
+    if (filePath && isValidAgentPlanPath(filePath)) {
+      actions.push({ type: 'read_file', path: filePath });
+    }
+  }
+
+  const fetchRegex = /<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>>>/g;
+  for (const match of rawText.matchAll(fetchRegex)) {
+    const url = match[1].trim();
+    if (/^https?:\/\//i.test(url)) {
+      actions.push({ type: 'fetch_url', url });
+    }
+  }
+
+  const searchRegex = /<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>>>/g;
+  for (const match of rawText.matchAll(searchRegex)) {
+    const query = match[1].trim();
+    if (query.length >= 2) {
+      actions.push({ type: 'search_external', query });
+    }
+  }
+
   // 1. Delimitatori espliciti <<<SYND_WRITE ...>>> ... <<<END_SYND_WRITE>>>
   const writeRegex =
     /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?([\s\S]*?)<<<END_SYND_WRITE>{2,3}/g;
@@ -409,7 +454,11 @@ export function parseAgentToolActions(
     if (content.endsWith('\n')) {
       content = content.slice(0, -1);
     }
-    if (filePath && isValidAgentFileContent(filePath, content)) {
+    if (
+      filePath &&
+      isValidAgentPlanPath(filePath) &&
+      isValidAgentFileContent(filePath, content)
+    ) {
       actions.push({ type: 'write_file', path: filePath, content });
     }
   }
@@ -418,7 +467,7 @@ export function parseAgentToolActions(
   const deleteRegex = /<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
   for (const match of rawText.matchAll(deleteRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
-    if (filePath) {
+    if (filePath && isValidAgentPlanPath(filePath)) {
       actions.push({ type: 'delete_file', path: filePath });
     }
   }
@@ -427,7 +476,7 @@ export function parseAgentToolActions(
   const mkdirRegex = /<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
   for (const match of rawText.matchAll(mkdirRegex)) {
     const dirPath = match[1].trim().replace(/^\.\//, '');
-    if (dirPath) {
+    if (dirPath && isValidAgentPlanPath(dirPath)) {
       actions.push({ type: 'create_directory', path: dirPath });
     }
   }
@@ -469,7 +518,11 @@ export function parseAgentToolActions(
       }
 
       const cleanContent = body.replace(/\n$/, '');
-      if (pathHint && isValidAgentFileContent(pathHint, cleanContent)) {
+      if (
+        pathHint &&
+        isValidAgentPlanPath(pathHint) &&
+        isValidAgentFileContent(pathHint, cleanContent)
+      ) {
         actions.push({ type: 'write_file', path: pathHint, content: cleanContent });
         idx += 1;
       }
@@ -478,6 +531,9 @@ export function parseAgentToolActions(
 
   // Rimuove i blocchi tool grezzi dal testo riassuntivo da mostrare in chat
   const summaryText = rawText
+    .replace(readRegex, (_, p) => `\n🔎 \`read_file(${p})\``)
+    .replace(fetchRegex, (_, u) => `\n🌐 \`fetch_url(${u})\``)
+    .replace(searchRegex, (_, q) => `\n🔍 \`search_external(${q})\``)
     .replace(writeRegex, (_, p) => `\n✅ \`write_file(${p})\``)
     .replace(deleteRegex, (_, p) => `\n🗑️ \`delete_file(${p})\``)
     .replace(mkdirRegex, (_, p) => `\n📁 \`create_directory(${p})\``)
@@ -485,5 +541,128 @@ export function parseAgentToolActions(
     .trim();
 
   return { actions, summaryText: summaryText || rawText.trim() };
+}
+
+/**
+ * Verifica statica cross-file per app web/frontend generate dall'Agente:
+ * rileva asset HTML mancanti, ID DOM inesistenti, stub `fetch()` senza parsing JSON e variabili DOM non dichiarate.
+ */
+export function validateFrontendProjectIntegrity(
+  files: Array<{ path: string; content: string }>,
+  allProjectPaths: string[]
+): string[] {
+  const issues: string[] = [];
+  const pathSet = new Set(
+    [...allProjectPaths, ...files.map((f) => f.path)].map((p) =>
+      p.trim().replace(/^\.\//, '')
+    )
+  );
+  const htmlFiles = files.filter((f) => /\.html?$/i.test(f.path));
+  const scriptFiles = files.filter((f) => /\.(?:js|mjs|jsx|ts|tsx)$/i.test(f.path));
+
+  const htmlIds = new Set<string>();
+  for (const html of htmlFiles) {
+    for (const m of html.content.matchAll(/\bid=["']([A-Za-z0-9_-]+)["']/g)) {
+      htmlIds.add(m[1]);
+    }
+    for (const m of html.content.matchAll(
+      /<(?:script|link)[^>]+(?:src|href)=["']([^"']+)["']/gi
+    )) {
+      const ref = m[1].trim();
+      if (
+        !ref ||
+        /^(?:https?:|\/\/|data:|#|mailto:)/i.test(ref) ||
+        ref.includes('{{')
+      ) {
+        continue;
+      }
+      const normalized = ref.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
+      if (!pathSet.has(normalized)) {
+        issues.push(
+          `[${html.path}] Asset locale referenziato non trovato: "${ref}"`
+        );
+      }
+    }
+  }
+
+  for (const js of scriptFiles) {
+    for (const m of js.content.matchAll(/\bid=["']([A-Za-z0-9_-]+)["']/g)) {
+      htmlIds.add(m[1]);
+    }
+  }
+
+  for (const js of scriptFiles) {
+    if (htmlFiles.length > 0 && /\.(?:js|mjs)$/i.test(js.path)) {
+      for (const m of js.content.matchAll(
+        /document\.(?:getElementById\(\s*["']([^"']+)["']\s*\)|querySelector\(\s*["']#([A-Za-z0-9_-]+)["']\s*\))/g
+      )) {
+        const targetId = m[1] || m[2];
+        if (targetId && !htmlIds.has(targetId)) {
+          issues.push(
+            `[${js.path}] Selettore DOM #${targetId} non trovato in nessun file HTML del progetto.`
+          );
+        }
+      }
+    }
+
+    if (/\bfetch\s*\(/.test(js.content)) {
+      const parsesBody = /\.(?:json|text|blob|arrayBuffer)\s*\(/.test(js.content);
+      if (!parsesBody) {
+        issues.push(
+          `[${js.path}] Chiama fetch() senza leggere la risposta (.json() / .text()) né renderizzare i dati.`
+        );
+      }
+    }
+
+    if (/api\.twelvedata\.com\/v1\//i.test(js.content)) {
+      issues.push(
+        `[${js.path}] Endpoint TwelveData non valido (/v1/ non esiste su api.twelvedata.com; usa /stocks, /quote o /time_series).`
+      );
+    }
+
+    // Rileva assegnazioni a possibili variabili DOM non dichiarate (es. `debugMessage.textContent = ...`)
+    const declaredNames = new Set<string>([
+      'window',
+      'document',
+      'console',
+      'navigator',
+      'location',
+      'history',
+      'localStorage',
+      'sessionStorage',
+      'this',
+      'globalThis',
+      'module',
+      'exports',
+      'process',
+    ]);
+    for (const m of js.content.matchAll(
+      /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g
+    )) {
+      declaredNames.add(m[1]);
+    }
+    for (const m of js.content.matchAll(
+      /(?:const|let|var)\s*\{([^}]+)\}/g
+    )) {
+      for (const part of m[1].split(',')) {
+        const clean = part.split(':')[0]?.split('=')[0]?.trim();
+        if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) {
+          declaredNames.add(clean);
+        }
+      }
+    }
+    for (const m of js.content.matchAll(
+      /\b([A-Za-z_$][\w$]*)\.(?:textContent|innerHTML|innerText|value|style)\s*=/g
+    )) {
+      const ident = m[1];
+      if (!declaredNames.has(ident) && !htmlIds.has(ident)) {
+        issues.push(
+          `[${js.path}] Variabile DOM "${ident}" usata prima/senza dichiarazione (const ${ident} = document.getElementById(...)).`
+        );
+      }
+    }
+  }
+
+  return Array.from(new Set(issues));
 }
 

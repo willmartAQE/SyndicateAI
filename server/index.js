@@ -651,9 +651,12 @@ function scoreCodingModelFamily(modelName) {
  */
 function getMaxSafeParamsForNode(row) {
   const vram = Number(row?.gpu_vram_gb) || 0;
+  const ram = Number(row?.ram_gb) || 0;
+  const tflops = Number(row?.estimated_tflops) || 0;
   if (vram >= 20) return 34;
   if (vram >= 12) return 16;
   if (vram >= 6.5) return 8.5;
+  if (ram >= 24 && tflops >= 3.0) return 8.5;
   if (vram >= 3.5) return 4.5;
   return 4.2;
 }
@@ -813,13 +816,21 @@ function selectBestWorker({
     }
 
     const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+    const effectiveSpeed = getEffectiveNodeSpeed(row, tflops);
+    const paramB = extractModelParamB(matchedModel);
+    const capabilityBand =
+      modelStrategy === 'best-fit' && effectiveSpeed >= 10
+        ? (scoreCodingModelFamily(matchedModel) >= 80 ? 10 : 0) +
+          (paramB >= 14 ? 3 : paramB >= 7 ? 2 : 1)
+        : 0;
     const candidate = {
       worker,
       row,
       matchedModel,
       busyCount: worker.busyJobs.size,
       tflops,
-      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
+      effectiveSpeed,
+      capabilityBand,
       tierRank: TIER_RANK[row.tier] || 0,
     };
 
@@ -851,6 +862,7 @@ function selectBestWorker({
   pool.sort(
     (a, b) =>
       a.busyCount - b.busyCount ||
+      b.capabilityBand - a.capabilityBand ||
       b.effectiveSpeed - a.effectiveSpeed ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank
@@ -924,6 +936,7 @@ function selectDistinctWorkers({
   pool.sort(
     (a, b) =>
       a.busyCount - b.busyCount ||
+      b.capabilityBand - a.capabilityBand ||
       b.effectiveSpeed - a.effectiveSpeed ||
       b.tflops - a.tflops ||
       b.tierRank - a.tierRank

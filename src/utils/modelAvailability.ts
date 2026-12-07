@@ -216,13 +216,14 @@ function scoreCodingFamily(modelName: string): number {
 export function resolveBestFitModelForHardware(params: {
   installedModels: string[];
   gpuVramGb: number;
+  ramGb?: number;
   preferredModel?: string;
 }): string | null {
-  const { installedModels, gpuVramGb, preferredModel } = params;
+  const { installedModels, gpuVramGb, ramGb = 0, preferredModel } = params;
   const unique = Array.from(new Set(installedModels.map((m) => m.trim()).filter(Boolean)));
   if (unique.length === 0) return null;
 
-  const maxSafeParams =
+  let maxSafeParams =
     gpuVramGb >= 20
       ? 34
       : gpuVramGb >= 12
@@ -232,6 +233,12 @@ export function resolveBestFitModelForHardware(params: {
           : gpuVramGb >= 3.5
             ? 4.5
             : 4.2;
+
+  if (ramGb >= 32 && (gpuVramGb >= 6 || gpuVramGb === 0)) {
+    maxSafeParams = Math.max(maxSafeParams, 16);
+  } else if (ramGb >= 16 && (gpuVramGb >= 4 || gpuVramGb === 0)) {
+    maxSafeParams = Math.max(maxSafeParams, 8.5);
+  }
 
   if (preferredModel) {
     const exact = unique.find((m) => modelNameMatches(m, preferredModel));

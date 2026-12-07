@@ -7,8 +7,8 @@ use std::time::Duration;
 
 const MAX_EXTERNAL_URLS: usize = 4;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024;
-const MAX_CONTENT_CHARS: usize = 10_000;
-const LINK_REQUEST_TIMEOUT_SECS: u64 = 12;
+const MAX_CONTENT_CHARS: usize = 24_000;
+const LINK_REQUEST_TIMEOUT_SECS: u64 = 15;
 const LINK_USER_AGENT: &str = "SyndicateAI-LinkReader/1.0 (+https://github.com/willmartAQE/SyndicateAI)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +254,66 @@ async fn fetch_raw_text(client: &Client, url: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn score_repo_file_for_context(path: &str) -> i32 {
+    let lower = path.to_ascii_lowercase();
+    let excluded_prefixes = [
+        "node_modules/",
+        "dist/",
+        "build/",
+        ".git/",
+        "target/",
+        "vendor/",
+        "coverage/",
+    ];
+    if excluded_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(&format!("/{}", p))) {
+        return -1;
+    }
+    if lower.ends_with(".lock")
+        || lower.ends_with("-lock.json")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".ico")
+        || lower.ends_with(".woff")
+        || lower.ends_with(".woff2")
+        || lower.ends_with(".ttf")
+        || lower.ends_with(".map")
+        || lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+    {
+        return -1;
+    }
+    if lower == "readme.md" || lower == "package.json" {
+        return 10; // gia' letti separatamente
+    }
+
+    let mut score = 0;
+    if lower.ends_with(".css") || lower.ends_with(".scss") {
+        score += 90;
+    } else if lower.ends_with("skill.md") || lower.contains("/skills/") || lower.contains("/commands/") {
+        score += 85;
+    } else if lower.ends_with(".md") {
+        score += 45;
+    } else if lower.ends_with(".html")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".js")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".json")
+    {
+        score += 55;
+    }
+
+    for kw in ["theme", "token", "style", "design", "color", "variable", "palette", "ui", "prompt", "guide", "api", "nasdaq", "stock", "quote"] {
+        if lower.contains(kw) {
+            score += 35;
+        }
+    }
+    score
+}
+
 async fn fetch_github_target(
     client: &Client,
     original_url: &str,
@@ -445,9 +505,9 @@ async fn fetch_github_target(
                 }
             );
 
-            let mut default_branch = "HEAD".to_string();
-            let mut title = format!("{}/{}", owner, repo);
             let mut sections = Vec::new();
+            let mut default_branch = "main".to_string();
+            let mut title = format!("{}/{}", owner, repo);
 
             if let Ok(meta) = meta_res {
                 let full_name = meta
@@ -504,7 +564,36 @@ async fn fetch_github_target(
                 }
             }
 
-            if !root_files.is_empty() {
+            // Recupera l'albero ricorsivo (max 1 chiamata) per leggere file di stile, temi, skill e sorgenti nelle sottocartelle
+            let tree_api = format!(
+                "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
+                owner, repo, default_branch
+            );
+            let mut ranked_subfiles: Vec<(i32, String)> = Vec::new();
+            if let Ok(tree_json) = fetch_github_json(client, &tree_api).await {
+                if let Some(tree_arr) = tree_json.get("tree").and_then(|v| v.as_array()) {
+                    let mut tree_preview = Vec::new();
+                    for node in tree_arr {
+                        let node_type = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        let path = node.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        if path.is_empty() {
+                            continue;
+                        }
+                        if node_type == "blob" {
+                            let sc = score_repo_file_for_context(path);
+                            if sc >= 0 && tree_preview.len() < 90 {
+                                tree_preview.push(path.to_string());
+                            }
+                            if sc > 15 {
+                                ranked_subfiles.push((sc, path.to_string()));
+                            }
+                        }
+                    }
+                    if !tree_preview.is_empty() {
+                        sections.push(format!("Repository Files (recursive):\n{}", tree_preview.join("\n")));
+                    }
+                }
+            } else if !root_files.is_empty() {
                 sections.push(format!("Root Files:\n{}", root_files.join("\n")));
             }
 
@@ -521,7 +610,8 @@ async fn fetch_github_target(
 
             match readme_res {
                 Ok(readme) if !readme.trim().is_empty() => {
-                    sections.push(format!("--- README ---\n{}", readme.trim()));
+                    let (trimmed_readme, _) = truncate_chars(readme.trim(), 5500);
+                    sections.push(format!("--- README ---\n{}", trimmed_readme));
                 }
                 _ => {
                     let fallback_readme = format!(
@@ -530,7 +620,33 @@ async fn fetch_github_target(
                     );
                     if let Ok(readme) = fetch_raw_text(client, &fallback_readme).await {
                         if !readme.trim().is_empty() {
-                            sections.push(format!("--- README.md ---\n{}", readme.trim()));
+                            let (trimmed_readme, _) = truncate_chars(readme.trim(), 5500);
+                            sections.push(format!("--- README.md ---\n{}", trimmed_readme));
+                        }
+                    }
+                }
+            }
+
+            ranked_subfiles.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let picked_paths: Vec<String> = ranked_subfiles
+                .into_iter()
+                .map(|(_, p)| p)
+                .take(6)
+                .collect();
+            if !picked_paths.is_empty() {
+                let file_fetches = picked_paths.iter().map(|rel| {
+                    let raw_url = format!(
+                        "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                        owner, repo, default_branch, rel
+                    );
+                    async move { (rel.clone(), fetch_raw_text(client, &raw_url).await) }
+                });
+                let fetched_files = join_all(file_fetches).await;
+                for (rel, res) in fetched_files {
+                    if let Ok(body) = res {
+                        if !body.trim().is_empty() {
+                            let (snippet, _) = truncate_chars(body.trim(), 3200);
+                            sections.push(format!("--- {} ---\n{}", rel, snippet));
                         }
                     }
                 }
@@ -933,6 +1049,164 @@ pub async fn fetch_external_links(urls: Vec<String>) -> Result<Vec<ExternalLinkC
     Ok(join_all(futures).await)
 }
 
+pub fn extract_search_result_urls_from_ddg_html(html: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut cursor = 0;
+    while cursor < html.len() && urls.len() < 4 {
+        let Some(rel_href) = html[cursor..].find("href=\"") else {
+            break;
+        };
+        let val_start = cursor + rel_href + 6;
+        let Some(rel_end) = html[val_start..].find('"') else {
+            break;
+        };
+        let raw_href = &html[val_start..val_start + rel_end];
+        cursor = val_start + rel_end + 1;
+
+        let decoded_href = decode_html_entities(raw_href);
+        let candidate = if let Some(idx) = decoded_href.find("uddg=") {
+            let enc = decoded_href[idx + 5..]
+                .split('&')
+                .next()
+                .unwrap_or("");
+            percent_decode_str(enc)
+        } else {
+            decoded_href
+        };
+
+        let lower = candidate.to_ascii_lowercase();
+        if (!lower.starts_with("https://") && !lower.starts_with("http://"))
+            || lower.contains("duckduckgo.com")
+        {
+            continue;
+        }
+        if validate_external_url(&candidate).is_ok() && !urls.contains(&candidate) {
+            urls.push(candidate);
+        }
+    }
+    urls
+}
+
+fn percent_decode_str(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn build_external_http_client() -> Result<Client, String> {
+    let policy = redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Troppi redirect HTTP");
+        }
+        if let Err(err) = validate_external_url(attempt.url().as_str()) {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    });
+
+    Client::builder()
+        .timeout(Duration::from_secs(LINK_REQUEST_TIMEOUT_SECS))
+        .redirect(policy)
+        .build()
+        .map_err(|e| format!("Inizializzazione client HTTP link esterni fallita: {}", e))
+}
+
+/// Cerca documentazione API, librerie o repository GitHub pubblici e legge automaticamente i contenuti migliori.
+#[tauri::command]
+pub async fn search_external_context(
+    queries: Vec<String>,
+    include_github: Option<bool>,
+) -> Result<Vec<ExternalLinkContent>, String> {
+    let clean_queries: Vec<String> = queries
+        .into_iter()
+        .map(|q| q.trim().to_string())
+        .filter(|q| !q.is_empty())
+        .take(3)
+        .collect();
+    if clean_queries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let client = build_external_http_client()?;
+    let search_github = include_github.unwrap_or(true);
+    let mut target_urls: Vec<String> = Vec::new();
+
+    for query in &clean_queries {
+        if search_github {
+            let mut gh_url = Url::parse("https://api.github.com/search/repositories")
+                .map_err(|e| e.to_string())?;
+            gh_url
+                .query_pairs_mut()
+                .append_pair("q", query)
+                .append_pair("sort", "stars")
+                .append_pair("order", "desc")
+                .append_pair("per_page", "2");
+            if let Ok(gh_json) = fetch_github_json(&client, gh_url.as_str()).await {
+                if let Some(items) = gh_json.get("items").and_then(|v| v.as_array()) {
+                    if let Some(top_html_url) = items
+                        .first()
+                        .and_then(|item| item.get("html_url"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let s = top_html_url.to_string();
+                        if !target_urls.contains(&s) {
+                            target_urls.push(s);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut ddg_url =
+            Url::parse("https://html.duckduckgo.com/html/").map_err(|e| e.to_string())?;
+        ddg_url.query_pairs_mut().append_pair("q", query);
+        if let Ok(ddg_html) = fetch_raw_text(&client, ddg_url.as_str()).await {
+            for found_url in extract_search_result_urls_from_ddg_html(&ddg_html)
+                .into_iter()
+                .take(2)
+            {
+                if !target_urls.contains(&found_url) {
+                    target_urls.push(found_url);
+                }
+                if target_urls.len() >= MAX_EXTERNAL_URLS {
+                    break;
+                }
+            }
+        }
+        if target_urls.len() >= MAX_EXTERNAL_URLS {
+            break;
+        }
+    }
+
+    if target_urls.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let futures = target_urls
+        .iter()
+        .take(MAX_EXTERNAL_URLS)
+        .map(|u| fetch_single_external_link(&client, u));
+    Ok(join_all(futures).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,6 +1282,29 @@ mod tests {
         assert!(!body.contains("secret_js"));
         assert!(!body.contains("display: none"));
         assert!(!body.contains("Menu"));
+    }
+
+    #[test]
+    fn prioritizes_theme_css_and_skills_inside_github_repos() {
+        assert!(
+            score_repo_file_for_context("styles/theme-tokens.css")
+                > score_repo_file_for_context("docs/changelog.md")
+        );
+        assert!(
+            score_repo_file_for_context("skills/impeccable/SKILL.md")
+                > score_repo_file_for_context("assets/preview.png")
+        );
+        assert_eq!(score_repo_file_for_context("node_modules/pkg/theme.css"), -1);
+    }
+
+    #[test]
+    fn extracts_duckduckgo_redirect_urls_safely() {
+        let ddg = r#"
+          <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ftwelvedata.com%2Fdocs&rut=abc">TwelveData</a>
+          <a class="result__a" href="//duckduckgo.com/l/?uddg=http%3A%2F%2F127.0.0.1%3A8080%2Fsecret">Blocked</a>
+        "#;
+        let urls = extract_search_result_urls_from_ddg_html(ddg);
+        assert_eq!(urls, vec!["https://twelvedata.com/docs".to_string()]);
     }
 }
 

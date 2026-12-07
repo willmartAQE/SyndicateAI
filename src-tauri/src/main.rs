@@ -471,10 +471,11 @@ fn build_ollama_generate_body(
     let (gpu_name, free_vram_gb) = detect_live_free_vram_gb(ram_gb);
     let num_gpu = compute_optimal_num_gpu(free_vram_gb, target_model, gpu_name.as_deref());
 
+    let repeat_penalty = if temperature <= 0.15 { 1.02 } else { 1.05 };
     let mut options = serde_json::json!({
         "temperature": temperature,
         "top_p": 0.9,
-        "repeat_penalty": 1.12,
+        "repeat_penalty": repeat_penalty,
         "num_ctx": num_ctx,
         "num_predict": max_tokens
     });
@@ -3681,7 +3682,8 @@ fn main() {
             agent::run_parallel_cpu_validation,
             agent::search_in_files,
             read_dropped_attachment,
-            external_links::fetch_external_links
+            external_links::fetch_external_links,
+            external_links::search_external_context
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");

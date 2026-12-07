@@ -65,10 +65,11 @@ export function buildAgentSystemPrompt(
       : []),
     '',
     'Rules:',
-    '1. Only modify/create real project files using exact relative paths from the project tree.',
-    '2. NEVER include `.git` in file lists and NEVER output `git add`, `git commit`, or `git init` commands (Syndicate AI manages checkpoints & commits automatically).',
-    '3. Keep output strictly action-focused — skip verbose reasoning essays and never explain CSS/code line by line.',
-    `4. Reply summaries concisely in ${replyLang} (1-2 sentences). Never invent APIs or leave TODO placeholders.`,
+    '1. Only inspect/modify/create real project files using exact relative paths from the project tree (NEVER invent `relative/path/to/...` or touch `.git`).',
+    '2. NEVER output `git add`, `git commit`, or `git init` commands (Syndicate AI handles checkpoints & commits automatically).',
+    '3. Keep output strictly action-focused — skip verbose reasoning essays and never explain code line by line.',
+    '4. Deliver complete, working code end-to-end: real API endpoint URLs & JSON parsing, explicit UI error/loading states, declared variables only, and complete visual styling (palette, typography, layout, components) rather than superficial tweaks.',
+    `5. Reply summaries concisely in ${replyLang} (1-2 sentences). Never invent APIs or leave TODO placeholders.`,
   ].join('\n');
 }
 
@@ -134,6 +135,7 @@ export function buildAgentExecutionPrompt(params: {
   context: ProjectContextPayload;
   language: Language;
   previousError?: string;
+  investigationNotes?: string;
   conversationHistory?: string;
 }): string {
   const {
@@ -143,6 +145,7 @@ export function buildAgentExecutionPrompt(params: {
     context,
     language,
     previousError,
+    investigationNotes,
     conversationHistory,
   } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
@@ -170,36 +173,85 @@ export function buildAgentExecutionPrompt(params: {
     fileContentsSection,
   ];
 
+  if (investigationNotes) {
+    parts.push(
+      '',
+      '=== INVESTIGATED FILES / DOCS / SEARCH RESULTS ===',
+      investigationNotes
+    );
+  }
+
   if (previousError) {
     parts.push(
       '',
-      '=== PREVIOUS COMMAND ERROR OUTPUT (PLEASE DIAGNOSE AND FIX) ===',
+      '=== VERIFICATION / COMMAND ERROR OUTPUT (MUST DIAGNOSE AND FIX NOW) ===',
       previousError
     );
   }
 
   parts.push(
     '',
-    '=== TOOL OUTPUT PROTOCOL ===',
-    'Output EVERY file write, delete, directory creation, or terminal command immediately using these exact delimiters (NO prose before the tool blocks, NO step-by-step explanations):',
+    '=== QUALITY & COMPLETENESS CONTRACT ===',
+    '- API/Network tasks: verify real endpoint URLs, params, HTTP status checks (`res.ok`), `await res.json()`, and render ALL requested items visibly into the DOM with clear loading/error feedback. Declare every DOM variable (e.g. `document.getElementById(...)`); NEVER leave stub functions.',
+    '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
+    '- Preserve existing working features unless asked to remove them, and ALWAYS write complete file contents (never ellipses `...` or partial diffs).',
     '',
-    'To create or overwrite a file (ALWAYS provide COMPLETE file content):',
+    '=== TOOL OUTPUT PROTOCOL ===',
+    'Output tool blocks using these exact delimiters (NO prose before tool blocks):',
+    '',
+    'Read another existing project file (if missing above):',
+    '<<<SYND_READ path="styles.css" />>>',
+    '',
+    'Search web API docs or GitHub repos if you need exact endpoints/theme tokens:',
+    '<<<SYND_SEARCH query="twelvedata stocks endpoint json docs" />>>',
+    '',
+    'Fetch a public docs page, GitHub file, or live GET JSON API URL (to verify real response keys!):',
+    '<<<SYND_FETCH url="https://..." />>>',
+    '',
+    'Create or overwrite a file (ALWAYS provide COMPLETE file content):',
     '<<<SYND_WRITE path="index.html">>>',
     '...complete file content...',
     '<<<END_SYND_WRITE>>>',
     '',
-    'To delete a file:',
+    'Delete a file or create a directory:',
     '<<<SYND_DELETE path="obsolete.js" />>>',
-    '',
-    'To create an empty directory:',
     '<<<SYND_MKDIR path="src/utils" />>>',
     '',
-    'To run a safe finite check/build/test command (ONE command per block, NO commas, NO &&, NO git add/commit, NO foreground servers like http-server/npm run dev):',
+    'Run a finite check/build/test command (ONE command per block, NO commas, NO &&, NO git add/commit, NO foreground servers):',
     '<<<SYND_CMD>>>npm test<<<END_SYND_CMD>>>',
     '',
-    `After all tool blocks, add ONLY 1 short sentence in ${replyLang} listing what was updated.`
+    `After all tool blocks, add ONLY 1 short sentence in ${replyLang} listing what was done.`
   );
 
   return parts.join('\n');
+}
+
+/**
+ * Costruisce il prompt di verifica critica Deep Loop in Agent Mode per evitare implementazioni parziali o superficiali.
+ */
+export function buildAgentDeepReviewPrompt(params: {
+  userRequest: string;
+  writtenFiles: Array<{ path: string; content: string }>;
+  language: Language;
+}): string {
+  const { userRequest, writtenFiles, language } = params;
+  const replyLang = language === 'en' ? 'English' : 'Italian';
+  const snapshot = writtenFiles
+    .map((f) => `--- CURRENT DISK FILE: ${f.path} ---\n${f.content}`)
+    .join('\n\n');
+
+  return [
+    `ORIGINAL USER REQUEST: ${userRequest}`,
+    '',
+    '=== WRITTEN FILES ON DISK ===',
+    snapshot,
+    '',
+    '=== DEEP LOOP QUALITY AUDIT ===',
+    'Strictly audit the written files above against EVERY requirement in ORIGINAL USER REQUEST:',
+    '1. Completeness: Did you fully implement every requested feature and visual design change, or only superficial tweaks (e.g., changing only background/font instead of full theme CSS, layout, cards, typography, states)?',
+    '2. Runtime & API correctness: Are ALL DOM IDs present in HTML, variables declared, API endpoints & query params real (never guessed `/v1/`), JSON fields parsed cleanly, and error/loading states rendered in UI?',
+    `3. If EVERYTHING is complete, rich, and bug-free, reply ONLY with \`LGTM_VERIFIED\` followed by 1 concise sentence in ${replyLang}.`,
+    '4. Otherwise, IMMEDIATELY emit corrected COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks (and NEVER use `relative/path/to/...`).',
+  ].join('\n');
 }
 

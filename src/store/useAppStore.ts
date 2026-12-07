@@ -52,6 +52,7 @@ import {
   getDiffSinceCheckpoint,
   getEngineRecommendation,
   getHardwareSpecs,
+  fetchExternalLinks,
   getProjectTree,
   installRecommendedModel,
   isTauriRuntime,
@@ -63,6 +64,7 @@ import {
   rollbackToCheckpoint,
   runParallelCpuValidation,
   runTerminalCommand,
+  searchExternalContext,
   startSharingMode,
   stopSharingMode,
   syncAuthTokenToBackend,
@@ -75,6 +77,7 @@ import {
   selectAgentP2pRoute,
 } from '../utils/modelAvailability';
 import {
+  buildAgentDeepReviewPrompt,
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
   buildAgentSystemPrompt,
@@ -84,6 +87,7 @@ import {
   parseAgentPlanResponse,
   parseAgentToolActions,
   sanitizeAgentCommands,
+  validateFrontendProjectIntegrity,
 } from '../utils/agentActions';
 import {
   calculateLocalTier,
@@ -94,6 +98,8 @@ import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attac
 import {
   enrichPromptWithExternalLinks,
   extractExternalUrls,
+  extractImplicitExternalQueries,
+  formatExternalLinksContextBlock,
 } from '../utils/externalLinks';
 import {
   flattenProjectFilePaths,
@@ -131,6 +137,7 @@ const STORAGE_KEYS = {
   theme: 'synd_ai_theme',
   deepLoopLevel: 'synd_ai_deep_loop',
   routingMode: 'synd_ai_routing_mode',
+  sharingEnabled: 'synd_ai_sharing_enabled',
   authToken: 'synd_ai_auth_token',
 };
 
@@ -382,6 +389,7 @@ function resolveLocalBestFitModel(
   const bestFit = resolveBestFitModelForHardware({
     installedModels: models.map((m) => m.name),
     gpuVramGb: hardwareSpecs?.gpuVramGb || 0,
+    ramGb: hardwareSpecs?.ramGb || 0,
     preferredModel,
   });
   return bestFit || models[0]?.name || preferredModel;
@@ -727,6 +735,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().refreshEngineRecommendation(),
       get().syncInitialRegistration(specs, savedName),
     ]);
+
+    // Attiva la Sharing Mode di default all'avvio se l'utente non l'ha disattivata manualmente
+    if (
+      readStorage(STORAGE_KEYS.sharingEnabled, 'true') !== 'false' &&
+      !get().isSharing &&
+      get().serverConnected &&
+      get().nodeId
+    ) {
+      await get().toggleSharingMode(true).catch(() => {});
+    }
 
     if (isTauriRuntime() && !get().agentProjectOverview) {
       const lastProject = loadLastOpenedProjectPath();
@@ -2619,7 +2637,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           serverConnected: true,
           isTogglingShare: false,
         });
+        writeStorage(STORAGE_KEYS.sharingEnabled, 'true');
       } else {
+        writeStorage(STORAGE_KEYS.sharingEnabled, 'false');
         const res = await stopSharingMode(
           state.serverUrl,
           state.nodeId,
@@ -3416,12 +3436,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language,
       });
 
-      if (extractExternalUrls(trimmed).length > 0) {
+      if (
+        extractExternalUrls(trimmed).length > 0 ||
+        extractImplicitExternalQueries(trimmed).queries.length > 0
+      ) {
         set({
           agentStatusText:
             language === 'en'
-              ? 'Reading external & GitHub links...'
-              : 'Lettura link esterni / GitHub...',
+              ? 'Searching & reading external API / GitHub docs...'
+              : 'Ricerca & lettura API esterne / GitHub...',
         });
         const linkRes = await enrichPromptWithExternalLinks(
           trimmed,
@@ -3613,6 +3636,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ollamaStatus,
       models,
       routingMode,
+      deepLoopLevel,
       nodeId,
       authToken,
       leaderboard,
@@ -3641,13 +3665,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         buildProjectContext(),
       ]);
 
-      // Carica in parallelo il contenuto attuale dei file pianificati + tab aperte rilevanti
+      // Carica in parallelo il contenuto attuale dei file pianificati + tab aperte + sorgenti principali nei progetti compatti
+      const allTreeFiles = flattenProjectFilePaths(
+        get().agentProjectOverview?.tree || []
+      ).filter(
+        (p) =>
+          !/^(?:relative\/(?:path|dir)\/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$)/i.test(
+            p
+          )
+      );
+      const compactAutoPaths =
+        context.fileCount <= 12 && context.totalLines <= 2500
+          ? allTreeFiles
+              .filter((p) =>
+                /\.(?:html?|css|scss|js|mjs|ts|tsx|jsx|json|py|rs)$/i.test(p)
+              )
+              .slice(0, 8)
+          : [];
+
       const plannedSet = new Set(plan.files.map((f) => f.path));
+      const extraCandidatePaths = Array.from(
+        new Set([...get().agentOpenTabs, ...compactAutoPaths])
+      ).filter((p) => !plannedSet.has(p));
+
       const allTargetDescriptors = [
         ...plan.files,
-        ...get()
-          .agentOpenTabs.filter((p) => !plannedSet.has(p))
-          .slice(0, 2)
+        ...extraCandidatePaths
+          .slice(0, 6)
           .map((p) => ({ path: p, action: 'reference', summary: '' })),
       ];
 
@@ -3698,20 +3742,34 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let finalSummary = '';
       let lastCommandFailed = false;
       const executedCommands: CommandOutputResult[] = [];
+      const investigationNotesList: string[] = [];
       const pendingStatus: AgentPendingChange['status'] =
         agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      const upsertTargetFileContent = (relPath: string, nextContent: string, action = 'modify') => {
+        const idx = targetFiles.findIndex((t) => t.path === relPath);
+        if (idx >= 0) {
+          targetFiles[idx] = { ...targetFiles[idx], currentContent: nextContent };
+        } else {
+          targetFiles.push({ path: relPath, action, currentContent: nextContent });
+        }
+      };
+
+      for (let attempt = 0; attempt < 4; attempt += 1) {
         set({
           agentStreamingText: '',
           agentStatusText:
             attempt === 0
               ? language === 'en'
-                ? 'Generating & applying edits...'
-                : 'Generazione e applicazione modifiche...'
-              : language === 'en'
-                ? `Auto-fixing command error (${attempt}/2)...`
-                : `Correzione automatica errore (${attempt}/2)...`,
+                ? 'Analyzing & implementing changes...'
+                : 'Analisi e implementazione modifiche...'
+              : previousError
+                ? language === 'en'
+                  ? `Auto-fixing detected issues (${attempt}/3)...`
+                  : `Correzione automatica problemi (${attempt}/3)...`
+                : language === 'en'
+                  ? `Writing code from gathered context (${attempt}/3)...`
+                  : `Scrittura codice dal contesto raccolto (${attempt}/3)...`,
         });
 
         const execHistory = formatRecentAgentHistoryForPrompt(get().agentMessages);
@@ -3722,11 +3780,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           context,
           language,
           previousError,
+          investigationNotes:
+            investigationNotesList.length > 0
+              ? investigationNotesList.join('\n\n---\n\n').slice(-18_000)
+              : undefined,
           conversationHistory: execHistory,
         });
 
         const adaptiveExecCtx = Math.min(
-          12288,
+          16384,
           Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
         );
 
@@ -3742,7 +3804,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: systemPrompt,
               temperature: 0.1,
-              maxTokens: 4096,
+              maxTokens: 6144,
               numCtx: adaptiveExecCtx,
               phase: 'refine',
               hasAlternativeWorker: eligibleWorkers.length > 1,
@@ -3766,7 +3828,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 language,
                 systemOverride: systemPrompt,
                 temperature: 0.1,
-                maxTokens: 4096,
+                maxTokens: 6144,
                 numCtx: adaptiveExecCtx,
                 emitStream: true,
               });
@@ -3787,7 +3849,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             systemOverride: systemPrompt,
             temperature: 0.1,
-            maxTokens: 4096,
+            maxTokens: 6144,
             numCtx: adaptiveExecCtx,
             emitStream: true,
           });
@@ -3803,9 +3865,57 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...get().agentPendingChanges,
         };
         const cmdsToRun: string[] = [];
+        const passTouchedPaths: string[] = [];
+        let investigatedInPass = false;
 
         for (const action of actions) {
-          if (action.type === 'create_directory') {
+          if (action.type === 'read_file') {
+            investigatedInPass = true;
+            set({
+              agentStatusText: `Reading \`${action.path}\`...`,
+            });
+            try {
+              const readRes = await readProjectFile(action.path);
+              upsertTargetFileContent(readRes.relativePath, readRes.content, 'reference');
+              investigationNotesList.push(
+                `--- READ PROJECT FILE: ${readRes.relativePath} ---\n${readRes.content.slice(0, 6000)}`
+              );
+            } catch (readErr) {
+              investigationNotesList.push(
+                `--- READ PROJECT FILE: ${action.path} ---\nError: ${extractErrorMessage(readErr, 'File not found')}`
+              );
+            }
+          } else if (action.type === 'fetch_url') {
+            investigatedInPass = true;
+            set({
+              agentStatusText:
+                language === 'en'
+                  ? `Fetching ${action.url}...`
+                  : `Lettura ${action.url}...`,
+            });
+            const links = await fetchExternalLinks([action.url]).catch(() => []);
+            const block = formatExternalLinksContextBlock(links, language);
+            if (block) {
+              investigationNotesList.push(block);
+            }
+          } else if (action.type === 'search_external') {
+            investigatedInPass = true;
+            set({
+              agentStatusText:
+                language === 'en'
+                  ? `Searching "${action.query}"...`
+                  : `Ricerca "${action.query}"...`,
+            });
+            const links = await searchExternalContext([action.query], true).catch(() => []);
+            const block = formatExternalLinksContextBlock(links, language);
+            if (block) {
+              investigationNotesList.push(block);
+            } else {
+              investigationNotesList.push(
+                `Search query "${action.query}" returned no external results.`
+              );
+            }
+          } else if (action.type === 'create_directory') {
             await createProjectDirectory(action.path);
           } else if (action.type === 'write_file') {
             let orig = originalContents.get(action.path);
@@ -3818,17 +3928,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
               originalContents.set(action.path, orig);
             }
-            if (orig.existed && orig.content === action.content) {
-              continue;
-            }
             const writeRes = await writeProjectFile(action.path, action.content);
-            nextPendingMap[writeRes.relativePath] = {
-              path: writeRes.relativePath,
-              action: orig.existed ? 'modify' : 'create',
-              status: pendingStatus,
-              originalContent: orig.content,
-              proposedContent: action.content,
-            };
+            upsertTargetFileContent(writeRes.relativePath, action.content, orig.existed ? 'modify' : 'create');
+            if (!orig.existed || orig.content !== action.content) {
+              passTouchedPaths.push(writeRes.relativePath);
+              nextPendingMap[writeRes.relativePath] = {
+                path: writeRes.relativePath,
+                action: orig.existed ? 'modify' : 'create',
+                status: pendingStatus,
+                originalContent: orig.content,
+                proposedContent: action.content,
+              };
+            }
           } else if (action.type === 'delete_file') {
             let orig = originalContents.get(action.path);
             if (!orig) {
@@ -3840,6 +3951,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
             }
             await deleteProjectFile(action.path);
+            passTouchedPaths.push(action.path);
             nextPendingMap[action.path] = {
               path: action.path,
               action: 'delete',
@@ -3852,8 +3964,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         }
 
-        // Aggiunge anche i comandi pianificati nella Fase 1 se non già duplicati
-        if (attempt === 0) {
+        // Aggiunge anche i comandi pianificati nella Fase 1 solo quando ci sono effettive scritture o nessuna investigazione pendente
+        if (attempt === 0 && (passTouchedPaths.length > 0 || !investigatedInPass)) {
           for (const plannedCmd of plan.commands) {
             if (!cmdsToRun.includes(plannedCmd)) {
               cmdsToRun.push(plannedCmd);
@@ -3862,6 +3974,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         set({ agentPendingChanges: nextPendingMap });
+
+        // Se l'Agente ha chiesto letture/ricerche senza ancora scrivere file, prosegui automaticamente al giro successivo
+        if (
+          investigatedInPass &&
+          passTouchedPaths.length === 0 &&
+          cmdsToRun.length === 0 &&
+          attempt < 3
+        ) {
+          previousError = undefined;
+          continue;
+        }
 
         // Apre in tab i file modificati/creati e seleziona il primo
         const touchedPaths = Object.keys(nextPendingMap);
@@ -3907,6 +4030,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               previousError = `Parallel CPU syntax/type validation failed:\n${issueLines}`;
             }
           }
+
+          // Verifica cross-file HTML/CSS/JS (asset mancanti, ID DOM mancanti, fetch senza .json(), variabili non dichiarate, endpoint TwelveData /v1/ errati)
+          if (!lastCommandFailed) {
+            const webFilesForCheck = targetFiles
+              .filter(
+                (tf) =>
+                  typeof tf.currentContent === 'string' &&
+                  nextPendingMap[tf.path]?.action !== 'delete'
+              )
+              .map((tf) => ({
+                path: tf.path,
+                content: tf.currentContent as string,
+              }));
+            const webIssues = validateFrontendProjectIntegrity(
+              webFilesForCheck,
+              allTreeFiles
+            );
+            if (webIssues.length > 0) {
+              const webErrText = webIssues.join('\n');
+              const webRecord: CommandOutputResult = {
+                command: 'frontend-integrity-check',
+                workingDir: context.projectRoot,
+                stdout: '',
+                stderr: webErrText,
+                exitCode: 1,
+                success: false,
+                durationMs: 1,
+                timestamp: Date.now(),
+              };
+              executedCommands.push(webRecord);
+              set((state) => ({
+                agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), webRecord],
+              }));
+              lastCommandFailed = true;
+              previousError = `Frontend HTML/JS/API integrity check failed:\n${webErrText}`;
+            }
+          }
         }
 
         if (!lastCommandFailed) {
@@ -3928,6 +4088,154 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         if (!lastCommandFailed) {
           break;
+        }
+      }
+
+      // Deep Loop Audit & Upgrade (quando attivo e ci sono file toccati senza errori bloccanti)
+      const touchedAfterLoop = Object.keys(get().agentPendingChanges);
+      if (
+        !lastCommandFailed &&
+        deepLoopLevel !== 'off' &&
+        touchedAfterLoop.length > 0
+      ) {
+        set({
+          agentStreamingText: '',
+          agentStatusText:
+            language === 'en'
+              ? 'Deep Loop quality audit...'
+              : 'Verifica qualitativa Deep Loop...',
+        });
+
+        const auditFiles = targetFiles
+          .filter(
+            (tf) =>
+              typeof tf.currentContent === 'string' &&
+              get().agentPendingChanges[tf.path]?.action !== 'delete'
+          )
+          .map((tf) => ({ path: tf.path, content: tf.currentContent as string }));
+
+        if (auditFiles.length > 0) {
+          const auditPrompt = buildAgentDeepReviewPrompt({
+            userRequest: plan.prompt,
+            writtenFiles: auditFiles,
+            language,
+          });
+          const adaptiveAuditCtx = Math.min(
+            16384,
+            Math.max(4096, Math.ceil((systemPrompt.length + auditPrompt.length) / 3 / 1024) * 1024 + 4096)
+          );
+
+          let rawAuditText = '';
+          if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
+            try {
+              const remoteAudit = await dispatchRemoteWithRetry({
+                sessionId: `agent-audit-${Date.now()}`,
+                requesterNodeId: nodeId,
+                authToken,
+                prompt: auditPrompt,
+                model: selectedModel,
+                language,
+                systemOverride: systemPrompt,
+                temperature: 0.1,
+                maxTokens: 6144,
+                numCtx: adaptiveAuditCtx,
+                phase: 'audit',
+                hasAlternativeWorker: eligibleWorkers.length > 1,
+                modelStrategy: 'best-fit',
+                emitStream: true,
+                onChunk: (token) => get().appendStreamToken(token),
+              });
+              rawAuditText = remoteAudit.fullResponse;
+              totalCreditsCost += remoteAudit.settlement?.creditsTransferred || 0;
+            } catch {
+              if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
+                const auditModel = resolveLocalBestFitModel(
+                  models,
+                  get().hardwareSpecs,
+                  selectedModel
+                );
+                rawAuditText = await generateCode({
+                  prompt: auditPrompt,
+                  model: auditModel,
+                  ollamaUrl,
+                  language,
+                  systemOverride: systemPrompt,
+                  temperature: 0.1,
+                  maxTokens: 6144,
+                  numCtx: adaptiveAuditCtx,
+                  emitStream: true,
+                }).catch(() => '');
+              }
+            }
+          } else if (ollamaStatus.running && models.length > 0) {
+            const auditModel = resolveLocalBestFitModel(
+              models,
+              get().hardwareSpecs,
+              selectedModel
+            );
+            rawAuditText = await generateCode({
+              prompt: auditPrompt,
+              model: auditModel,
+              ollamaUrl,
+              language,
+              systemOverride: systemPrompt,
+              temperature: 0.1,
+              maxTokens: 6144,
+              numCtx: adaptiveAuditCtx,
+              emitStream: true,
+            }).catch(() => '');
+          }
+
+          if (rawAuditText && !rawAuditText.includes('LGTM_VERIFIED')) {
+            const { actions: auditActions, summaryText: auditSummary } =
+              parseAgentToolActions(
+                rawAuditText,
+                plan.files.map((f) => f.path)
+              );
+            const nextPendingMap: Record<string, AgentPendingChange> = {
+              ...get().agentPendingChanges,
+            };
+            let auditWrote = false;
+            for (const act of auditActions) {
+              if (act.type === 'write_file') {
+                let orig = originalContents.get(act.path);
+                if (!orig) {
+                  try {
+                    const existing = await readProjectFile(act.path);
+                    orig = { existed: true, content: existing.content };
+                  } catch {
+                    orig = { existed: false, content: '' };
+                  }
+                  originalContents.set(act.path, orig);
+                }
+                const wRes = await writeProjectFile(act.path, act.content);
+                auditWrote = true;
+                nextPendingMap[wRes.relativePath] = {
+                  path: wRes.relativePath,
+                  action: orig.existed ? 'modify' : 'create',
+                  status: pendingStatus,
+                  originalContent: orig.content,
+                  proposedContent: act.content,
+                };
+              }
+            }
+            if (auditWrote) {
+              set({ agentPendingChanges: nextPendingMap });
+              if (auditSummary) {
+                finalSummary = auditSummary;
+              }
+              const updatedPaths = Object.keys(nextPendingMap);
+              for (const tp of updatedPaths.slice(0, 6)) {
+                await get().selectAgentFile(tp);
+              }
+              await runParallelCpuValidation(updatedPaths).catch(() => null);
+              for (const act of auditActions) {
+                if (act.type === 'write_file') {
+                  upsertTargetFileContent(act.path, act.content);
+                }
+              }
+            }
+          }
         }
       }
 
