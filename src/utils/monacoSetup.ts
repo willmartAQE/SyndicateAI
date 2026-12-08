@@ -73,6 +73,15 @@ import tsWorker from '../workers/tsWorker?worker';
 
 let configured = false;
 
+function wrapWorker(worker: Worker, label: string): Worker {
+  worker.addEventListener('error', (ev) => {
+    const detail = ev.message || `${label} worker error`;
+    console.warn(`[Monaco Worker:${label}] ${detail}`);
+    ev.preventDefault?.();
+  });
+  return worker;
+}
+
 /**
  * Configura Monaco Editor per l'esecuzione 100% offline dentro Tauri senza CDN esterni.
  */
@@ -88,11 +97,14 @@ export function ensureMonacoConfigured(): void {
 
   win.MonacoEnvironment = {
     getWorker(_workerId: string, label: string): Worker {
-      if (label === 'json') return new jsonWorker();
-      if (label === 'css' || label === 'scss' || label === 'less') return new cssWorker();
-      if (label === 'html' || label === 'handlebars' || label === 'razor') return new htmlWorker();
-      if (label === 'typescript' || label === 'javascript') return new tsWorker();
-      return new editorWorker();
+      if (label === 'json') return wrapWorker(new jsonWorker(), label);
+      if (label === 'css' || label === 'scss' || label === 'less')
+        return wrapWorker(new cssWorker(), label);
+      if (label === 'html' || label === 'handlebars' || label === 'razor')
+        return wrapWorker(new htmlWorker(), label);
+      if (label === 'typescript' || label === 'javascript')
+        return wrapWorker(new tsWorker(), label);
+      return wrapWorker(new editorWorker(), label || 'editor');
     },
   };
 

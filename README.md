@@ -12,7 +12,7 @@
 
 **Syndicate AI** is a cross-platform desktop IDE (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React**, **Rust**, **Monaco Editor**, and **Ollama**. It combines an autonomous **3-Panel Coding Agent**, instant **Scratchpad Vibe Coding**, **P2P / Swarm distributed inference** with end-to-end encryption, and **SYND Credits** — with **zero personal data** collected.
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.45`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.46`**).
 
 ---
 
@@ -31,9 +31,13 @@ Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQ
 - **Cursor/Antigravity Ergonomics Built-In**:
   - **`Cmd+K` / `Ctrl+K` Inline Edit** for surgical edits on selected blocks.
   - **`@file`, `@git-diff`, `@terminal`, `@rules`** mentions with keyboard autocomplete + `<10ms` Rust codebase search (`search_in_files`).
+  - **Local Semantic RAG ([`src-tauri/src/rag.rs`](./src-tauri/src/rag.rs))**: Hybrid embedding + BM25 code index stored per project in `.syndai/rag-index.json` with incremental hashing (zero data leaves your disk).
   - **`.syndrules` / `AGENTS.md` / `.cursorrules`** project rules + persistent per-project chat history.
-  - **Built-in Web & GitHub Reader**: Paste GitHub repo/file/issue URLs or docs directly in chat/Agent prompts to fetch real context automatically.
+  - **Built-in Web & GitHub Reader (`external_links.rs`)**: Paste GitHub repo/file/issue/PR URLs or docs directly in chat/Agent prompts to fetch real Markdown context automatically with 5-minute TTL cache & GitHub rate-limit awareness.
   - **Drag & Drop + Vision Support**: Attach files or images directly from Finder/Explorer or clipboard (`Ctrl/Cmd+V`) with automatic vision-model routing.
+- **Multi-GPU & Headless Server Worker (`server/worker-headless.mjs`)**: Linear multi-GPU NVIDIA `nvidia-smi` VRAM/TFLOPS calibration, native OpenAI/vLLM/SGLang `/v1/chat/completions` streaming, multi-slot Swarm concurrency, and headless CLI mode (`node server/worker-headless.mjs --enable-trainer`).
+- **LoRA & QLoRA Fine-Tuning (Local + P2P E2E)**:
+  - Dedicated **Fine-Tuning LoRA** tab in Settings with Python/GPU setup (`~/.syndai/trainer-venv`), auto-collected Agent verified diffs (`.syndai/training-dataset.jsonl`), local CUDA / Apple Silicon MPS training merged directly into Ollama (`FROM`), and **E2E-encrypted remote GPU training** returning compact PEFT `adapter.tar.gz` chunks under strict VRAM mutual exclusion (`busyTrainingJobId`).
 - **4 Routing Modes**:
   - **Local**: Runs strictly on your Ollama (`0 SYND`).
   - **Auto**: Runs locally when ready; routes to fast remote GPU nodes (`best-fit`) for heavy projects or missing/vision models.
@@ -59,7 +63,8 @@ Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQ
 ## Security & Privacy Model
 
 - **Sandboxed Filesystem & Commands ([`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs))**: File operations are restricted to the opened `project_root` (blocking `..` traversal and `.git` writes), Git checkpoints are created automatically before edits, and terminal execution whitelists dev binaries (`npm`, `node`, `cargo`, `python`, `pytest`, `git status/diff`, `tsc`, etc.) without invoking shells (`;`, `&&`, `|`, `rm`, `curl`, `bash` blocked).
-- **SSRF-Protected Link Reader ([`src-tauri/src/external_links.rs`](./src-tauri/src/external_links.rs))**: Blocks loopback, RFC1918 private networks, metadata IPs, and private redirects.
+- **Local RAG & Safe LoRA Trainer ([`rag.rs`](./src-tauri/src/rag.rs), [`trainer.rs`](./src-tauri/src/trainer.rs))**: Blocks symlinks and `.syndai/` secret leaks during indexing; enforces safe HuggingFace model prefix allowlists with `trust_remote_code=False`, zero CLI/log token leakage, `tar -tvzf` symlink/hardlink archive validation, and strict GPU VRAM mutual exclusion between inference and training.
+- **SSRF-Protected Cached Link Reader ([`src-tauri/src/external_links.rs`](./src-tauri/src/external_links.rs))**: Blocks loopback, RFC1918 private networks, metadata IPs, and private redirects, with a 5-minute in-memory TTL cache and explicit GitHub unauthenticated rate-limit reporting.
 - **Minimal Coordinator State**: The coordinator stores only random UUIDs, anonymous aliases (`SYND-XXXX`), hardware specs, installed model names, credits, and settlement totals — never prompts, files, or IPs.
 
 ---
@@ -115,16 +120,24 @@ npm run install:desktop -- --build
 
 For local self-hosting (coordination server + app): `npm run dev:all`, or deploy `server/` via [server/Dockerfile](./server/Dockerfile) / [server/fly.toml](./server/fly.toml) (`fly deploy --ha=false`).
 
+To run a dedicated multi-GPU Linux server worker with vLLM & E2E LoRA fine-tuning:
+
+```bash
+cd server && npm install --omit=dev
+node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url http://127.0.0.1:8000 --enable-trainer
+```
+
 ---
 
 ## Tests & Project Layout
 
 ```text
 SyndicateAI/
-├── src/            # React + TypeScript + Zustand UI, Monaco Editor, E2E crypto, Swarm client
-├── src-tauri/      # Tauri v2 Rust backend (Ollama bridge, sandboxed FS/Git, hardware bench, link reader)
-├── server/         # Node.js + Express + WebSocket + SQLite coordinator & integration tests
-└── scripts/        # Version bump, heap-safe bundler & multi-OS installer scripts
+├── src/            # React + TypeScript + Zustand UI, Monaco Editor (IIFE workers), LoRA UI, E2E crypto
+├── src-tauri/      # Tauri v2 Rust backend (Ollama/vLLM bridge, sandboxed FS/Git, RAG, LoRA trainer, link reader)
+├── scripts/        # Canonical Python LoRA/QLoRA runner (train_lora.py), version bump & multi-OS bundlers
+├── server/         # Node.js + Express + WebSocket + SQLite coordinator, headless multi-GPU CLI & E2E tests
+└── npm-cli/        # Published npm installer CLI (`npx syndicate-ai`)
 ```
 
 Run checks:
@@ -132,11 +145,9 @@ Run checks:
 ```bash
 npx tsc --noEmit
 npm run build
+python3 -m unittest scripts/test_train_lora.py
 (cd src-tauri && cargo test)
-node server/test-task-routing.mjs
-node server/test-swarm-and-auth.mjs
-node server/test-e2e-encryption.mjs
-node server/test-assembly-line.mjs
+for f in server/test-*.mjs; do node "$f" || exit 1; done
 ```
 
 ---

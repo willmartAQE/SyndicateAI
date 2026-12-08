@@ -51,7 +51,7 @@ function monacoWebkitRegexCompat(): Plugin {
 export default defineConfig({
   plugins: [react(), monacoWebkitRegexCompat()],
   worker: {
-    format: 'es',
+    format: 'iife',
     plugins: () => [monacoWebkitRegexCompat()],
   },
   define: {
@@ -72,6 +72,7 @@ export default defineConfig({
   },
   envPrefix: ['VITE_', 'TAURI_'],
   build: {
+    target: ['es2020', 'safari14'],
     chunkSizeWarningLimit: 5000,
     rollupOptions: {
       output: {

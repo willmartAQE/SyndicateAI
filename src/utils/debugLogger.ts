@@ -105,6 +105,26 @@ export function installGlobalDebugCapture(): void {
   };
 
   window.addEventListener('error', (event) => {
+    const rawMsg = (event.message || '').trim();
+    const isOpaqueScriptError =
+      rawMsg === 'Script error.' && !event.filename && !event.lineno && !event.error;
+    const isBenignResizeObserver =
+      rawMsg.startsWith('ResizeObserver loop');
+
+    if (isOpaqueScriptError || isBenignResizeObserver) {
+      // Su macOS WKWebView (Monterey / Tauri custom scheme) ResizeObserver e eventi worker isolati
+      // producono "Script error." senza stack né file: non è un errore applicativo bloccante.
+      recordDebugLog({
+        level: 'warn',
+        source: 'window.error',
+        message: rawMsg || 'Opaque WebKit event',
+        details: isOpaqueScriptError
+          ? 'Suppressed opaque WebKit Script error. (nessun filename/lineno/error).'
+          : undefined,
+      });
+      return;
+    }
+
     const location = event.filename
       ? `${event.filename}:${event.lineno}:${event.colno}`
       : undefined;
@@ -113,7 +133,7 @@ export function installGlobalDebugCapture(): void {
     recordDebugLog({
       level: 'error',
       source: 'window.error',
-      message: event.message || 'Uncaught runtime error',
+      message: rawMsg || 'Uncaught runtime error',
       details: [location, stack].filter(Boolean).join('\n'),
     });
   });

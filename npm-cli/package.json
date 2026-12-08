@@ -1,11 +1,11 @@
 {
   "name": "syndicate-ai",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
-  "description": "Syndicate AI — Free, privacy-first, local & E2E decentralized AI coding desktop app (Tauri v2 + Rust + Ollama)",
+  "description": "Syndicate AI — Free, privacy-first, local & E2E decentralized AI coding Agent IDE, Semantic RAG, Multi-GPU worker & LoRA fine-tuning (Tauri v2 + Rust + Ollama/vLLM)",
   "bin": {
-    "syndicate-ai": "./bin/syndicate-ai.mjs"
+    "syndicate-ai": "bin/syndicate-ai.mjs"
   },
   "files": [
     "bin/",
@@ -17,9 +17,15 @@
     "ai",
     "coding-assistant",
     "ollama",
+    "vllm",
     "tauri",
     "rust",
     "local-ai",
+    "rag",
+    "lora",
+    "qlora",
+    "fine-tuning",
+    "multi-gpu",
     "vibe-coding",
     "cursor-alternative",
     "copilot-alternative",
