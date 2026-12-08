@@ -163,8 +163,15 @@ const COMPACT_SWARM_PRIORITY = [
   'qwen2.5-coder:1.5b',
   'deepseek-coder:1.3b',
   'llama3.2:3b',
-  'starcoder2:3b',
 ];
+
+/**
+ * Ritorna true se il modello è solo completion/FIM (es. starcoder2:3b) e non instruct/chat.
+ */
+export function isFimCompletionOnlyModel(modelName: string): boolean {
+  const lower = modelName.trim().toLowerCase();
+  return /\b(?:starcoder2?|santacoder|codegeex)\b/.test(lower) && !/(?:instruct|chat)/.test(lower);
+}
 
 /**
  * Velocità effettiva del nodo (tok/s misurati reali se presenti, altrimenti stima proporzionale ai TFLOPS).
@@ -240,15 +247,21 @@ export function resolveBestFitModelForHardware(params: {
     maxSafeParams = Math.max(maxSafeParams, 8.5);
   }
 
+  const usable =
+    preferredModel && isFimCompletionOnlyModel(preferredModel)
+      ? unique
+      : unique.filter((m) => !isFimCompletionOnlyModel(m));
+  const candidatePool = usable.length > 0 ? usable : unique;
+
   if (preferredModel) {
-    const exact = unique.find((m) => modelNameMatches(m, preferredModel));
+    const exact = candidatePool.find((m) => modelNameMatches(m, preferredModel));
     if (exact && extractModelParamBillions(exact) <= maxSafeParams) {
       return exact;
     }
   }
 
-  const fitsSafe = unique.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
-  const pool = fitsSafe.length > 0 ? fitsSafe : unique;
+  const fitsSafe = candidatePool.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
+  const pool = fitsSafe.length > 0 ? fitsSafe : candidatePool;
 
   return (
     [...pool].sort((a, b) => {
@@ -270,13 +283,17 @@ export function filterFastSwarmWorkers(
   maxSpeedGap = 8
 ): LeaderboardEntry[] {
   if (workers.length === 0) return [];
-  const sorted = [...workers].sort(
+  const hasTierBOrBetter = workers.some((w) => w.tier !== 'C');
+  const tierPreferred = hasTierBOrBetter
+    ? workers.filter((w) => w.tier !== 'C')
+    : workers;
+  const sorted = [...tierPreferred].sort(
     (a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a)
   );
   const topSpeed = getEffectiveWorkerSpeed(sorted[0]);
-  if (topSpeed < 9.0) return sorted;
+  if (topSpeed < 4.0) return sorted;
 
-  const minFastSpeed = Math.max(3.0, topSpeed / maxSpeedGap);
+  const minFastSpeed = Math.max(2.5, topSpeed / maxSpeedGap);
   const fast = sorted.filter((w) => getEffectiveWorkerSpeed(w) >= minFastSpeed);
   return fast.length > 0 ? fast : sorted;
 }
@@ -398,21 +415,22 @@ export function selectAgentP2pRoute(params: {
     isLargeProject,
   } = params;
 
+  const allowFimOnly = isFimCompletionOnlyModel(selectedModel);
   const readyWorkers = leaderboard.filter(
     (w) =>
       w.nodeId !== requesterNodeId &&
       w.isOnline &&
       w.isSharing &&
       w.workerReady &&
-      (w.models || []).length > 0
+      (w.models || []).some((m) => allowFimOnly || !isFimCompletionOnlyModel(m))
   );
 
   const matchingWorkers = readyWorkers.filter((w) =>
     (w.models || []).some((m) => modelNameMatches(m, selectedModel))
   );
-  // Best-fit routing can dispatch to any ready worker even if it hosts a different model
+  // Best-fit routing can dispatch to any ready worker even if it hosts a different instruct model
   const baseCandidates = readyWorkers.length > 0 ? readyWorkers : matchingWorkers;
-  // Esclude eventuali nodi CPU-only ultra-lenti quando sono online worker GPU veloci
+  // Esclude eventuali nodi Tier C ultra-lenti quando sono online worker Tier S/A/B veloci
   const candidateWorkers = filterFastSwarmWorkers(baseCandidates);
 
   if (!requesterNodeId || candidateWorkers.length === 0 || routingMode === 'local') {
@@ -420,6 +438,18 @@ export function selectAgentP2pRoute(params: {
   }
 
   if (routingMode === 'network' || routingMode === 'swarm') {
+    if (routingMode === 'network' && localAvailable) {
+      const localSelf = leaderboard.find((w) => w.nodeId === requesterNodeId);
+      const localSpeed = localSelf
+        ? getEffectiveWorkerSpeed(localSelf)
+        : Math.max(0.5, localTflops * 6);
+      const hasTierBOrFastRemote = candidateWorkers.some(
+        (w) => w.tier !== 'C' || getEffectiveWorkerSpeed(w) >= Math.max(2.5, localSpeed * 0.8)
+      );
+      if (!hasTierBOrFastRemote) {
+        return { routeViaP2P: false, eligibleWorkers: [] };
+      }
+    }
     return { routeViaP2P: true, eligibleWorkers: candidateWorkers };
   }
 

@@ -226,6 +226,7 @@ class SyndNetworkClient {
   private ws: WebSocket | null = null;
   private serverUrl = 'https://synd-ai-wm-01.fly.dev';
   private reconnectTimer: number | null = null;
+  private wsWatchdogTimer: number | null = null;
   private disposed = false;
   private handlers: NetworkSnapshotHandlers | null = null;
   private capabilities: WorkerCapabilities = {
@@ -262,9 +263,25 @@ class SyndNetworkClient {
     });
 
     this.openSocket();
+    if (this.wsWatchdogTimer !== null) {
+      window.clearInterval(this.wsWatchdogTimer);
+    }
+    // Watchdog 25s: garantisce che un nodo in Sharing non resti con WebSocket silente/workerReady=false dopo restart del server o standby di rete
+    this.wsWatchdogTimer = window.setInterval(() => {
+      if (this.disposed) return;
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        this.openSocket();
+      } else if (this.ws.readyState === WebSocket.OPEN && this.capabilities.nodeId && this.capabilities.isSharing) {
+        this.sendWorkerHello();
+      }
+    }, 25_000);
 
     return () => {
       this.disposed = true;
+      if (this.wsWatchdogTimer !== null) {
+        window.clearInterval(this.wsWatchdogTimer);
+        this.wsWatchdogTimer = null;
+      }
       if (this.reconnectTimer !== null) {
         window.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;

@@ -11,6 +11,64 @@ const CONTEXT_TRIGGER_RE =
 const KNOWN_API_MENTION_RE =
   /\b(twelvedata|twelve\s+data|alphavantage|alpha\s+vantage|polygon\.io|finnhub|yfinance|yahoo\s+finance|coingecko|coinmarketcap|binance|openweather|openweathermap|newsapi|spotify|tmdb|pokeapi|github\s+api)\b/gi;
 
+const TOPIC_RESEARCH_RE =
+  /\b(manuale|libro|ebook|guida|corso|scaletta|indice|tesi|saggio|documentazione|book|manual|guide|handbook|tutorial|curriculum)\s+(?:di|su|sul|sulla|sullo|sui|sugli|sulle|per|about|on|for|of)?\s*([^.\n!?;]{3,90})/gi;
+
+const TOPIC_STOPWORDS = new Set([
+  'un',
+  'una',
+  'uno',
+  'il',
+  'lo',
+  'la',
+  'i',
+  'gli',
+  'le',
+  'di',
+  'da',
+  'del',
+  'della',
+  'dello',
+  'dei',
+  'degli',
+  'delle',
+  'su',
+  'sul',
+  'sulla',
+  'sullo',
+  'sui',
+  'sugli',
+  'sulle',
+  'per',
+  'con',
+  'in',
+  'the',
+  'a',
+  'an',
+  'of',
+  'on',
+  'for',
+  'about',
+  'and',
+  'to',
+  'pdf',
+  'markdown',
+  'html',
+  'capitolo',
+  'capitoli',
+  'chapter',
+  'chapters',
+  'completo',
+  'completa',
+  'complete',
+  'struttura',
+  'strutturare',
+  'scrivere',
+  'scrivi',
+  'creare',
+  'crea',
+]);
+
 const GENERIC_STOPWORDS = new Set([
   'the',
   'from',
@@ -162,6 +220,29 @@ export function extractImplicitExternalQueries(text: string): {
     if (queries.length >= 3) break;
   }
 
+  if (queries.length === 0) {
+    for (const m of text.matchAll(TOPIC_RESEARCH_RE)) {
+      const noun = (m[1] || '').trim().toLowerCase();
+      const rawClause = (m[2] || '').split(
+        /[,;]|\b(?:in\s+pdf|con\s+esempi|per\s+favore|please|e\s+struttura|ho\s+chiesto)\b/i
+      )[0];
+      const words = (rawClause.match(/[a-zA-ZÀ-ÿ0-9][a-zA-ZÀ-ÿ0-9_.-]{1,30}/g) || [])
+        .filter((w) => !TOPIC_STOPWORDS.has(w.toLowerCase()) && !GENERIC_STOPWORDS.has(w.toLowerCase()))
+        .slice(0, 5);
+      if (words.length >= 1) {
+        const topicPhrase = words.join(' ');
+        const q = `${noun} ${topicPhrase}`.trim();
+        if (!queries.includes(q)) {
+          queries.push(q);
+        }
+        if (words.length >= 2 && !queries.includes(`${topicPhrase} guida`) && queries.length < 2) {
+          queries.push(topicPhrase);
+        }
+      }
+      if (queries.length >= 2) break;
+    }
+  }
+
   return { queries: queries.slice(0, 3), includeGithub };
 }
 
@@ -176,13 +257,13 @@ export function formatExternalLinksContextBlock(
 
   const header =
     language === 'en'
-      ? '=== EXTERNAL LINK / API / GITHUB CONTEXT (AUTOMATICALLY FETCHED) ==='
-      : '=== CONTESTO LINK ESTERNI / API / GITHUB (LETTO AUTOMATICAMENTE) ===';
+      ? '=== EXTERNAL WEB / DOCS / GITHUB CONTEXT (AUTOMATICALLY FETCHED) ==='
+      : '=== CONTESTO WEB / DOCUMENTAZIONE / GITHUB (LETTO AUTOMATICAMENTE) ===';
 
   const footer =
     language === 'en'
-      ? 'Use ONLY verified endpoints, parameters, JSON fields, CSS tokens, or code from above. Never guess fake API routes or styles.'
-      : 'Usa SOLO endpoint, parametri, campi JSON, token CSS o codice reale recuperati sopra. Non inventare rotte API o stili falsi.';
+      ? 'Use verified facts, URLs, endpoints, JSON fields, or specifications from above when relevant. Never invent fake API routes or outdated copyright dates.'
+      : 'Usa fatti, riferimenti, endpoint, campi JSON o specifiche reali recuperati sopra quando pertinenti. Non inventare rotte API false o date obsolete.';
 
   const blocks = fetchedLinks.map((item, idx) => {
     if (!item.ok) {

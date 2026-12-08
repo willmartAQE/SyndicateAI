@@ -662,9 +662,18 @@ function getMaxSafeParamsForNode(row) {
 }
 
 /**
+ * Identifica i modelli solo FIM base (es. starcoder/starcoder2 base) inadatti a task instruct/chat/agent.
+ */
+function isFimCompletionOnlyModel(modelName) {
+  const lower = String(modelName || '').toLowerCase();
+  return /\b(?:starcoder2?|santacoder|codegeex)\b/.test(lower) && !/(?:instruct|chat)/.test(lower);
+}
+
+/**
  * Risolve il modello eseguibile su un worker: in modalita' `exact` richiede il match esatto;
  * in modalita' `best-fit` sceglie il modello richiesto se regge in VRAM/CPU del nodo,
- * altrimenti il miglior modello coding compatibile con le risorse hardware del nodo.
+ * altrimenti il miglior modello coding instruct compatibile con le risorse hardware del nodo
+ * (escludendo modelli solo-FIM come `starcoder2:3b`).
  */
 function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = 'exact') {
   if (!Array.isArray(workerModels) || workerModels.length === 0) return null;
@@ -673,13 +682,20 @@ function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = '
     return exact;
   }
 
+  const usableModels = isFimCompletionOnlyModel(requestedModel)
+    ? workerModels
+    : workerModels.filter((m) => !isFimCompletionOnlyModel(m));
+  if (usableModels.length === 0) {
+    return null;
+  }
+
   const maxSafeParams = getMaxSafeParamsForNode(row);
-  if (exact && extractModelParamB(exact) <= maxSafeParams) {
+  if (exact && !isFimCompletionOnlyModel(exact) && extractModelParamB(exact) <= maxSafeParams) {
     return exact;
   }
 
-  const fitsSafe = workerModels.filter((m) => extractModelParamB(m) <= maxSafeParams);
-  const pool = fitsSafe.length > 0 ? fitsSafe : workerModels;
+  const fitsSafe = usableModels.filter((m) => extractModelParamB(m) <= maxSafeParams);
+  const pool = fitsSafe.length > 0 ? fitsSafe : usableModels;
 
   const ranked = [...pool].sort((a, b) => {
     const famDiff = scoreCodingModelFamily(b) - scoreCodingModelFamily(a);
@@ -689,7 +705,7 @@ function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = '
     return fitsSafe.length > 0 ? pb - pa : pa - pb;
   });
 
-  return ranked[0] || exact || null;
+  return ranked[0] || (!isFimCompletionOnlyModel(exact) ? exact : null);
 }
 
 /**
@@ -757,20 +773,47 @@ function getNetworkModels(excludeNodeId = null) {
  * Seleziona il miglior worker live disponibile per un modello e un richiedente.
  */
 /**
- * Filtra gli straggler troppo lenti rispetto al worker migliore (usando tok/s misurati reali o TFLOPS),
+ * Filtra gli straggler Tier C troppo lenti rispetto ai worker Tier S/A/B o GPU veloci,
  * mantenendo il pool completo come fallback.
  */
 function filterFastWorkerPool(candidates, maxSpeedGap = 8, maxBusyJobsPerFastNode = Infinity) {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
   const topSpeed = candidates.reduce((best, c) => Math.max(best, c.effectiveSpeed || 0), 0);
-  if (topSpeed < 9.0) return candidates;
-  const minFastSpeed = Math.max(3.0, topSpeed / maxSpeedGap);
-  const fast = candidates.filter(
+  const hasTierBOrBetter = candidates.some(
+    (c) => (c.tierRank || 0) >= 2 && (c.busyCount || 0) < maxBusyJobsPerFastNode
+  );
+  const tierPreferred = hasTierBOrBetter
+    ? candidates.filter(
+        (c) => (c.tierRank || 0) >= 2 && (c.busyCount || 0) < maxBusyJobsPerFastNode
+      )
+    : candidates;
+  const base = tierPreferred.length > 0 ? tierPreferred : candidates;
+
+  if (topSpeed < 4.0) return base;
+  const minFastSpeed = Math.max(2.5, topSpeed / maxSpeedGap);
+  const fast = base.filter(
     (c) =>
       (c.effectiveSpeed || 0) >= minFastSpeed &&
       (c.busyCount || 0) < maxBusyJobsPerFastNode
   );
-  return fast.length > 0 ? fast : candidates;
+  return fast.length > 0 ? fast : base;
+}
+
+function compareRankedWorkers(a, b) {
+  const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < 3 ? 1 : 0;
+  const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < 3 ? 1 : 0;
+  if (bucketB !== bucketA) return bucketB - bucketA;
+
+  const adjSpeedA = (a.effectiveSpeed || 0) / (1 + (a.busyCount || 0) * 0.65);
+  const adjSpeedB = (b.effectiveSpeed || 0) / (1 + (b.busyCount || 0) * 0.65);
+  if (Math.abs(adjSpeedB - adjSpeedA) >= 0.5) return adjSpeedB - adjSpeedA;
+
+  return (
+    (b.capabilityBand || 0) - (a.capabilityBand || 0) ||
+    (b.tierRank || 0) - (a.tierRank || 0) ||
+    (b.tflops || 0) - (a.tflops || 0) ||
+    (a.busyCount || 0) - (b.busyCount || 0)
+  );
 }
 
 function selectBestWorker({
@@ -859,14 +902,7 @@ function selectBestWorker({
   if (basePool.length === 0) return null;
   const pool = filterFastWorkerPool(basePool, 8, 3);
 
-  pool.sort(
-    (a, b) =>
-      a.busyCount - b.busyCount ||
-      b.capabilityBand - a.capabilityBand ||
-      b.effectiveSpeed - a.effectiveSpeed ||
-      b.tflops - a.tflops ||
-      b.tierRank - a.tierRank
-  );
+  pool.sort(compareRankedWorkers);
 
   return pool[0];
 }
@@ -933,14 +969,7 @@ function selectDistinctWorkers({
   const pool =
     maxTflopsGap > 0 ? filterFastWorkerPool(candidates, maxTflopsGap) : candidates;
 
-  pool.sort(
-    (a, b) =>
-      a.busyCount - b.busyCount ||
-      b.capabilityBand - a.capabilityBand ||
-      b.effectiveSpeed - a.effectiveSpeed ||
-      b.tflops - a.tflops ||
-      b.tierRank - a.tierRank
-  );
+  pool.sort(compareRankedWorkers);
 
   if (autoTrimToWorkers || count <= pool.length) {
     return pool.slice(0, Math.min(count, pool.length));

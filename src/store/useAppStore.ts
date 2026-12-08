@@ -73,6 +73,7 @@ import {
 import {
   filterFastSwarmWorkers,
   getEffectiveWorkerSpeed,
+  isFimCompletionOnlyModel,
   resolveBestFitModelForHardware,
   selectAgentP2pRoute,
 } from '../utils/modelAvailability';
@@ -1144,9 +1145,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const localModelAvailable =
       ollamaStatus.running && hasLocalModelInstalled(models, effectiveSelectedModel);
+    const localSelfEntry = leaderboard.find((w) => w.nodeId === nodeId);
+    const localChatSpeed = localSelfEntry
+      ? getEffectiveWorkerSpeed(localSelfEntry)
+      : Math.max(0.5, (get().hardwareSpecs?.estimatedTotalTflops || 0) * 6);
+    const usableRemoteChatWorkers = leaderboard.filter(
+      (w) =>
+        w.nodeId !== nodeId &&
+        w.isOnline &&
+        w.isSharing &&
+        w.workerReady &&
+        (w.models || []).some(
+          (m) => isFimCompletionOnlyModel(effectiveSelectedModel) || !isFimCompletionOnlyModel(m)
+        )
+    );
+    const hasViableRemoteChatWorker = usableRemoteChatWorkers.some(
+      (w) => w.tier !== 'C' || getEffectiveWorkerSpeed(w) >= Math.max(2.5, localChatSpeed * 0.8)
+    );
     const shouldUseSwarm = routingMode === 'swarm';
+    const canFallbackNetworkToLocal =
+      routingMode === 'network' &&
+      localModelAvailable &&
+      !hasViableRemoteChatWorker &&
+      (!hasImages || Boolean(localVisionModel));
+    if (canFallbackNetworkToLocal) {
+      recordDebugLog({
+        level: 'info',
+        source: 'P2P Routing',
+        message: 'Nessun worker remoto Tier S/A/B pronto (eventuali Tier B online hanno WS/Ollama non pronto): esecuzione in locale.',
+      });
+    }
     const shouldUseNetwork =
-      routingMode === 'network' ||
+      (routingMode === 'network' && !canFallbackNetworkToLocal) ||
       (routingMode === 'auto' &&
         (!localModelAvailable || (hasImages && !localVisionModel && Boolean(remoteVisionModel))));
 
@@ -1212,7 +1242,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               entry.isOnline &&
               entry.isSharing &&
               entry.workerReady &&
-              (entry.models || []).length > 0
+              (entry.models || []).some(
+                (m) => isFimCompletionOnlyModel(effectiveSelectedModel) || !isFimCompletionOnlyModel(m)
+              )
           )
           .sort((a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a));
         const remoteWorkerCount = readyRemoteWorkers.length;
@@ -3444,8 +3476,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         set({
           agentStatusText:
             language === 'en'
-              ? 'Searching & reading external API / GitHub docs...'
-              : 'Ricerca & lettura API esterne / GitHub...',
+              ? 'Searching & reading web references / docs...'
+              : 'Ricerca & lettura fonti web e docs...',
         });
         const linkRes = await enrichPromptWithExternalLinks(
           trimmed,
@@ -3679,7 +3711,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         context.fileCount <= 12 && context.totalLines <= 2500
           ? allTreeFiles
               .filter((p) =>
-                /\.(?:html?|css|scss|js|mjs|ts|tsx|jsx|json|py|rs)$/i.test(p)
+                /\.(?:html?|css|scss|js|mjs|ts|tsx|jsx|json|py|rs|md)$/i.test(p)
               )
               .slice(0, 8)
           : [];
@@ -3740,11 +3772,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       let totalCreditsCost = plan.creditsCost || 0;
       let previousError: string | undefined;
+      let lastFailureSignature = '';
       let finalSummary = '';
       let lastCommandFailed = false;
       const executedCommands: CommandOutputResult[] = [];
       const investigationNotesList: string[] = [];
       const writtenFilesThisPlan = new Set<string>();
+      const previousAttemptFileContents = new Map<string, string>();
+      const readFilePaths = new Set<string>();
+      const fetchedUrls = new Set<string>();
+      const searchedQueries = new Set<string>();
       const pendingStatus: AgentPendingChange['status'] =
         agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
 
@@ -3888,9 +3925,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const cmdsToRun: string[] = [];
         const passTouchedPaths: string[] = [];
         let investigatedInPass = false;
+        let attemptChangedContent = false;
 
         for (const action of actions) {
           if (action.type === 'read_file') {
+            const readKey = action.path.trim();
+            if (readFilePaths.has(readKey)) {
+              continue;
+            }
+            readFilePaths.add(readKey);
             investigatedInPass = true;
             set({
               agentStatusText: `Reading \`${action.path}\`...`,
@@ -3907,6 +3950,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               );
             }
           } else if (action.type === 'fetch_url') {
+            const urlKey = action.url.trim();
+            if (fetchedUrls.has(urlKey)) {
+              continue;
+            }
+            fetchedUrls.add(urlKey);
             investigatedInPass = true;
             set({
               agentStatusText:
@@ -3920,6 +3968,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               investigationNotesList.push(block);
             }
           } else if (action.type === 'search_external') {
+            const queryKey = action.query.trim().toLowerCase();
+            if (!queryKey || searchedQueries.has(queryKey)) {
+              continue;
+            }
+            searchedQueries.add(queryKey);
             investigatedInPass = true;
             set({
               agentStatusText:
@@ -3927,7 +3980,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   ? `Searching "${action.query}"...`
                   : `Ricerca "${action.query}"...`,
             });
-            const links = await searchExternalContext([action.query], true).catch(() => []);
+            const includeGh =
+              /\b(github|repo|api|sdk|library|css|html|theme|react|vue|tailwind|rust|npm)\b/i.test(
+                action.query
+              ) ||
+              !/\b(libro|book|manuale|manual|guida|capitolo|capitoli|scaletta|ebook|romanzo)\b/i.test(
+                plan.prompt
+              );
+            const links = await searchExternalContext([action.query], includeGh).catch(() => []);
             const block = formatExternalLinksContextBlock(links, language);
             if (block) {
               investigationNotesList.push(block);
@@ -3949,18 +4009,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
               originalContents.set(action.path, orig);
             }
-            const writeRes = await writeProjectFile(action.path, action.content);
-            upsertTargetFileContent(writeRes.relativePath, action.content, orig.existed ? 'modify' : 'create');
-            writtenFilesThisPlan.add(writeRes.relativePath);
-            if (!orig.existed || orig.content !== action.content) {
-              passTouchedPaths.push(writeRes.relativePath);
-              nextPendingMap[writeRes.relativePath] = {
-                path: writeRes.relativePath,
-                action: orig.existed ? 'modify' : 'create',
-                status: pendingStatus,
-                originalContent: orig.content,
-                proposedContent: action.content,
-              };
+            const prevRunContent = previousAttemptFileContents.get(action.path);
+            const didChangeThisAttempt = prevRunContent !== action.content;
+            if (didChangeThisAttempt) {
+              attemptChangedContent = true;
+              previousAttemptFileContents.set(action.path, action.content);
+              const writeRes = await writeProjectFile(action.path, action.content);
+              upsertTargetFileContent(
+                writeRes.relativePath,
+                action.content,
+                orig.existed ? 'modify' : 'create'
+              );
+              writtenFilesThisPlan.add(writeRes.relativePath);
+              if (!orig.existed || orig.content !== action.content) {
+                passTouchedPaths.push(writeRes.relativePath);
+                nextPendingMap[writeRes.relativePath] = {
+                  path: writeRes.relativePath,
+                  action: orig.existed ? 'modify' : 'create',
+                  status: pendingStatus,
+                  originalContent: orig.content,
+                  proposedContent: action.content,
+                };
+              }
+            } else {
+              writtenFilesThisPlan.add(action.path);
             }
           } else if (action.type === 'delete_file') {
             let orig = originalContents.get(action.path);
@@ -3973,6 +4045,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
             }
             await deleteProjectFile(action.path);
+            attemptChangedContent = true;
             passTouchedPaths.push(action.path);
             writtenFilesThisPlan.add(action.path);
             nextPendingMap[action.path] = {
@@ -4045,22 +4118,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     }
                     originalContents.set(writeAct.path, orig);
                   }
-                  const writeRes = await writeProjectFile(writeAct.path, writeAct.content);
-                  upsertTargetFileContent(
-                    writeRes.relativePath,
-                    writeAct.content,
-                    orig.existed ? 'modify' : 'create'
-                  );
-                  writtenFilesThisPlan.add(writeRes.relativePath);
-                  if (!orig.existed || orig.content !== writeAct.content) {
-                    passTouchedPaths.push(writeRes.relativePath);
-                    nextPendingMap[writeRes.relativePath] = {
-                      path: writeRes.relativePath,
-                      action: orig.existed ? 'modify' : 'create',
-                      status: pendingStatus,
-                      originalContent: orig.content,
-                      proposedContent: writeAct.content,
-                    };
+                  const prevRunSingle = previousAttemptFileContents.get(writeAct.path);
+                  if (prevRunSingle !== writeAct.content) {
+                    attemptChangedContent = true;
+                    previousAttemptFileContents.set(writeAct.path, writeAct.content);
+                    const writeRes = await writeProjectFile(writeAct.path, writeAct.content);
+                    upsertTargetFileContent(
+                      writeRes.relativePath,
+                      writeAct.content,
+                      orig.existed ? 'modify' : 'create'
+                    );
+                    writtenFilesThisPlan.add(writeRes.relativePath);
+                    if (!orig.existed || orig.content !== writeAct.content) {
+                      passTouchedPaths.push(writeRes.relativePath);
+                      nextPendingMap[writeRes.relativePath] = {
+                        path: writeRes.relativePath,
+                        action: orig.existed ? 'modify' : 'create',
+                        status: pendingStatus,
+                        originalContent: orig.content,
+                        proposedContent: writeAct.content,
+                      };
+                    }
+                  } else {
+                    writtenFilesThisPlan.add(writeAct.path);
                   }
                 }
               }
@@ -4153,8 +4233,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           }
 
-          // Verifica cross-file HTML/CSS/JS (asset mancanti, ID DOM mancanti, fetch senza .json(), variabili non dichiarate, endpoint TwelveData /v1/ errati)
-          if (!lastCommandFailed) {
+          // Verifica cross-file HTML/CSS/JS solo quando sono stati modificati file web/frontend
+          const touchedWebFiles = touchedPaths.some((p) =>
+            /\.(?:html?|css|scss|js|mjs|jsx|ts|tsx)$/i.test(p)
+          );
+          if (!lastCommandFailed && touchedWebFiles) {
             const webFilesForCheck = targetFiles
               .filter(
                 (tf) =>
@@ -4211,6 +4294,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (!lastCommandFailed) {
           break;
         }
+
+        // Guardia anti-loop lento: se un tentativo di correzione ha riscritto file identici e ottenuto lo stesso identico errore, fermati subito
+        const currentFailureSig = previousError || '';
+        if (
+          attempt > 0 &&
+          !attemptChangedContent &&
+          currentFailureSig &&
+          currentFailureSig === lastFailureSignature
+        ) {
+          recordDebugLog({
+            level: 'warn',
+            source: 'Agent Execution',
+            message: `Stopping retry loop after identical attempt ${attempt + 1}`,
+            details: currentFailureSig.slice(0, 400),
+          });
+          break;
+        }
+        lastFailureSignature = currentFailureSig;
       }
 
       // Deep Loop Audit & Upgrade (quando attivo e ci sono file toccati senza errori bloccanti)

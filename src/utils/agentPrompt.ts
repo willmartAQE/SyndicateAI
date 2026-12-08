@@ -50,13 +50,17 @@ export function buildAgentSystemPrompt(
   language: Language
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const now = new Date();
+  const currentDateIso = now.toISOString().slice(0, 10);
+  const currentYear = now.getFullYear();
   const commitsBlock =
     context.recentCommits.length > 0
       ? context.recentCommits.join('\n')
       : '(no git commits yet)';
 
   return [
-    'You are Syndicate AI, an autonomous coding agent working on a local project.',
+    'You are Syndicate AI, an autonomous coding & technical writing agent working on a local project.',
+    `Current date: ${currentDateIso} (current year: ${currentYear}). Always use ${currentYear} for current copyright/dates/latest info.`,
     'You have sandboxed access to the project filesystem, Git checkpoints, and a whitelisted terminal.',
     '',
     'Current project context:',
@@ -73,9 +77,64 @@ export function buildAgentSystemPrompt(
     '1. Only inspect/modify/create real project files using exact relative paths from the project tree (NEVER invent `relative/path/to/...` or touch `.git`).',
     '2. NEVER output `git add`, `git commit`, or `git init` commands (Syndicate AI handles checkpoints & commits automatically).',
     '3. Keep output strictly action-focused — skip verbose reasoning essays and never explain code line by line.',
-    '4. Deliver complete, working code end-to-end: real API endpoint URLs & JSON parsing, explicit UI error/loading states, declared variables only, and complete visual styling (palette, typography, layout, components) rather than superficial tweaks.',
+    '4. Deliver complete, substantive work end-to-end (real APIs/error states/styling for apps; rich structured Markdown content with concrete details for books/manuals) rather than partial stubs or placeholder ellipses.',
     `5. Reply summaries concisely in ${replyLang} (1-2 sentences). Never invent APIs or leave TODO placeholders.`,
   ].join('\n');
+}
+
+const DOC_BOOK_INTENT_RE =
+  /\b(libro|book|manuale|manual|capitolo|capitoli|chapter|chapters|scaletta|indice|outline|ebook|romanzo|articolo|tesi|saggio|guida|pdf)\b/i;
+const WEB_UI_INTENT_RE =
+  /\b(html|css|sito\s*web|website|webpage|web\s*app|pagina\s*web|frontend|react|vue|tailwind|browser|dom|landing)\b/i;
+
+function isDocumentWritingTask(
+  userRequest: string,
+  context: ProjectContextPayload
+): boolean {
+  if (WEB_UI_INTENT_RE.test(userRequest)) return false;
+  const hasExistingHtml = context.mainFiles.some((f) => /\.html?$/i.test(f.path));
+  if (
+    hasExistingHtml &&
+    !/\b(pdf|libro|book|manuale|manual|capitolo|capitoli|chapter|chapters|scaletta|indice|ebook|romanzo|tesi|saggio|guida)\b/i.test(
+      userRequest
+    )
+  ) {
+    return false;
+  }
+  return DOC_BOOK_INTENT_RE.test(userRequest);
+}
+
+function pickPromptExamplePaths(
+  userRequest: string,
+  context: ProjectContextPayload
+): {
+  isDocTask: boolean;
+  examplePath: string;
+  readExamplePath: string;
+  mkdirExamplePath: string;
+  cmdExample: string;
+} {
+  const isDocTask = isDocumentWritingTask(userRequest, context);
+  if (isDocTask) {
+    return {
+      isDocTask: true,
+      examplePath: 'outline.md',
+      readExamplePath: 'outline.md',
+      mkdirExamplePath: 'chapters',
+      cmdExample: 'python3 -m py_compile build_pdf.py',
+    };
+  }
+  const firstReal =
+    context.mainFiles.find((f) => f.path && f.path !== 'package.json')?.path ||
+    context.mainFiles[0]?.path ||
+    'src/main.ts';
+  return {
+    isDocTask: false,
+    examplePath: firstReal,
+    readExamplePath: firstReal,
+    mkdirExamplePath: 'src/utils',
+    cmdExample: 'npm test',
+  };
 }
 
 /**
@@ -89,6 +148,11 @@ export function buildAgentPlanPrompt(
   conversationHistory = ''
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const { isDocTask, examplePath } = pickPromptExamplePaths(userRequest, context);
+  const exampleAction = context.mainFiles.some((f) => f.path === examplePath)
+    ? 'modify'
+    : 'create';
+
   const openFilesBlock =
     openFileSnippets.length > 0
       ? [
@@ -112,16 +176,23 @@ export function buildAgentPlanPrompt(
     '=== FULL PROJECT CONTEXT ===',
     context.promptContext,
     openFilesBlock,
+    ...(isDocTask
+      ? [
+          '',
+          '=== DOCUMENT / BOOK MODE GUIDANCE ===',
+          'This is a book/manual/document authoring task. Unless the user explicitly asked for HTML/web, plan Markdown files (e.g. `outline.md`, `chapters/01_...md`, etc.) and Python scripts (`build_pdf.py`) if PDF export is requested — NEVER plan or edit `.html` or `.css` files (ignore any leftover `.html` placeholder file on disk)!',
+        ]
+      : []),
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — FAST STRICT JSON ONLY) ===',
     `Output ONLY ONE valid \`\`\`json ... \`\`\` block (NO intro text, NO markdown headings, NO prose outside JSON, NO code yet).`,
     `Set "explanation" in ${replyLang} to ONE short sentence stating ONLY what will be changed (do NOT describe implementation details).`,
-    'NEVER put ".git" in "files" and NEVER put "git add"/"git commit" in "commands". Only valid JSON types:',
+    'NEVER put ".git" or duplicate entries in "files", and NEVER put "git add"/"git commit" in "commands". Only valid JSON matching this schema:',
     '```json',
     '{',
     '  "explanation": "One concise sentence of the planned changes",',
     '  "files": [',
-    '    { "path": "index.html", "action": "modify", "summary": "Short target edit" }',
+    `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "Short target edit" }`,
     '  ],',
     '  "commands": [],',
     '  "commitMessage": "feat(scope): short conventional commit message"',
@@ -153,7 +224,14 @@ export function buildAgentExecutionPrompt(params: {
     investigationNotes,
     conversationHistory,
   } = params;
+  const currentYear = new Date().getFullYear();
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const { isDocTask, examplePath, readExamplePath, mkdirExamplePath, cmdExample } =
+    pickPromptExamplePaths(userRequest, context);
+  const resolvedExamplePath =
+    (isDocTask
+      ? targetFiles.find((f) => !/\.html?$/i.test(f.path))?.path
+      : targetFiles[0]?.path) || examplePath;
 
   const fileContentsSection = targetFiles
     .map((f) => {
@@ -197,33 +275,47 @@ export function buildAgentExecutionPrompt(params: {
   parts.push(
     '',
     '=== QUALITY & COMPLETENESS CONTRACT ===',
-    '- API/Network tasks: verify real endpoint URLs, params, HTTP status checks (`res.ok`), `await res.json()`, and render ALL requested items visibly into the DOM with clear loading/error feedback. Declare every DOM variable (e.g. `document.getElementById(...)`); NEVER leave stub functions.',
-    '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
-    '- Preserve existing working features unless asked to remove them, and ALWAYS write complete file contents (never ellipses `...` or partial diffs).',
+    ...(isDocTask
+      ? [
+          `- Book/Manual/Document tasks: write deep, well-researched, publication-grade Markdown content (detailed chapter outlines, key concepts, practical rules, real-world examples, current year ${currentYear}) inside \`.md\` files (e.g. \`outline.md\`, \`chapters/01_...md\`).`,
+          '- STRICTLY FORBIDDEN for document/book tasks: DO NOT create or edit `.html` or `.css` files unless explicitly requested! Never output stub placeholder text like `Descrizione del capitolo 1...` or copyright 2023.',
+          '- If external context/search results are missing for the topic, run ONE focused `<<<SYND_SEARCH query="..." />>>` query first to gather up-to-date concepts, before writing.',
+        ]
+      : [
+          '- API/Network tasks: verify real endpoint URLs, params, HTTP status checks (`res.ok`), `await res.json()`, and render ALL requested items visibly into the DOM with clear loading/error feedback. Declare every DOM variable (e.g. `document.getElementById(...)`); NEVER leave stub functions.',
+          '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
+        ]),
+    '- Preserve existing working features unless asked to remove them, and ALWAYS write complete file contents (never ellipses `...` placeholders or partial stubs).',
     '',
     '=== TOOL OUTPUT PROTOCOL ===',
     'Output tool blocks using these exact delimiters (NO prose before tool blocks):',
     '',
     'Read another existing project file (if missing above):',
-    '<<<SYND_READ path="styles.css" />>>',
+    `<<<SYND_READ path="${readExamplePath}" />>>`,
     '',
-    'Search web API docs or GitHub repos if you need exact endpoints/theme tokens:',
-    '<<<SYND_SEARCH query="twelvedata stocks endpoint json docs" />>>',
+    isDocTask
+      ? 'Search the web for up-to-date concepts, structure, facts, or references on the topic:'
+      : 'Search web API docs, library references, or GitHub repos if needed:',
+    isDocTask
+      ? '<<<SYND_SEARCH query="<concise topic search keywords>" />>>'
+      : '<<<SYND_SEARCH query="<api or library search keywords>" />>>',
     '',
-    'Fetch a public docs page, GitHub file, or live GET JSON API URL (to verify real response keys!):',
-    '<<<SYND_FETCH url="https://..." />>>',
+    isDocTask
+      ? 'Fetch a public reference article or guide URL:'
+      : 'Fetch a public docs page, GitHub file, or live GET JSON API URL (to verify real response keys!):',
+    '<<<SYND_FETCH url="https://<public-url>" />>>',
     '',
     'Create or overwrite a file (ALWAYS provide COMPLETE file content):',
-    '<<<SYND_WRITE path="index.html">>>',
+    `<<<SYND_WRITE path="${resolvedExamplePath}">>>`,
     '...complete file content...',
     '<<<END_SYND_WRITE>>>',
     '',
     'Delete a file or create a directory:',
-    '<<<SYND_DELETE path="obsolete.js" />>>',
-    '<<<SYND_MKDIR path="src/utils" />>>',
+    '<<<SYND_DELETE path="obsolete.tmp" />>>',
+    `<<<SYND_MKDIR path="${mkdirExamplePath}" />>>`,
     '',
     'Run a finite check/build/test command (ONE command per block, NO commas, NO &&, NO git add/commit, NO foreground servers):',
-    '<<<SYND_CMD>>>npm test<<<END_SYND_CMD>>>',
+    `<<<SYND_CMD>>>${cmdExample}<<<END_SYND_CMD>>>`,
     '',
     `After all tool blocks, add ONLY 1 short sentence in ${replyLang} listing what was done.`
   );
@@ -241,6 +333,11 @@ export function buildAgentDeepReviewPrompt(params: {
 }): string {
   const { userRequest, writtenFiles, language } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const currentYear = new Date().getFullYear();
+  const isDocTask =
+    DOC_BOOK_INTENT_RE.test(userRequest) &&
+    !WEB_UI_INTENT_RE.test(userRequest) &&
+    !writtenFiles.some((f) => /\.html?$/i.test(f.path));
   const snapshot = writtenFiles
     .map((f) => `--- CURRENT DISK FILE: ${f.path} ---\n${f.content}`)
     .join('\n\n');
@@ -253,8 +350,15 @@ export function buildAgentDeepReviewPrompt(params: {
     '',
     '=== DEEP LOOP QUALITY AUDIT ===',
     'Strictly audit the written files above against EVERY requirement in ORIGINAL USER REQUEST:',
-    '1. Completeness: Did you fully implement every requested feature and visual design change, or only superficial tweaks (e.g., changing only background/font instead of full theme CSS, layout, cards, typography, states)?',
-    '2. Runtime & API correctness: Are ALL DOM IDs present in HTML, variables declared, API endpoints & query params real (never guessed `/v1/`), JSON fields parsed cleanly, and error/loading states rendered in UI?',
+    ...(isDocTask
+      ? [
+          '1. Completeness & Depth: Are chapters, sections, core concepts, actionable explanations, and real examples richly written rather than vague one-line summaries or `...` placeholders?',
+          `2. Accuracy & Format: Are the files proper Markdown (\`.md\`) with up-to-date references/year (${currentYear}), coherent structure, and zero leftover HTML/CSS boilerplate?`,
+        ]
+      : [
+          '1. Completeness: Did you fully implement every requested feature and visual design change, or only superficial tweaks (e.g., changing only background/font instead of full theme CSS, layout, cards, typography, states)?',
+          '2. Runtime & API correctness: Are ALL DOM IDs present in HTML, variables declared, API endpoints & query params real (never guessed `/v1/`), JSON fields parsed cleanly, and error/loading states rendered in UI?',
+        ]),
     `3. If EVERYTHING is complete, rich, and bug-free, reply ONLY with \`LGTM_VERIFIED\` followed by 1 concise sentence in ${replyLang}.`,
     '4. Otherwise, IMMEDIATELY emit corrected COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks (and NEVER use `relative/path/to/...`).',
   ].join('\n');
@@ -303,10 +407,10 @@ export function buildAgentSingleFilePrompt(params: {
   ];
 
   if (contextBlock) {
-    parts.push('', '=== RELATED PROJECT FILES FOR EXACT IDS / IMPORTS / CLASSES ===', contextBlock);
+    parts.push('', '=== RELATED PROJECT FILES FOR CONSISTENCY ===', contextBlock);
   }
   if (investigationNotes) {
-    parts.push('', '=== INVESTIGATED API DOCS / GITHUB CONTEXT ===', investigationNotes);
+    parts.push('', '=== INVESTIGATED WEB / DOCUMENTATION CONTEXT ===', investigationNotes);
   }
 
   parts.push(
