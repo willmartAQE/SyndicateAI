@@ -80,6 +80,7 @@ import {
   buildAgentDeepReviewPrompt,
   buildAgentExecutionPrompt,
   buildAgentPlanPrompt,
+  buildAgentSingleFilePrompt,
   buildAgentSystemPrompt,
   formatRecentAgentHistoryForPrompt,
 } from '../utils/agentPrompt';
@@ -3743,8 +3744,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let lastCommandFailed = false;
       const executedCommands: CommandOutputResult[] = [];
       const investigationNotesList: string[] = [];
+      const writtenFilesThisPlan = new Set<string>();
       const pendingStatus: AgentPendingChange['status'] =
         agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
+
+      const plannedWriteTargets = plan.files.filter(
+        (f) => f.action !== 'delete'
+      );
 
       const upsertTargetFileContent = (relPath: string, nextContent: string, action = 'modify') => {
         const idx = targetFiles.findIndex((t) => t.path === relPath);
@@ -3753,6 +3759,74 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         } else {
           targetFiles.push({ path: relPath, action, currentContent: nextContent });
         }
+      };
+
+      const runExecutionModel = async (params: {
+        sessionTag: string;
+        promptText: string;
+        phase: 'refine' | 'audit';
+        numCtx: number;
+        emitStream: boolean;
+      }): Promise<string> => {
+        if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
+          try {
+            const remoteRes = await dispatchRemoteWithRetry({
+              sessionId: `agent-${params.sessionTag}-${Date.now()}`,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: params.promptText,
+              model: selectedModel,
+              language,
+              systemOverride: systemPrompt,
+              temperature: 0.1,
+              maxTokens: 6144,
+              numCtx: params.numCtx,
+              phase: params.phase,
+              hasAlternativeWorker: eligibleWorkers.length > 1,
+              modelStrategy: 'best-fit',
+              emitStream: params.emitStream,
+              onChunk: params.emitStream ? (token) => get().appendStreamToken(token) : undefined,
+            });
+            totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
+            return remoteRes.fullResponse;
+          } catch (remoteExecErr) {
+            if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
+              const execModel = resolveLocalBestFitModel(
+                models,
+                get().hardwareSpecs,
+                selectedModel
+              );
+              return generateCode({
+                prompt: params.promptText,
+                model: execModel,
+                ollamaUrl,
+                language,
+                systemOverride: systemPrompt,
+                temperature: 0.1,
+                maxTokens: 6144,
+                numCtx: params.numCtx,
+                emitStream: params.emitStream,
+              });
+            }
+            throw remoteExecErr;
+          }
+        }
+        const execModel = resolveLocalBestFitModel(
+          models,
+          get().hardwareSpecs,
+          selectedModel
+        );
+        return generateCode({
+          prompt: params.promptText,
+          model: execModel,
+          ollamaUrl,
+          language,
+          systemOverride: systemPrompt,
+          temperature: 0.1,
+          maxTokens: 6144,
+          numCtx: params.numCtx,
+          emitStream: params.emitStream,
+        });
       };
 
       for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -3772,7 +3846,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   : `Scrittura codice dal contesto raccolto (${attempt}/3)...`,
         });
 
-        const execHistory = formatRecentAgentHistoryForPrompt(get().agentMessages);
+        const execHistory = formatRecentAgentHistoryForPrompt(
+          get().agentMessages.filter((m) => m.plan?.id !== planId)
+        );
         const execPrompt = buildAgentExecutionPrompt({
           userRequest: plan.prompt,
           planSummary: planSummaryText,
@@ -3792,68 +3868,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
         );
 
-        let rawExecText = '';
-        if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
-          try {
-            const remoteRes = await dispatchRemoteWithRetry({
-              sessionId: `agent-exec-${Date.now()}-${attempt}`,
-              requesterNodeId: nodeId,
-              authToken,
-              prompt: execPrompt,
-              model: selectedModel,
-              language,
-              systemOverride: systemPrompt,
-              temperature: 0.1,
-              maxTokens: 6144,
-              numCtx: adaptiveExecCtx,
-              phase: 'refine',
-              hasAlternativeWorker: eligibleWorkers.length > 1,
-              modelStrategy: 'best-fit',
-              emitStream: true,
-              onChunk: (token) => get().appendStreamToken(token),
-            });
-            rawExecText = remoteRes.fullResponse;
-            totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
-          } catch (remoteExecErr) {
-            if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
-              const execModel = resolveLocalBestFitModel(
-                models,
-                get().hardwareSpecs,
-                selectedModel
-              );
-              rawExecText = await generateCode({
-                prompt: execPrompt,
-                model: execModel,
-                ollamaUrl,
-                language,
-                systemOverride: systemPrompt,
-                temperature: 0.1,
-                maxTokens: 6144,
-                numCtx: adaptiveExecCtx,
-                emitStream: true,
-              });
-            } else {
-              throw remoteExecErr;
-            }
-          }
-        } else {
-          const execModel = resolveLocalBestFitModel(
-            models,
-            get().hardwareSpecs,
-            selectedModel
-          );
-          rawExecText = await generateCode({
-            prompt: execPrompt,
-            model: execModel,
-            ollamaUrl,
-            language,
-            systemOverride: systemPrompt,
-            temperature: 0.1,
-            maxTokens: 6144,
-            numCtx: adaptiveExecCtx,
-            emitStream: true,
-          });
-        }
+        const rawExecText = await runExecutionModel({
+          sessionTag: `exec-${attempt}`,
+          promptText: execPrompt,
+          phase: 'refine',
+          numCtx: adaptiveExecCtx,
+          emitStream: true,
+        });
 
         const { actions, summaryText } = parseAgentToolActions(
           rawExecText,
@@ -3930,6 +3951,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
             const writeRes = await writeProjectFile(action.path, action.content);
             upsertTargetFileContent(writeRes.relativePath, action.content, orig.existed ? 'modify' : 'create');
+            writtenFilesThisPlan.add(writeRes.relativePath);
             if (!orig.existed || orig.content !== action.content) {
               passTouchedPaths.push(writeRes.relativePath);
               nextPendingMap[writeRes.relativePath] = {
@@ -3952,6 +3974,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
             await deleteProjectFile(action.path);
             passTouchedPaths.push(action.path);
+            writtenFilesThisPlan.add(action.path);
             nextPendingMap[action.path] = {
               path: action.path,
               action: 'delete',
@@ -3961,6 +3984,87 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             };
           } else if (action.type === 'run_command') {
             cmdsToRun.push(action.command);
+          }
+        }
+
+        // Recovery mirato per file: se il modello ha saltato file pianificati o non ha emesso delimitatori validi,
+        // esegue una generazione dedicata per ogni singolo file mancante (molto piu' affidabile sui modelli 3B-14B).
+        if (!investigatedInPass) {
+          const missingPlanned = plannedWriteTargets.filter(
+            (pf) => !writtenFilesThisPlan.has(pf.path)
+          );
+          if (missingPlanned.length > 0 && attempt <= 1) {
+            for (const pf of missingPlanned.slice(0, 5)) {
+              set({
+                agentStreamingText: '',
+                agentStatusText:
+                  language === 'en'
+                    ? `Writing \`${pf.path}\` directly...`
+                    : `Scrittura mirata \`${pf.path}\`...`,
+              });
+              const curTarget = targetFiles.find((t) => t.path === pf.path);
+              const singlePrompt = buildAgentSingleFilePrompt({
+                userRequest: plan.prompt,
+                filePath: pf.path,
+                fileAction: pf.action,
+                fileSummary: pf.summary,
+                currentContent: curTarget?.currentContent,
+                relatedFiles: targetFiles,
+                investigationNotes:
+                  investigationNotesList.length > 0
+                    ? investigationNotesList.join('\n\n---\n\n').slice(-10_000)
+                    : undefined,
+                language,
+              });
+              const singleCtx = Math.min(
+                12288,
+                Math.max(4096, Math.ceil((systemPrompt.length + singlePrompt.length) / 3 / 1024) * 1024 + 3072)
+              );
+              const singleRaw = await runExecutionModel({
+                sessionTag: `single-${attempt}`,
+                promptText: singlePrompt,
+                phase: 'refine',
+                numCtx: singleCtx,
+                emitStream: true,
+              }).catch(() => '');
+
+              if (singleRaw) {
+                const parsedSingle = parseAgentToolActions(singleRaw, [pf.path]);
+                const writeAct = parsedSingle.actions.find(
+                  (a): a is Extract<typeof a, { type: 'write_file' }> =>
+                    a.type === 'write_file'
+                );
+                if (writeAct) {
+                  let orig = originalContents.get(writeAct.path);
+                  if (!orig) {
+                    try {
+                      const existing = await readProjectFile(writeAct.path);
+                      orig = { existed: true, content: existing.content };
+                    } catch {
+                      orig = { existed: false, content: '' };
+                    }
+                    originalContents.set(writeAct.path, orig);
+                  }
+                  const writeRes = await writeProjectFile(writeAct.path, writeAct.content);
+                  upsertTargetFileContent(
+                    writeRes.relativePath,
+                    writeAct.content,
+                    orig.existed ? 'modify' : 'create'
+                  );
+                  writtenFilesThisPlan.add(writeRes.relativePath);
+                  if (!orig.existed || orig.content !== writeAct.content) {
+                    passTouchedPaths.push(writeRes.relativePath);
+                    nextPendingMap[writeRes.relativePath] = {
+                      path: writeRes.relativePath,
+                      action: orig.existed ? 'modify' : 'create',
+                      status: pendingStatus,
+                      originalContent: orig.content,
+                      proposedContent: writeAct.content,
+                    };
+                  }
+                }
+              }
+            }
           }
         }
 
@@ -3983,6 +4087,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           attempt < 3
         ) {
           previousError = undefined;
+          continue;
+        }
+
+        // Guardia anti-fallimento silenzioso: non chiudere MAI come completato con 0 scritture e 0 comandi
+        if (
+          writtenFilesThisPlan.size === 0 &&
+          cmdsToRun.length === 0 &&
+          !investigatedInPass
+        ) {
+          recordDebugLog({
+            level: 'warn',
+            source: 'Agent Execution',
+            message: `Attempt ${attempt + 1} produced 0 valid file writes`,
+            details: rawExecText.slice(0, 600),
+          });
+          lastCommandFailed = true;
+          previousError =
+            'Your previous response produced ZERO valid <<<SYND_WRITE path="...">>> blocks. Output ONLY complete <<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>> blocks for the target files immediately.';
           continue;
         }
 
@@ -4240,10 +4362,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
 
       await get().refreshAgentProjectTree();
+      const writtenList = Array.from(writtenFilesThisPlan);
+      const zeroEffectFailure =
+        writtenList.length === 0 &&
+        executedCommands.length === 0 &&
+        plannedWriteTargets.length > 0;
+
       updatePlanState({
-        status: 'completed',
+        status: zeroEffectFailure ? 'error' : 'completed',
         creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
       });
+
+      const diskSummaryLine =
+        writtenList.length > 0
+          ? language === 'en'
+            ? `\n\n📝 Files written to disk: ${writtenList.map((p) => `\`${p}\``).join(', ')}`
+            : `\n\n📝 File scritti su disco: ${writtenList.map((p) => `\`${p}\``).join(', ')}`
+          : zeroEffectFailure
+            ? language === 'en'
+              ? '\n\n❌ No files were modified on disk: the model failed to produce valid file write blocks (check `Cmd+Shift+D` logs or switch to a 7B+ coding model / Network worker).'
+              : '\n\n❌ Nessun file modificato su disco: il modello non ha prodotto blocchi di scrittura validi (controlla `Cmd+Shift+D` o seleziona un modello coding 7B+ / Rete).'
+            : '';
 
       set((state) => ({
         agentIsBusy: false,
@@ -4255,12 +4394,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             id: `agent-done-${Date.now()}`,
             role: 'assistant',
             model: selectedModel,
-            content: `${finalSummary}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
+            content: `${finalSummary}${diskSummaryLine}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
               totalCreditsCost > 0 ? ` • -${totalCreditsCost.toFixed(4)} SYND` : ''
             }`,
             commandResult: executedCommands[executedCommands.length - 1],
             timestamp: Date.now(),
-            isError: lastCommandFailed,
+            isError: lastCommandFailed || zeroEffectFailure,
           },
         ],
       }));

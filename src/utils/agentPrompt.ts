@@ -6,11 +6,16 @@ import { AgentChatMessage, Language, ProjectContextPayload } from '../types';
  */
 export function formatRecentAgentHistoryForPrompt(
   messages: AgentChatMessage[],
-  maxMessages = 10,
-  maxTotalChars = 3000
+  maxMessages = 6,
+  maxTotalChars = 1800
 ): string {
   const relevant = messages.filter(
-    (m) => (m.role === 'user' || m.role === 'assistant') && !m.isError && m.content.trim()
+    (m) =>
+      (m.role === 'user' || m.role === 'assistant') &&
+      !m.isError &&
+      m.plan?.status !== 'error' &&
+      m.plan?.status !== 'cancelled' &&
+      m.content.trim()
   );
   if (relevant.length === 0) return '';
 
@@ -21,7 +26,7 @@ export function formatRecentAgentHistoryForPrompt(
   for (const msg of recent) {
     const roleLabel = msg.role === 'user' ? 'User' : 'Assistant';
     const rawBody = msg.content.replace(/\s+/g, ' ').trim();
-    const maxPerMsg = msg.role === 'user' ? 420 : 520;
+    const maxPerMsg = msg.role === 'user' ? 360 : 280;
     const clipped =
       rawBody.length > maxPerMsg ? `${rawBody.slice(0, maxPerMsg)}...` : rawBody;
     const filesHint =
@@ -95,7 +100,7 @@ export function buildAgentPlanPrompt(
   const historyBlock = conversationHistory
     ? [
         '',
-        '=== PREVIOUS DIALOG IN THIS PROJECT (CONTINUE CONTEXT FROM HERE) ===',
+        '=== PREVIOUS DIALOG IN THIS PROJECT (BACKGROUND ONLY — PRIORITIZE USER REQUEST ABOVE IF APPROACH CHANGES) ===',
         conversationHistory,
       ].join('\n')
     : '';
@@ -162,7 +167,7 @@ export function buildAgentExecutionPrompt(params: {
   const parts = [
     `USER REQUEST: ${userRequest}`,
     ...(conversationHistory
-      ? [`PREVIOUS DIALOG IN THIS PROJECT:\n${conversationHistory}`]
+      ? [`PREVIOUS DIALOG (BACKGROUND ONLY — FOLLOW CURRENT USER REQUEST IF IT SPECIFIES A NEW APPROACH):\n${conversationHistory}`]
       : []),
     `APPROVED PLAN:\n${planSummary}`,
     '',
@@ -253,5 +258,63 @@ export function buildAgentDeepReviewPrompt(params: {
     `3. If EVERYTHING is complete, rich, and bug-free, reply ONLY with \`LGTM_VERIFIED\` followed by 1 concise sentence in ${replyLang}.`,
     '4. Otherwise, IMMEDIATELY emit corrected COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks (and NEVER use `relative/path/to/...`).',
   ].join('\n');
+}
+
+/**
+ * Costruisce un prompt ultra-focalizzato su UN SOLO file target quando un modello locale/remoto
+ * ha saltato un file del piano o non ha rispettato i delimitatori in modalità multi-file.
+ */
+export function buildAgentSingleFilePrompt(params: {
+  userRequest: string;
+  filePath: string;
+  fileAction: string;
+  fileSummary: string;
+  currentContent?: string;
+  relatedFiles: Array<{ path: string; currentContent?: string }>;
+  investigationNotes?: string;
+  language: Language;
+}): string {
+  const {
+    userRequest,
+    filePath,
+    fileAction,
+    fileSummary,
+    currentContent,
+    relatedFiles,
+    investigationNotes,
+    language,
+  } = params;
+  const replyLang = language === 'en' ? 'English' : 'Italian';
+
+  const contextBlock = relatedFiles
+    .filter((f) => f.path !== filePath && typeof f.currentContent === 'string')
+    .slice(0, 4)
+    .map((f) => `--- REFERENCE FILE: ${f.path} ---\n${f.currentContent}`)
+    .join('\n\n');
+
+  const parts = [
+    `USER REQUEST: ${userRequest}`,
+    '',
+    `YOUR SINGLE TASK NOW: Write ONLY the COMPLETE updated content of \`${filePath}\` (${fileAction}: ${fileSummary || 'implement requested changes'}).`,
+    '',
+    currentContent !== undefined
+      ? `--- CURRENT CONTENT OF ${filePath} ---\n${currentContent}`
+      : `--- TARGET NEW FILE: ${filePath} ---\n(does not exist yet — create it in full)`,
+  ];
+
+  if (contextBlock) {
+    parts.push('', '=== RELATED PROJECT FILES FOR EXACT IDS / IMPORTS / CLASSES ===', contextBlock);
+  }
+  if (investigationNotes) {
+    parts.push('', '=== INVESTIGATED API DOCS / GITHUB CONTEXT ===', investigationNotes);
+  }
+
+  parts.push(
+    '',
+    'CRITICAL OUTPUT RULE:',
+    `Start IMMEDIATELY with \`<<<SYND_WRITE path="${filePath}">>>\` on the first line (NO markdown code fence inside or outside it, NO intro prose), output the COMPLETE working \`${filePath}\` content, and finish with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
+  );
+
+  return parts.join('\n');
 }
 

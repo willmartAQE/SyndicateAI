@@ -174,6 +174,18 @@ function isValidAgentPlanPath(rawPath: string): boolean {
   return true;
 }
 
+function deduplicatePlannedFiles(files: AgentPlannedFileChange[]): AgentPlannedFileChange[] {
+  const seen = new Set<string>();
+  const unique: AgentPlannedFileChange[] = [];
+  for (const f of files) {
+    const key = f.path.trim().replace(/^\.\//, '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push({ ...f, path: key });
+  }
+  return unique;
+}
+
 function tryParsePlanJsonLenient(rawJson: string): {
   explanation?: unknown;
   files?: Array<{ path?: unknown; action?: unknown; summary?: unknown }>;
@@ -241,7 +253,12 @@ export function parseAgentPlanResponse(
           ? parsed.commitMessage.trim()
           : `feat(agent): ${fallbackPrompt.slice(0, 60)}`;
 
-      return { explanation, files, commands, commitMessage };
+      return {
+        explanation,
+        files: deduplicatePlannedFiles(files),
+        commands,
+        commitMessage,
+      };
     }
   }
 
@@ -255,18 +272,20 @@ export function parseAgentPlanResponse(
           typeof parsed.explanation === 'string' && parsed.explanation.trim()
             ? parsed.explanation.trim()
             : fallbackPrompt.slice(0, 120),
-        files: parsed.files
-          .filter((f) => typeof f.path === 'string' && isValidAgentPlanPath(f.path))
-          .map((f) => ({
-            path: String(f.path).trim().replace(/^\.\//, ''),
-            action:
-              String(f.action || '').toLowerCase().includes('create')
-                ? 'create'
-                : String(f.action || '').toLowerCase().includes('delete')
-                  ? 'delete'
-                  : 'modify',
-            summary: typeof f.summary === 'string' ? f.summary.trim() : '',
-          })),
+        files: deduplicatePlannedFiles(
+          parsed.files
+            .filter((f) => typeof f.path === 'string' && isValidAgentPlanPath(f.path))
+            .map((f) => ({
+              path: String(f.path).trim().replace(/^\.\//, ''),
+              action:
+                String(f.action || '').toLowerCase().includes('create')
+                  ? 'create'
+                  : String(f.action || '').toLowerCase().includes('delete')
+                    ? 'delete'
+                    : 'modify',
+              summary: typeof f.summary === 'string' ? f.summary.trim() : '',
+            }))
+        ),
         commands: Array.isArray(parsed.commands)
           ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))
           : [],
@@ -410,9 +429,39 @@ function isValidAgentFileContent(filePath: string, content: string): boolean {
   return true;
 }
 
+function unwrapOuterMarkdownFence(rawContent: string): string {
+  const trimmed = rawContent.trim();
+  const m = trimmed.match(/^```[a-zA-Z0-9_+-]*[^\n]*\r?\n([\s\S]*?)\r?\n```\s*$/);
+  if (m && typeof m[1] === 'string') {
+    return m[1].replace(/\n$/, '');
+  }
+  return rawContent.replace(/\n$/, '');
+}
+
+function guessPlannedPathByLang(
+  lang: string,
+  plannedPaths: string[],
+  usedPaths: Set<string>
+): string {
+  const candidates = plannedPaths.filter((p) => !usedPaths.has(p));
+  if (candidates.length === 0) return '';
+  const l = lang.toLowerCase();
+  const extMatch = candidates.find((p) => {
+    const ext = p.toLowerCase().split('.').pop() || '';
+    if (l === 'html' || l === 'htm') return ext === 'html' || ext === 'htm';
+    if (l === 'css' || l === 'scss') return ext === 'css' || ext === 'scss';
+    if (l === 'js' || l === 'javascript' || l === 'mjs') return ext === 'js' || ext === 'mjs';
+    if (l === 'ts' || l === 'typescript') return ext === 'ts' || ext === 'tsx';
+    if (l === 'py' || l === 'python') return ext === 'py';
+    if (l === 'json') return ext === 'json';
+    return false;
+  });
+  return extMatch || candidates[0] || '';
+}
+
 /**
  * Estrae tutte le azioni tool (write_file, delete_file, create_directory, run_command)
- * dalla risposta Fase 2 dell'Agente, includendo un fallback su blocchi codice annotati con percorso file.
+ * dalla risposta Fase 2 dell'Agente, includendo parsing resiliente e fallback su blocchi markdown.
  */
 export function parseAgentToolActions(
   rawText: string,
@@ -445,23 +494,51 @@ export function parseAgentToolActions(
     }
   }
 
-  // 1. Delimitatori espliciti <<<SYND_WRITE ...>>> ... <<<END_SYND_WRITE>>>
-  const writeRegex =
-    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?([\s\S]*?)<<<END_SYND_WRITE>{2,3}/g;
-  for (const match of rawText.matchAll(writeRegex)) {
+  // 1. Delimitatori espliciti <<<SYND_WRITE path="...">>> con tolleranza su chiusure imperfette o adiacenti
+  const openWriteRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?/g;
+  const closeWriteMarkerRe =
+    /(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)/i;
+  const nextToolMarkerRe =
+    /<<<SYND_(?:WRITE|DELETE|MKDIR|CMD|READ|FETCH|SEARCH)\b/;
+
+  const writeMatches = Array.from(rawText.matchAll(openWriteRegex));
+  for (let i = 0; i < writeMatches.length; i += 1) {
+    const match = writeMatches[i];
+    if (typeof match.index !== 'number') continue;
     const filePath = match[1].trim().replace(/^\.\//, '');
-    let content = match[2];
-    if (content.endsWith('\n')) {
-      content = content.slice(0, -1);
+    const bodyStart = match.index + match[0].length;
+    const rest = rawText.slice(bodyStart);
+
+    const closeMatch = rest.match(closeWriteMarkerRe);
+    const nextToolMatch = rest.match(nextToolMarkerRe);
+    let endOffset = rest.length;
+    if (closeMatch && typeof closeMatch.index === 'number') {
+      endOffset = Math.min(endOffset, closeMatch.index);
     }
+    if (nextToolMatch && typeof nextToolMatch.index === 'number') {
+      endOffset = Math.min(endOffset, nextToolMatch.index);
+    }
+
+    const rawBody = rest.slice(0, endOffset);
+    const cleanBody = unwrapOuterMarkdownFence(rawBody);
+    // Se il tag finale mancava del tutto a fine stream, accetta solo codice sostanziale non troncato a pochi char
+    const hadExplicitClose = Boolean(
+      closeMatch && typeof closeMatch.index === 'number' && closeMatch.index <= endOffset
+    );
+    const bodyValid = hadExplicitClose ? cleanBody.trim().length > 0 : cleanBody.trim().length >= 30;
+
     if (
       filePath &&
+      bodyValid &&
       isValidAgentPlanPath(filePath) &&
-      isValidAgentFileContent(filePath, content)
+      isValidAgentFileContent(filePath, cleanBody)
     ) {
-      actions.push({ type: 'write_file', path: filePath, content });
+      actions.push({ type: 'write_file', path: filePath, content: cleanBody });
     }
   }
+
+  const writeRegex =
+    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<<<SYND_(?:WRITE|DELETE|MKDIR|CMD|READ|FETCH|SEARCH)\b)|$)/gi;
 
   // 2. <<<SYND_DELETE path="..." />>>
   const deleteRegex = /<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
@@ -489,10 +566,10 @@ export function parseAgentToolActions(
     }
   }
 
-  // 5. Fallback: se il modello ha usato ```lang path/to/file.ext oppure commento `// path/to/file.ext` nella prima riga
+  // 5. Fallback: se il modello ha usato ```lang path/to/file.ext, intestazione sopra il blocco o commento nella prima riga
   if (!actions.some((a) => a.type === 'write_file')) {
     const fenceRegex = /```([a-zA-Z0-9_+-]*)(?:[ \t]+([^\n`]+))?\r?\n([\s\S]*?)```/g;
-    let idx = 0;
+    const usedFallbackPaths = new Set<string>();
     for (const match of rawText.matchAll(fenceRegex)) {
       const lang = (match[1] || '').toLowerCase();
       if (lang === 'json') continue;
@@ -501,9 +578,22 @@ export function parseAgentToolActions(
 
       let pathHint = (match[2] || '').trim().replace(/^file:\s*/i, '').replace(/^\.\//, '');
 
+      if (!pathHint && typeof match.index === 'number') {
+        const beforeSlice = rawText.slice(Math.max(0, match.index - 180), match.index);
+        const headerLines = beforeSlice.trim().split(/\r?\n/).slice(-2).join(' ');
+        const headerPathMatch = headerLines.match(
+          /([A-Za-z0-9_./-]+\.(?:html?|css|scss|jsx?|tsx?|py|rs|json|md))\b/i
+        );
+        if (headerPathMatch) {
+          pathHint = headerPathMatch[1].replace(/^\.\//, '');
+        }
+      }
+
       if (!pathHint) {
         const firstLine = body.split('\n')[0]?.trim() || '';
-        const commentPath = firstLine.match(/^(?:\/\/|#|--|\/\*)\s*(?:file:\s*)?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\s*(?:\*\/)?$/);
+        const commentPath = firstLine.match(
+          /^(?:\/\/|#|--|\/\*|<!--)\s*(?:file:\s*)?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\s*(?:\*\/|-->)?$/
+        );
         if (commentPath) {
           pathHint = commentPath[1].replace(/^\.\//, '');
         }
@@ -513,8 +603,8 @@ export function parseAgentToolActions(
         continue;
       }
 
-      if (!pathHint && plannedPaths[idx]) {
-        pathHint = plannedPaths[idx];
+      if (!pathHint && plannedPaths.length > 0) {
+        pathHint = guessPlannedPathByLang(lang, plannedPaths, usedFallbackPaths);
       }
 
       const cleanContent = body.replace(/\n$/, '');
@@ -523,8 +613,8 @@ export function parseAgentToolActions(
         isValidAgentPlanPath(pathHint) &&
         isValidAgentFileContent(pathHint, cleanContent)
       ) {
+        usedFallbackPaths.add(pathHint);
         actions.push({ type: 'write_file', path: pathHint, content: cleanContent });
-        idx += 1;
       }
     }
   }
