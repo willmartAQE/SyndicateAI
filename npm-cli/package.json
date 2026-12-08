@@ -1,6 +1,6 @@
 {
   "name": "syndicate-ai",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Syndicate AI — Free, privacy-first, local & E2E decentralized AI coding desktop app (Tauri v2 + Rust + Ollama)",

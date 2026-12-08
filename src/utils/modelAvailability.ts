@@ -30,14 +30,48 @@ export interface ModelLabelFormatters {
   remoteLabel: string;
 }
 
+function extractExplicitParamBillions(modelName: string): number | null {
+  const lower = modelName.trim().toLowerCase();
+  const match = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:$|[^a-z0-9])/);
+  return match ? Number(match[1]) || null : null;
+}
+
+function normalizeModelFamilyKey(modelName: string): string {
+  let clean = modelName.trim().toLowerCase();
+  if (!clean) return '';
+  if (clean.includes('/')) {
+    clean = clean.split('/').pop() || clean;
+  }
+  clean = clean.replace(/:latest$/i, '');
+  let prev: string;
+  do {
+    prev = clean;
+    clean = clean.replace(
+      /(?:[-_](?:instruct|chat|awq|gptq|fp8|bf16|fp16|gguf|int4|int8)|[-:]q\d+_k_[msl]|[-:]q\d+_\d+)$/i,
+      ''
+    );
+  } while (clean !== prev);
+  return clean.replace(/[:_]+/g, '-');
+}
+
 /**
- * Confronta due nomi modello Ollama gestendo anche selezioni senza tag esplicito (`codellama`).
+ * Confronta due nomi modello tra tag Ollama (`qwen2.5-coder:32b`) e HuggingFace/vLLM (`Qwen/Qwen2.5-Coder-32B-Instruct-AWQ`).
  */
 export function modelNameMatches(candidate: string, target: string): boolean {
   const c = candidate.trim();
   const t = target.trim();
   if (!c || !t) return false;
-  return c === t || (!t.includes(':') && c.startsWith(`${t}:`));
+  if (c === t || (!t.includes(':') && c.startsWith(`${t}:`))) {
+    return true;
+  }
+  const cParam = extractExplicitParamBillions(c);
+  const tParam = extractExplicitParamBillions(t);
+  if (cParam !== null && tParam !== null && cParam !== tParam) {
+    return false;
+  }
+  const ck = normalizeModelFamilyKey(c);
+  const tk = normalizeModelFamilyKey(t);
+  return Boolean(ck && tk && ck === tk);
 }
 
 /**
@@ -188,8 +222,8 @@ export function getEffectiveWorkerSpeed(worker: LeaderboardEntry): number {
  */
 export function extractModelParamBillions(modelName: string): number {
   const lower = modelName.trim().toLowerCase();
-  const match = lower.match(/(?::|-)(\d+(?:\.\d+)?)b\b/);
-  if (match) return Number(match[1]) || 7;
+  const explicit = extractExplicitParamBillions(lower);
+  if (explicit !== null) return explicit;
   if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
   if (lower.includes('codestral')) return 22;
   return 7;
@@ -231,15 +265,19 @@ export function resolveBestFitModelForHardware(params: {
   if (unique.length === 0) return null;
 
   let maxSafeParams =
-    gpuVramGb >= 20
-      ? 34
-      : gpuVramGb >= 12
-        ? 16
-        : gpuVramGb >= 6.5
-          ? 8.5
-          : gpuVramGb >= 3.5
-            ? 4.5
-            : 4.2;
+    gpuVramGb >= 64
+      ? 74
+      : gpuVramGb >= 40
+        ? 36
+        : gpuVramGb >= 20
+          ? 34
+          : gpuVramGb >= 12
+            ? 16
+            : gpuVramGb >= 6.5
+              ? 8.5
+              : gpuVramGb >= 3.5
+                ? 4.5
+                : 4.2;
 
   if (ramGb >= 32 && (gpuVramGb >= 6 || gpuVramGb === 0)) {
     maxSafeParams = Math.max(maxSafeParams, 16);
@@ -329,11 +367,15 @@ export function selectSwarmDispatchModel(params: {
   const selectedIsCompact = isCompactVramModel(selectedModel);
   const allMatchingHaveHighVram =
     matchingSelected.length > 0 &&
-    matchingSelected.every((w) => (w.gpuVramGb || 0) >= 6.5);
+    matchingSelected.every(
+      (w) => (w.gpuVramGb || 0) >= Math.max(6.5, extractModelParamBillions(selectedModel) * 0.65)
+    );
+  const fastClusterIsHighVram =
+    readyWorkers.length > 0 && readyWorkers.every((w) => (w.gpuVramGb || 0) >= 16);
 
   if (
     matchingSelected.length > 0 &&
-    (selectedIsCompact || allMatchingHaveHighVram)
+    (selectedIsCompact || allMatchingHaveHighVram || fastClusterIsHighVram)
   ) {
     return { model: selectedModel, switchedToCompact: false };
   }

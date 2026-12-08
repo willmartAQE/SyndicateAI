@@ -288,6 +288,22 @@ export function formatExternalLinksContextBlock(
  * Se il prompt contiene URL esterni o menzioni esplicite di API/repo GitHub,
  * scarica il contenuto reale (doc/API/CSS/repo) e lo appende al prompt per il modello.
  */
+export function buildExternalLinksWarningMessage(
+  fetchedLinks: ExternalLinkContent[],
+  language: Language
+): string | null {
+  const failed = fetchedLinks.filter((item) => !item.ok);
+  if (failed.length === 0) return null;
+
+  const lines = failed.map((item) => {
+    const reason = item.error || (language === 'en' ? 'fetch failed' : 'errore lettura');
+    return language === 'en'
+      ? `⚠ Could not fetch ${item.url}: ${reason}. Proceeding without this context.`
+      : `⚠ Impossibile leggere ${item.url}: ${reason}. Procedo senza questo contesto.`;
+  });
+  return lines.join('\n');
+}
+
 export async function enrichPromptWithExternalLinks(
   rawUserText: string,
   baseModelPrompt: string,

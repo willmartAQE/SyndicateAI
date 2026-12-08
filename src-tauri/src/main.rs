@@ -2,6 +2,8 @@
 
 mod agent;
 mod external_links;
+mod rag;
+mod trainer;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -51,7 +53,11 @@ struct OllamaLoadedModelInfo {
     context_length: Option<u32>,
 }
 
-/// Stato di raggiungibilita' del servizio locale Ollama.
+fn default_ollama_backend() -> String {
+    "ollama".to_string()
+}
+
+/// Stato di raggiungibilita' del servizio locale Ollama / OpenAI-compatible (vLLM / SGLang).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OllamaStatus {
@@ -61,6 +67,8 @@ struct OllamaStatus {
     error: Option<String>,
     loaded_models: Vec<OllamaLoadedModelInfo>,
     cpu_offload_active: bool,
+    #[serde(default = "default_ollama_backend")]
+    backend: String,
 }
 
 /// Metadati di un modello installato in Ollama.
@@ -154,6 +162,8 @@ struct HardwareSpecs {
     ram_gb: f64,
     gpu_name: Option<String>,
     gpu_vram_gb: f64,
+    #[serde(default = "default_one_usize")]
+    gpu_count: usize,
     measured_cpu_gflops: f64,
     estimated_gpu_tflops: f64,
     estimated_total_tflops: f64,
@@ -424,24 +434,15 @@ fn detect_live_free_vram_gb(ram_gb: f64) -> (Option<String>, f64) {
     {
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(first_line) = stdout.lines().next() {
-                let parts: Vec<&str> = first_line.split(',').collect();
-                if !parts.is_empty() {
-                    let gpu_name = parts[0].trim().to_string();
-                    let free_mb = parts
-                        .get(1)
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .unwrap_or(0.0);
-                    let free_gb = (free_mb / 1024.0 * 100.0).round() / 100.0;
-                    if !gpu_name.is_empty() && free_gb > 0.0 {
-                        return (Some(gpu_name), free_gb);
-                    }
+            if let Some((gpu_name, free_gb, _)) = parse_nvidia_smi_csv(&stdout) {
+                if free_gb > 0.0 {
+                    return (Some(gpu_name), free_gb);
                 }
             }
         }
     }
 
-    let (gpu_name, total_vram_gb) = detect_gpu(ram_gb);
+    let (gpu_name, total_vram_gb, _) = detect_gpu(ram_gb);
     if gpu_name
         .as_deref()
         .map(|n| n.to_ascii_lowercase().contains("apple"))
@@ -552,10 +553,179 @@ fn recover_code_from_thinking(full_response: &str, thinking_buffer: &str) -> Str
     blocks.join("\n\n")
 }
 
-/// Rileva GPU e VRAM dedicata in modo best-effort sulle principali piattaforme.
-fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
-    // 1. Tentativo tramite nvidia-smi (Linux / Windows con GPU NVIDIA)
-    if let Ok(output) = Command::new("nvidia-smi")
+fn default_one_usize() -> usize {
+    1
+}
+
+/// Risultato del parsing multi-GPU da CSV `nvidia-smi`: `(nomeFormattato, vramTotaleGb, numeroGpu)`.
+fn parse_nvidia_smi_csv(stdout: &str) -> Option<(String, f64, usize)> {
+    let mut rows: Vec<(String, f64)> = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split(',').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let name = parts[0].trim().to_string();
+        let mem_mb = parts[1].trim().parse::<f64>().ok().unwrap_or(0.0);
+        if !name.is_empty() && mem_mb.is_finite() && mem_mb > 0.0 {
+            rows.push((name, mem_mb));
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let count = rows.len();
+    let total_mb: f64 = rows.iter().map(|(_, m)| *m).sum();
+    let total_gb = (total_mb / 1024.0 * 100.0).round() / 100.0;
+    let first_name = &rows[0].0;
+    let display_name = if count == 1 {
+        first_name.clone()
+    } else if rows.iter().all(|(n, _)| n == first_name) {
+        format!("{}× {}", count, first_name)
+    } else {
+        format!("{} + {} GPU", first_name, count - 1)
+    };
+    Some((display_name, total_gb, count))
+}
+
+/// Estrae delta testuale / segnale `[DONE]` / errore da una riga SSE OpenAI `/v1/chat/completions`.
+fn extract_openai_sse_delta(raw_line: &str) -> Result<Option<(String, bool)>, String> {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(None);
+    }
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        rest.trim()
+    } else {
+        trimmed
+    };
+    if payload == "[DONE]" {
+        return Ok(Some((String::new(), true)));
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return Ok(None);
+    };
+    if let Some(err_msg) = val
+        .get("error")
+        .and_then(|e| e.get("message").or(Some(e)))
+        .and_then(|v| v.as_str())
+    {
+        return Err(err_msg.to_string());
+    }
+    let choice = val
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first());
+    let token = choice
+        .and_then(|c| {
+            c.get("delta")
+                .and_then(|d| d.get("content"))
+                .or_else(|| c.get("message").and_then(|m| m.get("content")))
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let finished = choice
+        .and_then(|c| c.get("finish_reason"))
+        .map(|f| !f.is_null())
+        .unwrap_or(false);
+    if token.is_empty() && !finished {
+        return Ok(None);
+    }
+    Ok(Some((token, finished)))
+}
+
+fn apply_optional_bearer(
+    req: reqwest::RequestBuilder,
+    api_key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    match api_key.map(|k| k.trim()).filter(|k| !k.is_empty()) {
+        Some(key) => req.bearer_auth(key),
+        None => req,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiModelItem {
+    id: String,
+    #[serde(default)]
+    owned_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiModelsResponse {
+    #[serde(default)]
+    data: Vec<OpenAiModelItem>,
+}
+
+async fn detect_engine_backend(
+    client: &reqwest::Client,
+    endpoint: &str,
+    api_key: Option<&str>,
+) -> &'static str {
+    let tags_url = format!("{}/api/tags", endpoint);
+    if let Ok(resp) = client
+        .get(&tags_url)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            return "ollama";
+        }
+    }
+    let v1_url = format!("{}/v1/models", endpoint);
+    let req = apply_optional_bearer(client.get(&v1_url).timeout(Duration::from_secs(2)), api_key);
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() {
+            return "openai";
+        }
+    }
+    "ollama"
+}
+
+fn build_openai_chat_body(
+    target_model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    temperature: f64,
+    max_tokens: u32,
+    images: Option<&[String]>,
+) -> serde_json::Value {
+    let user_content = match images {
+        Some(imgs) if !imgs.is_empty() => {
+            let mut parts = vec![serde_json::json!({ "type": "text", "text": prompt })];
+            for b64 in imgs {
+                parts.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/png;base64,{}", b64) }
+                }));
+            }
+            serde_json::Value::Array(parts)
+        }
+        _ => serde_json::Value::String(prompt.to_string()),
+    };
+
+    serde_json::json!({
+        "model": target_model,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_content }
+        ],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": true
+    })
+}
+
+/// Rileva GPU e VRAM dedicata in modo best-effort sulle principali piattaforme, sommando multi-GPU.
+fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64, usize) {
+    // 1. Tentativo tramite nvidia-smi su tutte le GPU NVIDIA visibili (Linux / Windows)
+    if let Ok(output) = silent_command("nvidia-smi")
         .args([
             "--query-gpu=name,memory.total",
             "--format=csv,noheader,nounits",
@@ -564,19 +734,8 @@ fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
     {
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(first_line) = stdout.lines().next() {
-                let parts: Vec<&str> = first_line.split(',').collect();
-                if !parts.is_empty() {
-                    let gpu_name = parts[0].trim().to_string();
-                    let vram_mb = parts
-                        .get(1)
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .unwrap_or(0.0);
-                    let vram_gb = (vram_mb / 1024.0 * 100.0).round() / 100.0;
-                    if !gpu_name.is_empty() {
-                        return (Some(gpu_name), vram_gb);
-                    }
-                }
+            if let Some((gpu_name, vram_gb, gpu_count)) = parse_nvidia_smi_csv(&stdout) {
+                return (Some(gpu_name), vram_gb, gpu_count);
             }
         }
     }
@@ -615,7 +774,7 @@ fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
                             }
 
                             if model.is_some() {
-                                return (model, vram_gb);
+                                return (model, vram_gb, 1);
                             }
                         }
                     }
@@ -624,7 +783,7 @@ fn detect_gpu(total_ram_gb: f64) -> (Option<String>, f64) {
         }
     }
 
-    (None, 0.0)
+    (None, 0.0, 1)
 }
 
 /// Esegue un mini-benchmark FP32 multithread reale (~120ms, salvato in cache) per misurare i GFLOPS della CPU.
@@ -768,8 +927,9 @@ fn collect_hardware_specs() -> HardwareSpecs {
 
     // Etichetta anonima: non legge mai l'hostname OS per proteggere i dati personali
     let node_label = "SYND-Node".to_string();
-    let (gpu_name, gpu_vram_gb) = detect_gpu(ram_gb);
+    let (gpu_name, gpu_vram_gb, gpu_count) = detect_gpu(ram_gb);
     let measured_cpu_gflops = run_cpu_gflops_benchmark(cpu_cores);
+    // `estimate_gpu_tflops` usa gia' `gpu_vram_gb` totale aggregata -> scala linearmente senza moltiplicare due volte
     let estimated_gpu_tflops = estimate_gpu_tflops(gpu_name.as_deref(), gpu_vram_gb);
     let estimated_total_tflops =
         (((measured_cpu_gflops / 1000.0) + estimated_gpu_tflops) * 100.0).round() / 100.0;
@@ -780,6 +940,7 @@ fn collect_hardware_specs() -> HardwareSpecs {
         ram_gb,
         gpu_name,
         gpu_vram_gb,
+        gpu_count,
         measured_cpu_gflops,
         estimated_gpu_tflops,
         estimated_total_tflops,
@@ -845,91 +1006,136 @@ async fn fetch_ollama_ps_info(
     (loaded, cpu_offload)
 }
 
-/// Verifica se il demone locale di Ollama risponde e ritorna la versione installata.
+/// Verifica se l'engine locale (Ollama o server OpenAI-compatible vLLM/SGLang) risponde.
 #[tauri::command]
 async fn check_ollama_status(
     state: State<'_, AppState>,
     ollama_url: Option<String>,
+    engine_api_key: Option<String>,
 ) -> Result<OllamaStatus, String> {
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
     let version_url = format!("{}/api/version", endpoint);
 
-    match state
+    if let Ok(resp) = state
         .http_client
         .get(&version_url)
         .timeout(Duration::from_secs(3))
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {
+        if resp.status().is_success() {
             let parsed = resp.json::<OllamaVersionResponse>().await.ok();
             let (loaded_models, cpu_offload_active) =
                 fetch_ollama_ps_info(&state.http_client, &endpoint).await;
-            Ok(OllamaStatus {
+            return Ok(OllamaStatus {
                 running: true,
                 version: parsed.map(|v| v.version),
                 endpoint,
                 error: None,
                 loaded_models,
                 cpu_offload_active,
-            })
+                backend: "ollama".to_string(),
+            });
         }
-        Ok(resp) => {
-            // Fallback su /api/tags per compatibilita' con versioni precedenti di Ollama
-            let tags_url = format!("{}/api/tags", endpoint);
-            if let Ok(tags_resp) = state
-                .http_client
-                .get(&tags_url)
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await
-            {
-                if tags_resp.status().is_success() {
-                    let (loaded_models, cpu_offload_active) =
-                        fetch_ollama_ps_info(&state.http_client, &endpoint).await;
-                    return Ok(OllamaStatus {
-                        running: true,
-                        version: None,
-                        endpoint,
-                        error: None,
-                        loaded_models,
-                        cpu_offload_active,
-                    });
-                }
-            }
+    }
 
-            Ok(OllamaStatus {
-                running: false,
+    let tags_url = format!("{}/api/tags", endpoint);
+    if let Ok(tags_resp) = state
+        .http_client
+        .get(&tags_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        if tags_resp.status().is_success() {
+            let (loaded_models, cpu_offload_active) =
+                fetch_ollama_ps_info(&state.http_client, &endpoint).await;
+            return Ok(OllamaStatus {
+                running: true,
                 version: None,
                 endpoint,
-                error: Some(format!("Ollama ha risposto con stato HTTP {}", resp.status())),
+                error: None,
+                loaded_models,
+                cpu_offload_active,
+                backend: "ollama".to_string(),
+            });
+        }
+    }
+
+    // Fallback OpenAI-compatible (/v1/models) per vLLM / SGLang / LM Studio
+    let v1_url = format!("{}/v1/models", endpoint);
+    let v1_req = apply_optional_bearer(
+        state.http_client.get(&v1_url).timeout(Duration::from_secs(3)),
+        engine_api_key.as_deref(),
+    );
+    if let Ok(v1_resp) = v1_req.send().await {
+        if v1_resp.status().is_success() {
+            return Ok(OllamaStatus {
+                running: true,
+                version: Some("vLLM / OpenAI".to_string()),
+                endpoint,
+                error: None,
                 loaded_models: Vec::new(),
                 cpu_offload_active: false,
-            })
+                backend: "openai".to_string(),
+            });
         }
-        Err(_) => Ok(OllamaStatus {
-            running: false,
-            version: None,
-            endpoint,
-            error: Some(
-                "Ollama non rilevato in locale. Assicurati che sia installato e avviato."
-                    .to_string(),
-            ),
-            loaded_models: Vec::new(),
-            cpu_offload_active: false,
-        }),
     }
+
+    Ok(OllamaStatus {
+        running: false,
+        version: None,
+        endpoint,
+        error: Some(
+            "Nessun motore locale (Ollama o vLLM / OpenAI) raggiungibile all'endpoint configurato."
+                .to_string(),
+        ),
+        loaded_models: Vec::new(),
+        cpu_offload_active: false,
+        backend: "ollama".to_string(),
+    })
 }
 
-/// Elenca i modelli locali disponibili su Ollama.
+/// Elenca i modelli disponibili su Ollama (/api/tags) oppure su backend OpenAI (/v1/models).
 #[tauri::command]
 async fn list_models(
     state: State<'_, AppState>,
     ollama_url: Option<String>,
+    engine_api_key: Option<String>,
 ) -> Result<Vec<OllamaModel>, String> {
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
-    let url = format!("{}/api/tags", endpoint);
+    let backend = detect_engine_backend(&state.http_client, &endpoint, engine_api_key.as_deref()).await;
 
+    if backend == "openai" {
+        let v1_url = format!("{}/v1/models", endpoint);
+        let resp = apply_optional_bearer(
+            state.http_client.get(&v1_url).timeout(Duration::from_secs(5)),
+            engine_api_key.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|_| format!("Impossibile contattare l'endpoint OpenAI/vLLM ({}).", endpoint))?;
+        if !resp.status().is_success() {
+            return Err(format!("Errore recupero modelli OpenAI/vLLM (HTTP {}).", resp.status()));
+        }
+        let parsed = resp
+            .json::<OpenAiModelsResponse>()
+            .await
+            .map_err(|e| format!("Risposta /v1/models non valida: {}", e))?;
+        return Ok(parsed
+            .data
+            .into_iter()
+            .map(|m| OllamaModel {
+                name: m.id,
+                size: 0,
+                modified_at: None,
+                family: m.owned_by,
+                parameter_size: None,
+            })
+            .collect());
+    }
+
+    let url = format!("{}/api/tags", endpoint);
     let resp = state
         .http_client
         .get(&url)
@@ -937,8 +1143,7 @@ async fn list_models(
         .send()
         .await
         .map_err(|_| {
-            "Impossibile contattare Ollama su http://localhost:11434. Avvia Ollama e riprova."
-                .to_string()
+            format!("Impossibile contattare Ollama su {}. Avvia Ollama o configura vLLM e riprova.", endpoint)
         })?;
 
     if !resp.status().is_success() {
@@ -1006,7 +1211,7 @@ struct DroppedAttachmentPayload {
     truncated: bool,
 }
 
-fn encode_base64(input: &[u8]) -> String {
+pub(crate) fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -1186,11 +1391,17 @@ async fn generate_code(
     num_ctx: Option<u32>,
     emit_stream: Option<bool>,
     images: Option<Vec<String>>,
+    engine_api_key: Option<String>,
 ) -> Result<String, String> {
     state.cancel_generation.store(false, Ordering::SeqCst);
 
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
-    let url = format!("{}/api/generate", endpoint);
+    let backend = detect_engine_backend(&state.http_client, &endpoint, engine_api_key.as_deref()).await;
+    let url = if backend == "openai" {
+        format!("{}/v1/chat/completions", endpoint)
+    } else {
+        format!("{}/api/generate", endpoint)
+    };
     let target_model = if model.trim().is_empty() {
         "codellama:7b".to_string()
     } else {
@@ -1216,28 +1427,46 @@ async fn generate_code(
     let resolved_num_ctx = num_ctx.unwrap_or(default_ctx).clamp(512, 32768);
     let should_emit = emit_stream.unwrap_or(true);
 
-    // Richiede a Ollama di scaricare subito il modello (`keep_alive: 0`) e calcola num_gpu su VRAM libera reale
-    let body = build_ollama_generate_body(
-        &target_model,
-        &prompt,
-        &system_prompt,
-        resolved_temp,
-        resolved_max_tokens,
-        resolved_num_ctx,
-        images.as_deref(),
-    );
+    let body = if backend == "openai" {
+        build_openai_chat_body(
+            &target_model,
+            &prompt,
+            &system_prompt,
+            resolved_temp,
+            resolved_max_tokens,
+            images.as_deref(),
+        )
+    } else {
+        build_ollama_generate_body(
+            &target_model,
+            &prompt,
+            &system_prompt,
+            resolved_temp,
+            resolved_max_tokens,
+            resolved_num_ctx,
+            images.as_deref(),
+        )
+    };
 
-    let response = state
-        .http_client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| {
-            let msg = "Ollama non e' raggiungibile. Scaricalo da https://ollama.com/download e avvialo prima di generare codice.".to_string();
-            let _ = app.emit("ollama-error", msg.clone());
-            msg
-        })?;
+    let response = apply_optional_bearer(
+        state.http_client.post(&url).json(&body),
+        if backend == "openai" {
+            engine_api_key.as_deref()
+        } else {
+            None
+        },
+    )
+    .send()
+    .await
+    .map_err(|_| {
+        let msg = if backend == "openai" {
+            format!("Endpoint OpenAI/vLLM ({}) non raggiungibile.", endpoint)
+        } else {
+            "Ollama non e' raggiungibile. Scaricalo da https://ollama.com/download e avvialo prima di generare codice.".to_string()
+        };
+        let _ = app.emit("ollama-error", msg.clone());
+        msg
+    })?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -1251,6 +1480,7 @@ async fn generate_code(
     let mut line_buffer = String::new();
     let mut full_response = String::new();
     let mut thinking_buffer = String::new();
+    let mut done_emitted = false;
 
     while let Some(chunk_res) = stream.next().await {
         if state.cancel_generation.load(Ordering::SeqCst) {
@@ -1258,7 +1488,7 @@ async fn generate_code(
         }
 
         let chunk = chunk_res.map_err(|e| {
-            let msg = format!("Connessione interrotta durante lo streaming Ollama: {}", e);
+            let msg = format!("Connessione interrotta durante lo streaming: {}", e);
             let _ = app.emit("ollama-error", msg.clone());
             msg
         })?;
@@ -1266,7 +1496,6 @@ async fn generate_code(
         let chunk_str = String::from_utf8_lossy(&chunk);
         line_buffer.push_str(&chunk_str);
 
-        // Elabora tutte le righe NDJSON complete presenti nel buffer
         while let Some(newline_idx) = line_buffer.find('\n') {
             if state.cancel_generation.load(Ordering::SeqCst) {
                 break;
@@ -1279,30 +1508,44 @@ async fn generate_code(
                 continue;
             }
 
-            if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
+            let parsed_step: Option<(String, bool)> = if backend == "openai" {
+                match extract_openai_sse_delta(&line) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let _ = app.emit("ollama-error", err.clone());
+                        return Err(err);
+                    }
+                }
+            } else if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
                 if let Some(err) = parsed.error {
                     let _ = app.emit("ollama-error", err.clone());
                     return Err(err);
                 }
-
                 let thinking_chunk = parsed.thinking.unwrap_or_default();
                 if !thinking_chunk.is_empty() {
                     thinking_buffer.push_str(&thinking_chunk);
                 }
+                Some((
+                    parsed.response.unwrap_or_default(),
+                    parsed.done.unwrap_or(false),
+                ))
+            } else {
+                None
+            };
 
-                let token = parsed.response.unwrap_or_default();
-                let done = parsed.done.unwrap_or(false);
-
+            if let Some((token, done)) = parsed_step {
                 if !token.is_empty() {
                     full_response.push_str(&token);
 
                     if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
                         full_response.truncate(cut_idx);
-                        spawn_ollama_unload(
-                            state.http_client.clone(),
-                            endpoint.clone(),
-                            target_model.clone(),
-                        );
+                        if backend == "ollama" {
+                            spawn_ollama_unload(
+                                state.http_client.clone(),
+                                endpoint.clone(),
+                                target_model.clone(),
+                            );
+                        }
                         if should_emit {
                             let _ = app.emit(
                                 "ollama-done",
@@ -1327,7 +1570,8 @@ async fn generate_code(
                     }
                 }
 
-                if done && should_emit {
+                if done && should_emit && !done_emitted {
+                    done_emitted = true;
                     let _ = app.emit(
                         "ollama-done",
                         OllamaDonePayload {
@@ -1340,10 +1584,25 @@ async fn generate_code(
         }
     }
 
-    // Emette l'eventuale residuo finale nel buffer se non terminava con '\n'
     let trailing = line_buffer.trim();
     if !trailing.is_empty() && !state.cancel_generation.load(Ordering::SeqCst) {
-        if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
+        if backend == "openai" {
+            if let Ok(Some((token, done))) = extract_openai_sse_delta(trailing) {
+                if !token.is_empty() {
+                    full_response.push_str(&token);
+                    if should_emit {
+                        let _ = app.emit(
+                            "ollama-chunk",
+                            OllamaStreamPayload {
+                                token,
+                                done,
+                                model: target_model.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        } else if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
             if let Some(thinking_chunk) = parsed.thinking {
                 if !thinking_chunk.is_empty() {
                     thinking_buffer.push_str(&thinking_chunk);
@@ -1368,11 +1627,13 @@ async fn generate_code(
     }
 
     if state.cancel_generation.load(Ordering::SeqCst) {
-        spawn_ollama_unload(
-            state.http_client.clone(),
-            endpoint.clone(),
-            target_model.clone(),
-        );
+        if backend == "ollama" {
+            spawn_ollama_unload(
+                state.http_client.clone(),
+                endpoint.clone(),
+                target_model.clone(),
+            );
+        }
     } else if !has_visible_content(&full_response) {
         let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
         if has_visible_content(&recovered) {
@@ -1426,6 +1687,7 @@ async fn execute_worker_task(
     max_tokens: Option<u32>,
     num_ctx: Option<u32>,
     images: Option<Vec<String>>,
+    engine_api_key: Option<String>,
 ) -> Result<WorkerJobResult, String> {
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
@@ -1450,7 +1712,12 @@ async fn execute_worker_task(
     };
 
     let endpoint = normalize_base_url(ollama_url, DEFAULT_OLLAMA_URL);
-    let url = format!("{}/api/generate", endpoint);
+    let backend = detect_engine_backend(&state.http_client, &endpoint, engine_api_key.as_deref()).await;
+    let url = if backend == "openai" {
+        format!("{}/v1/chat/completions", endpoint)
+    } else {
+        format!("{}/api/generate", endpoint)
+    };
     let target_model = if model.trim().is_empty() {
         "codellama:7b".to_string()
     } else {
@@ -1472,28 +1739,42 @@ async fn execute_worker_task(
 
     let resolved_temp = temperature.unwrap_or(0.2);
     let resolved_max_tokens = max_tokens.unwrap_or(1024);
-    // Micro-task worker: context compatto 1024/2048 per +30-40% tok/s e minore VRAM
     let default_worker_ctx = if prompt.len() < 1600 { 1024 } else { 2048 };
     let resolved_worker_ctx = num_ctx.unwrap_or(default_worker_ctx).clamp(512, 16384);
     let started = Instant::now();
 
-    let body = build_ollama_generate_body(
-        &target_model,
-        &prompt,
-        &system_prompt,
-        resolved_temp,
-        resolved_max_tokens,
-        resolved_worker_ctx,
-        images.as_deref(),
-    );
+    let body = if backend == "openai" {
+        build_openai_chat_body(
+            &target_model,
+            &prompt,
+            &system_prompt,
+            resolved_temp,
+            resolved_max_tokens,
+            images.as_deref(),
+        )
+    } else {
+        build_ollama_generate_body(
+            &target_model,
+            &prompt,
+            &system_prompt,
+            resolved_temp,
+            resolved_max_tokens,
+            resolved_worker_ctx,
+            images.as_deref(),
+        )
+    };
 
-    let response = state
-        .http_client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| "Ollama locale del worker non raggiungibile.".to_string())?;
+    let response = apply_optional_bearer(
+        state.http_client.post(&url).json(&body),
+        if backend == "openai" {
+            engine_api_key.as_deref()
+        } else {
+            None
+        },
+    )
+    .send()
+    .await
+    .map_err(|_| "Engine locale del worker non raggiungibile.".to_string())?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -1514,7 +1795,7 @@ async fn execute_worker_task(
         }
 
         let chunk = chunk_res
-            .map_err(|e| format!("Stream Ollama worker interrotto: {}", e))?;
+            .map_err(|e| format!("Stream worker interrotto: {}", e))?;
         let chunk_str = String::from_utf8_lossy(&chunk);
         line_buffer.push_str(&chunk_str);
 
@@ -1529,7 +1810,9 @@ async fn execute_worker_task(
                 continue;
             }
 
-            if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
+            let parsed_step: Option<(String, bool)> = if backend == "openai" {
+                extract_openai_sse_delta(&line)?
+            } else if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(&line) {
                 if let Some(err) = parsed.error {
                     return Err(err);
                 }
@@ -1541,21 +1824,28 @@ async fn execute_worker_task(
                         thinking_buffer.push_str(&thinking_chunk);
                     }
                 }
+                Some((
+                    parsed.response.unwrap_or_default(),
+                    parsed.done.unwrap_or(false),
+                ))
+            } else {
+                None
+            };
 
-                let token = parsed.response.unwrap_or_default();
-                let done = parsed.done.unwrap_or(false);
-
+            if let Some((token, done)) = parsed_step {
                 if !token.is_empty() {
                     token_chunks += 1;
                     full_response.push_str(&token);
 
                     if let Some(cut_idx) = detect_repetitive_loop(&full_response) {
                         full_response.truncate(cut_idx);
-                        spawn_ollama_unload(
-                            state.http_client.clone(),
-                            endpoint.clone(),
-                            target_model.clone(),
-                        );
+                        if backend == "ollama" {
+                            spawn_ollama_unload(
+                                state.http_client.clone(),
+                                endpoint.clone(),
+                                target_model.clone(),
+                            );
+                        }
                         let duration_ms = started.elapsed().as_millis() as u64;
                         return Ok(WorkerJobResult {
                             job_id,
@@ -1582,7 +1872,23 @@ async fn execute_worker_task(
 
     let trailing = line_buffer.trim();
     if !trailing.is_empty() && !cancel_flag.load(Ordering::SeqCst) {
-        if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
+        if backend == "openai" {
+            if let Ok(Some((token, done))) = extract_openai_sse_delta(trailing) {
+                if !token.is_empty() {
+                    token_chunks += 1;
+                    full_response.push_str(&token);
+                    let _ = app.emit(
+                        "worker-job-chunk",
+                        WorkerJobChunkPayload {
+                            job_id: job_id.clone(),
+                            token,
+                            done,
+                            model: target_model.clone(),
+                        },
+                    );
+                }
+            }
+        } else if let Ok(parsed) = serde_json::from_str::<OllamaGenerateChunk>(trailing) {
             if parsed.eval_count.is_some() {
                 eval_count = parsed.eval_count;
             }
@@ -1610,11 +1916,13 @@ async fn execute_worker_task(
     }
 
     if cancel_flag.load(Ordering::SeqCst) {
-        spawn_ollama_unload(
-            state.http_client.clone(),
-            endpoint.clone(),
-            target_model.clone(),
-        );
+        if backend == "ollama" {
+            spawn_ollama_unload(
+                state.http_client.clone(),
+                endpoint.clone(),
+                target_model.clone(),
+            );
+        }
         return Err("Job annullato dal nodo richiedente.".to_string());
     }
 
@@ -1684,6 +1992,7 @@ async fn start_sharing_mode(
         "ramGb": specs.ram_gb,
         "gpuName": specs.gpu_name,
         "gpuVramGb": specs.gpu_vram_gb,
+        "gpuCount": specs.gpu_count,
         "measuredCpuGflops": specs.measured_cpu_gflops,
     });
     if let (Some(pk), Some(ts), Some(sig)) = (public_key, auth_timestamp, signature) {
@@ -3683,7 +3992,22 @@ fn main() {
             agent::search_in_files,
             read_dropped_attachment,
             external_links::fetch_external_links,
-            external_links::search_external_context
+            external_links::search_external_context,
+            rag::index_project_rag,
+            rag::query_project_rag,
+            rag::get_rag_status,
+            rag::clear_project_rag,
+            trainer::check_trainer_environment,
+            trainer::install_trainer_dependencies,
+            trainer::get_project_dataset_stats,
+            trainer::append_dataset_examples,
+            trainer::export_project_dataset,
+            trainer::run_local_lora_training,
+            trainer::execute_worker_training_job,
+            trainer::cancel_training_job,
+            trainer::save_remote_lora_adapter,
+            trainer::list_saved_adapters,
+            trainer::merge_lora_adapter_to_ollama
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");
@@ -3706,6 +4030,7 @@ mod tests {
             ram_gb,
             gpu_name: gpu_name.map(|s| s.to_string()),
             gpu_vram_gb,
+            gpu_count: 1,
             measured_cpu_gflops: 120.0,
             estimated_gpu_tflops: 1.0,
             estimated_total_tflops: 1.12,
@@ -3961,6 +4286,58 @@ mod tests {
         assert_eq!(encode_base64(b"Man"), "TWFu");
         assert_eq!(encode_base64(b"Ma"), "TWE=");
         assert_eq!(encode_base64(b"M"), "TQ==");
+    }
+
+    #[test]
+    fn parses_single_identical_and_mixed_multi_gpu_nvidia_smi_csv() {
+        let single = "NVIDIA GeForce RTX 5060 Ti, 8151\n";
+        assert_eq!(
+            parse_nvidia_smi_csv(single),
+            Some(("NVIDIA GeForce RTX 5060 Ti".to_string(), 7.96, 1))
+        );
+
+        let quad = "\
+NVIDIA GeForce RTX 4090, 24576
+NVIDIA GeForce RTX 4090, 24576
+NVIDIA GeForce RTX 4090, 24576
+NVIDIA GeForce RTX 4090, 24576
+";
+        assert_eq!(
+            parse_nvidia_smi_csv(quad),
+            Some(("4× NVIDIA GeForce RTX 4090".to_string(), 96.0, 4))
+        );
+
+        let mixed = "\
+NVIDIA GeForce RTX 4090, 24576
+NVIDIA GeForce RTX 3090, 24576
+bad line without vram, NaN
+";
+        assert_eq!(
+            parse_nvidia_smi_csv(mixed),
+            Some(("NVIDIA GeForce RTX 4090 + 1 GPU".to_string(), 48.0, 2))
+        );
+
+        assert_eq!(parse_nvidia_smi_csv(""), None);
+    }
+
+    #[test]
+    fn keeps_multi_gpu_tflops_linear_and_parses_openai_sse() {
+        let tflops_single = estimate_gpu_tflops(Some("NVIDIA GeForce RTX 4090"), 24.0);
+        let tflops_quad = estimate_gpu_tflops(Some("4× NVIDIA GeForce RTX 4090"), 96.0);
+        assert!((tflops_quad - tflops_single * 4.0).abs() < 0.05);
+
+        assert_eq!(
+            extract_openai_sse_delta(
+                r#"data: {"choices":[{"delta":{"content":"Ciao "},"finish_reason":null}]}"#
+            )
+            .unwrap(),
+            Some(("Ciao ".to_string(), false))
+        );
+        assert_eq!(
+            extract_openai_sse_delta("data: [DONE]").unwrap(),
+            Some((String::new(), true))
+        );
+        assert_eq!(extract_openai_sse_delta(": keepalive").unwrap(), None);
     }
 }
 

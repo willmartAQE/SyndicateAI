@@ -12,6 +12,8 @@ import {
   ChatMessage,
   CodeBlock,
   CommandOutputResult,
+  DatasetExampleInput,
+  DatasetStats,
   DeepLoopLevel,
   EngineInstallProgress,
   EngineRecommendation,
@@ -30,43 +32,63 @@ import {
   ProjectContextPayload,
   ProjectFileContent,
   ProjectOverview,
+  RagIndexStatus,
   RoutingMode,
+  SavedLoraAdapter,
   SwarmBranchProgress,
   TaskSettlement,
   ThemeMode,
+  TrainerEnvironmentStatus,
+  TrainingMethod,
+  TrainingProgressEvent,
+  TrainingTargetMode,
 } from '../types';
 import { TRANSLATIONS } from '../i18n/translations';
-import { syndNetworkClient } from '../services/syndNetworkClient';
+import { syndNetworkClient, TrainingCancelledError } from '../services/syndNetworkClient';
 import { signRegisterRequest } from '../utils/nodeIdentity';
 import {
   acceptGitChanges,
+  appendDatasetExamples,
   buildProjectContext,
   cancelGeneration,
   cancelModelInstall,
+  cancelTrainingJob,
   checkOllamaStatus,
+  checkTrainerEnvironment,
   createGitCheckpoint,
   createProjectDirectory,
   deleteProjectFile,
+  exportProjectDataset,
   fetchLeaderboardFromServer,
   generateCode,
   getDiffSinceCheckpoint,
   getEngineRecommendation,
   getHardwareSpecs,
+  getProjectDatasetStats,
   fetchExternalLinks,
   getProjectTree,
+  getRagStatus,
+  indexProjectRag,
   installRecommendedModel,
+  installTrainerDependencies,
   isTauriRuntime,
   listModels,
+  listSavedAdapters,
+  mergeLoraAdapterToOllama,
   openProjectFolder,
   pickProjectFolder,
   readProjectFile,
   registerNodeOnServer,
   rollbackToCheckpoint,
+  runLocalLoraTraining,
   runParallelCpuValidation,
   runTerminalCommand,
+  saveRemoteLoraAdapter,
   searchExternalContext,
+  setRuntimeEngineApiKey,
   startSharingMode,
   stopSharingMode,
+  subscribeTrainerEvents,
   syncAuthTokenToBackend,
   writeProjectFile,
 } from '../services/tauriBridge';
@@ -98,6 +120,7 @@ import {
 } from '../utils/codeExtractor';
 import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attachments';
 import {
+  buildExternalLinksWarningMessage,
   enrichPromptWithExternalLinks,
   extractExternalUrls,
   extractImplicitExternalQueries,
@@ -106,6 +129,7 @@ import {
 import {
   flattenProjectFilePaths,
   resolveAtMentionsAndSearchContext,
+  resolveProjectRagContext,
 } from '../utils/atMentions';
 import {
   clearProjectChatHistory,
@@ -141,6 +165,9 @@ const STORAGE_KEYS = {
   routingMode: 'synd_ai_routing_mode',
   sharingEnabled: 'synd_ai_sharing_enabled',
   authToken: 'synd_ai_auth_token',
+  engineApiKey: 'synd_ai_engine_api_key',
+  allowRemoteTraining: 'synd_ai_allow_remote_training',
+  autoCollectTrainingDataset: 'synd_ai_auto_collect_dataset',
 };
 
 const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
@@ -150,6 +177,7 @@ const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
 
 let lastAuthRecoveryAt = 0;
 let isRecoveringAuth = false;
+const planRagContextCache = new Map<string, string>();
 
 function readStorage(key: string, fallback: string): string {
   try {
@@ -187,6 +215,7 @@ interface AppStoreState {
   models: OllamaModel[];
   selectedModel: string;
   ollamaUrl: string;
+  engineApiKey: string;
   isCheckingOllama: boolean;
 
   // Stato Chat & Codice
@@ -282,6 +311,7 @@ interface AppStoreState {
     serverUrl: string;
     ollamaUrl: string;
     selectedModel: string;
+    engineApiKey?: string;
   }) => Promise<void>;
   setNetworkError: (msg: string | null) => void;
   clearChat: () => void;
@@ -304,10 +334,16 @@ interface AppStoreState {
   agentLastRefreshedAt: number | null;
   agentStatusText: string | null;
   agentStreamingText: string;
+  ragStatus: RagIndexStatus | null;
+  ragIndexing: boolean;
+  ragInstallingModel: boolean;
   setWorkspaceMode: (mode: AppWorkspaceMode) => void;
   setAgentPermissionMode: (mode: AgentPermissionMode) => void;
   openAgentProject: (path?: string, silentRestore?: boolean) => Promise<void>;
   refreshAgentProjectTree: () => Promise<void>;
+  refreshRagStatus: () => Promise<void>;
+  reindexProjectRag: (force?: boolean) => Promise<void>;
+  installRagEmbeddingModel: () => Promise<void>;
   selectAgentFile: (relativePath: string) => Promise<void>;
   closeAgentTab: (relativePath: string) => void;
   saveManualAgentFile: (relativePath: string, content: string) => Promise<void>;
@@ -335,6 +371,46 @@ interface AppStoreState {
     summary: string;
   }) => Promise<void>;
   clearAgentChat: () => void;
+
+  // Fine-Tuning LoRA & QLoRA (Modulo 3)
+  allowRemoteTraining: boolean;
+  autoCollectTrainingDataset: boolean;
+  trainerEnv: TrainerEnvironmentStatus | null;
+  isCheckingTrainerEnv: boolean;
+  isInstallingTrainer: boolean;
+  datasetStats: DatasetStats | null;
+  isTrainingLora: boolean;
+  activeTrainingRequestId: string | null;
+  activeTrainingJobId: string | null;
+  trainingProgress: TrainingProgressEvent | null;
+  trainingLogs: string[];
+  trainingError: string | null;
+  savedAdapters: SavedLoraAdapter[];
+  setAllowRemoteTraining: (enabled: boolean) => void;
+  setAutoCollectTrainingDataset: (enabled: boolean) => void;
+  refreshTrainerEnvironment: () => Promise<void>;
+  setupTrainerDependencies: () => Promise<void>;
+  refreshTrainingDatasetStats: () => Promise<void>;
+  importTrainingDatasetJsonl: (jsonl: string) => Promise<void>;
+  refreshSavedAdapters: () => Promise<void>;
+  startLoraTraining: (params: {
+    target: TrainingTargetMode;
+    baseModelHf: string;
+    ollamaModelName: string;
+    method: TrainingMethod;
+    epochs: number;
+    loraRank: number;
+    learningRate: number;
+    maxSeqLen: number;
+    hfToken?: string;
+  }) => Promise<void>;
+  cancelActiveLoraTraining: () => Promise<void>;
+  mergeSavedAdapterToOllama: (params: {
+    adapterName: string;
+    baseModelHf: string;
+    ollamaModelName: string;
+    hfToken?: string;
+  }) => Promise<void>;
 }
 
 function generateAnonymousAlias(): string {
@@ -599,6 +675,8 @@ const initialLanguage = readInitialLanguage();
 const initialTheme = readInitialTheme();
 const initialDeepLoop = readInitialDeepLoop();
 const initialRoutingMode = readInitialRoutingMode();
+const initialEngineApiKey = readStorage(STORAGE_KEYS.engineApiKey, '');
+setRuntimeEngineApiKey(initialEngineApiKey);
 applyThemeToDocument(initialTheme);
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -611,6 +689,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   models: [],
   selectedModel: readStorage(STORAGE_KEYS.selectedModel, 'codellama:7b'),
   ollamaUrl: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
+  engineApiKey: initialEngineApiKey,
   isCheckingOllama: false,
 
   messages: [createWelcomeMessage(initialLanguage)],
@@ -674,6 +753,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   agentLastRefreshedAt: null,
   agentStatusText: null,
   agentStreamingText: '',
+  ragStatus: null,
+  ragIndexing: false,
+  ragInstallingModel: false,
+  allowRemoteTraining: readStorage(STORAGE_KEYS.allowRemoteTraining, 'false') === 'true',
+  autoCollectTrainingDataset:
+    readStorage(STORAGE_KEYS.autoCollectTrainingDataset, 'true') !== 'false',
+  trainerEnv: null,
+  isCheckingTrainerEnv: false,
+  isInstallingTrainer: false,
+  datasetStats: null,
+  isTrainingLora: false,
+  activeTrainingRequestId: null,
+  activeTrainingJobId: null,
+  trainingProgress: null,
+  trainingLogs: [],
+  trainingError: null,
+  savedAdapters: [],
 
   setLanguage: (lang: Language) => {
     writeStorage(STORAGE_KEYS.language, lang);
@@ -1218,6 +1314,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language
       );
       promptForModel = linkResult.enrichedPrompt;
+      const linkWarn = buildExternalLinksWarningMessage(linkResult.fetchedLinks, language);
+      if (linkWarn) {
+        set((state) => ({
+          messages: [
+            ...state.messages,
+            {
+              id: `link-warn-${Date.now()}`,
+              role: 'system',
+              content: linkWarn,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+      }
       if (get().isCancelled) {
         set({ isGenerating: false, loopProgress: null });
         return;
@@ -2836,7 +2946,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   toggleDebugOpen: () => set((state) => ({ isDebugOpen: !state.isDebugOpen })),
 
-  updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel }) => {
+  updateSettings: async ({ nodeName, serverUrl, ollamaUrl, selectedModel, engineApiKey }) => {
     const prevServer = get().serverUrl;
     const prevIsSharing = get().isSharing;
     const prevNodeId = get().nodeId;
@@ -2844,6 +2954,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const cleanServer =
       serverUrl.trim().replace(/\/+$/, '') || DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL;
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
+    const cleanApiKey = typeof engineApiKey === 'string' ? engineApiKey.trim() : get().engineApiKey;
     const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
     const serverChanged = cleanServer !== prevServer;
 
@@ -2855,6 +2966,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     writeStorage(STORAGE_KEYS.serverUrl, cleanServer);
     writeStorage(STORAGE_KEYS.ollamaUrl, cleanOllama);
     writeStorage(STORAGE_KEYS.selectedModel, selectedModel);
+    writeStorage(STORAGE_KEYS.engineApiKey, cleanApiKey || null);
+    setRuntimeEngineApiKey(cleanApiKey);
 
     if (serverChanged) {
       writeStorage(STORAGE_KEYS.nodeId, null);
@@ -2881,6 +2994,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       nodeName: cleanName,
       serverUrl: cleanServer,
       ollamaUrl: cleanOllama,
+      engineApiKey: cleanApiKey,
       selectedModel,
       ...(serverChanged
         ? {
@@ -2928,6 +3042,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const resolvedPath = path?.trim() ? path.trim() : await pickProjectFolder();
       if (!resolvedPath) return;
+      planRagContextCache.clear();
 
       set({
         agentIsBusy: true,
@@ -2955,11 +3070,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         agentStatusText: null,
         agentLastRefreshedAt: Date.now(),
         agentMessages: savedHistory,
+        ragStatus: null,
       });
 
       if (firstPath) {
         await get().selectAgentFile(firstPath);
       }
+      void get().reindexProjectRag(false);
 
       if (!silentRestore || savedHistory.length === 0) {
         set((state) => ({
@@ -3050,6 +3167,59 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }));
     } finally {
       set({ agentIsRefreshing: false });
+    }
+  },
+
+  refreshRagStatus: async () => {
+    if (!get().agentProjectOverview) return;
+    try {
+      const status = await getRagStatus(get().ollamaUrl);
+      set({ ragStatus: status });
+    } catch {
+      // Non bloccante
+    }
+  },
+
+  reindexProjectRag: async (force = false) => {
+    const startedRoot = get().agentProjectOverview?.projectRoot;
+    if (!startedRoot || get().ragIndexing) return;
+    set({ ragIndexing: true });
+    try {
+      const status = await indexProjectRag(force, get().ollamaUrl);
+      if (status && get().agentProjectOverview?.projectRoot === startedRoot) {
+        set({ ragStatus: status });
+      }
+    } catch (err) {
+      recordDebugLog({
+        level: 'warn',
+        source: 'RAG Indexer',
+        message: extractErrorMessage(err, 'Indicizzazione RAG fallita.'),
+      });
+    } finally {
+      set({ ragIndexing: false });
+    }
+  },
+
+  installRagEmbeddingModel: async () => {
+    if (get().ragInstallingModel) return;
+    const { ollamaUrl } = get();
+    set({ ragInstallingModel: true });
+    try {
+      await installRecommendedModel({
+        modelName: 'nomic-embed-text',
+        ollamaUrl,
+        onProgress: (p) => set({ engineInstallProgress: p }),
+      });
+      await get().refreshOllama(true);
+      await get().reindexProjectRag(true);
+    } catch (err) {
+      recordDebugLog({
+        level: 'warn',
+        source: 'RAG Embeddings',
+        message: extractErrorMessage(err, 'Installazione nomic-embed-text fallita.'),
+      });
+    } finally {
+      set({ ragInstallingModel: false, engineInstallProgress: null });
     }
   },
 
@@ -3485,7 +3655,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           language
         );
         enrichedAgentPrompt = linkRes.enrichedPrompt;
+        const linkWarn = buildExternalLinksWarningMessage(linkRes.fetchedLinks, language);
+        if (linkWarn) {
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-link-warn-${Date.now()}`,
+                role: 'system',
+                content: linkWarn,
+                timestamp: Date.now(),
+              },
+            ],
+          }));
+        }
       }
+
+      const excludeFromRagPaths = Array.from(
+        new Set([
+          ...openFileSnippets.map((f) => f.path),
+          ...context.mainFiles.slice(0, 4).map((f) => f.path),
+        ])
+      );
+      const ragRes = await resolveProjectRagContext({
+        rawPrompt: trimmed,
+        excludePaths: excludeFromRagPaths,
+        ollamaUrl,
+      });
 
       const conversationHistory = formatRecentAgentHistoryForPrompt(
         get().agentMessages.slice(0, -1)
@@ -3496,7 +3692,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         context,
         language,
         openFileSnippets,
-        conversationHistory
+        conversationHistory,
+        ragRes.contextBlock
       );
       const adaptivePlanCtx = Math.min(
         10240,
@@ -3593,6 +3790,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const parsedPlan = parseAgentPlanResponse(rawPlanText, trimmed);
       const planId = `plan-${Date.now()}`;
+      if (ragRes.contextBlock) {
+        planRagContextCache.set(planId, ragRes.contextBlock);
+      }
       const planObj: AgentActionPlan = {
         id: planId,
         prompt: enrichedAgentPrompt,
@@ -3898,6 +4098,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ? investigationNotesList.join('\n\n---\n\n').slice(-18_000)
               : undefined,
           conversationHistory: execHistory,
+          ragContext: planRagContextCache.get(planId),
         });
 
         const adaptiveExecCtx = Math.min(
@@ -4464,6 +4665,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       await get().refreshAgentProjectTree();
       const writtenList = Array.from(writtenFilesThisPlan);
+      if (writtenList.length > 0) {
+        void get().reindexProjectRag(false);
+      }
       const zeroEffectFailure =
         writtenList.length === 0 &&
         executedCommands.length === 0 &&
@@ -4521,10 +4725,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
         ],
       }));
+    } finally {
+      planRagContextCache.delete(planId);
     }
   },
 
   cancelAgentPlan: (planId: string) => {
+    planRagContextCache.delete(planId);
     set((state) => ({
       agentMessages: state.agentMessages.map((m) =>
         m.plan?.id === planId ? { ...m, plan: { ...m.plan!, status: 'cancelled' } } : m
@@ -4591,6 +4798,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
 
     try {
+      const preAcceptChanges = Object.values(get().agentPendingChanges).filter(
+        (c) => !c.path.startsWith('.syndai/') && c.proposedContent.trim().length > 0
+      );
+      const lastUserPrompt = [...get().agentMessages]
+        .reverse()
+        .find((m) => m.role === 'user')
+        ?.content?.trim();
+
       const lastPlanMsg = [...get().agentMessages].reverse().find((m) => m.plan?.commitMessage);
       const resolvedMsg = commitMessage?.trim() || lastPlanMsg?.plan?.commitMessage || undefined;
       const result = await acceptGitChanges(resolvedMsg);
@@ -4624,6 +4839,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ],
       }));
       await get().refreshAgentProjectTree();
+
+      if (
+        get().autoCollectTrainingDataset &&
+        preAcceptChanges.length > 0 &&
+        lastUserPrompt &&
+        isTauriRuntime()
+      ) {
+        const joinedOutput = preAcceptChanges
+          .map((c) => `FILE ${c.path}\n${c.proposedContent}`)
+          .join('\n\n')
+          .slice(0, 16000);
+        if (joinedOutput.trim()) {
+          appendDatasetExamples([
+            {
+              instruction: lastUserPrompt.slice(0, 4000),
+              input: preAcceptChanges.map((c) => c.path).join(', '),
+              output: joinedOutput,
+              source: 'agent-verified',
+            },
+          ])
+            .then((stats) => set({ datasetStats: stats }))
+            .catch(() => {});
+        }
+      }
+
       return result;
     } catch (err) {
       set((state) => ({
@@ -4870,6 +5110,306 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       clearProjectChatHistory(root);
     }
     set({ agentMessages: [] });
+  },
+
+  setAllowRemoteTraining: (enabled: boolean) => {
+    writeStorage(STORAGE_KEYS.allowRemoteTraining, enabled ? 'true' : 'false');
+    set({ allowRemoteTraining: enabled });
+  },
+
+  setAutoCollectTrainingDataset: (enabled: boolean) => {
+    writeStorage(STORAGE_KEYS.autoCollectTrainingDataset, enabled ? 'true' : 'false');
+    set({ autoCollectTrainingDataset: enabled });
+  },
+
+  refreshTrainerEnvironment: async () => {
+    set({ isCheckingTrainerEnv: true });
+    try {
+      const env = await checkTrainerEnvironment();
+      set({ trainerEnv: env, isCheckingTrainerEnv: false });
+    } catch {
+      set({ isCheckingTrainerEnv: false });
+    }
+  },
+
+  setupTrainerDependencies: async () => {
+    set({
+      isInstallingTrainer: true,
+      trainingError: null,
+      trainingLogs: [],
+    });
+    const unlisten = await subscribeTrainerEvents({
+      onLog: (ev) => {
+        if (ev.message) {
+          set((s) => ({
+            trainingLogs: [...s.trainingLogs.slice(-80), ev.message!],
+          }));
+        }
+      },
+    });
+    try {
+      const env = await installTrainerDependencies();
+      set({ trainerEnv: env, isInstallingTrainer: false });
+    } catch (err) {
+      set({
+        isInstallingTrainer: false,
+        trainingError: extractErrorMessage(err, 'Setup PyTorch/LoRA fallito.'),
+      });
+    } finally {
+      unlisten();
+    }
+  },
+
+  refreshTrainingDatasetStats: async () => {
+    try {
+      const stats = await getProjectDatasetStats();
+      set({ datasetStats: stats });
+    } catch {
+      // No open project yet
+    }
+  },
+
+  importTrainingDatasetJsonl: async (jsonl: string) => {
+    const parsed: DatasetExampleInput[] = [];
+    for (const rawLine of jsonl.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const obj = JSON.parse(line) as DatasetExampleInput;
+        parsed.push(obj);
+      } catch {
+        // Ignore invalid JSON lines
+      }
+    }
+    if (parsed.length === 0) {
+      throw new Error('Nessun esempio JSONL valido trovato nel file selezionato.');
+    }
+    const stats = await appendDatasetExamples(parsed);
+    set({ datasetStats: stats });
+  },
+
+  refreshSavedAdapters: async () => {
+    try {
+      const adapters = await listSavedAdapters();
+      set({ savedAdapters: adapters });
+    } catch {
+      // Ignore outside Tauri
+    }
+  },
+
+  startLoraTraining: async ({
+    target,
+    baseModelHf,
+    ollamaModelName,
+    method,
+    epochs,
+    loraRank,
+    learningRate,
+    maxSeqLen,
+    hfToken,
+  }) => {
+    if (get().isTrainingLora) return;
+    const jobId = `train-${Date.now()}`;
+    const requestId = `req-train-${Date.now()}`;
+
+    set({
+      isTrainingLora: true,
+      activeTrainingJobId: target === 'local' ? jobId : null,
+      activeTrainingRequestId: target === 'remote' ? requestId : null,
+      trainingError: null,
+      trainingLogs: [],
+      trainingProgress: {
+        jobId,
+        phase: target === 'remote' ? 'routing_gpu' : 'starting',
+        epoch: 0,
+        totalEpochs: epochs,
+        step: 0,
+        totalSteps: 1,
+      },
+    });
+
+    const unlisten = await subscribeTrainerEvents({
+      onProgress: (ev) => {
+        if (ev.jobId && ev.jobId !== jobId) return;
+        set({ trainingProgress: ev });
+      },
+      onLog: (ev) => {
+        if (ev.jobId && ev.jobId !== jobId) return;
+        if (ev.message) {
+          set((s) => ({
+            trainingLogs: [...s.trainingLogs.slice(-80), ev.message!],
+          }));
+        }
+      },
+    });
+
+    try {
+      if (target === 'local') {
+        const res = await runLocalLoraTraining({
+          jobId,
+          baseModelHf,
+          ollamaModelName,
+          method,
+          epochs,
+          loraRank,
+          learningRate,
+          maxSeqLen,
+          hfToken,
+          allowAnyModel: true,
+        });
+        set((s) => ({
+          trainingProgress: {
+            jobId,
+            phase: 'completed',
+            epoch: epochs,
+            totalEpochs: epochs,
+            step: 1,
+            totalSteps: 1,
+            loss: res.finalLoss ?? undefined,
+          },
+          trainingLogs: [
+            ...s.trainingLogs.slice(-80),
+            res.ollamaModel
+              ? `✅ Modello Ollama pronto: ${res.ollamaModel}`
+              : `✅ Adattatore LoRA salvato in ${res.adapterDir}`,
+          ],
+        }));
+        await get().refreshSavedAdapters();
+        await get().refreshOllama();
+      } else {
+        const { nodeId, authToken } = get();
+        if (!nodeId) {
+          throw new Error('Nodo SYND non registrato per training distribuito P2P.');
+        }
+        const datasetJsonl = await exportProjectDataset();
+        const remoteRes = await syndNetworkClient.dispatchRemoteTraining({
+          requestId,
+          requesterNodeId: nodeId,
+          authToken,
+          baseModelHf,
+          method,
+          epochs,
+          loraRank,
+          learningRate,
+          maxSeqLen,
+          datasetJsonl,
+          hfToken,
+          onAssigned: (info) => {
+            set((s) => ({
+              activeTrainingJobId: info.jobId,
+              trainingLogs: [
+                ...s.trainingLogs.slice(-80),
+                `🔐 Job E2E assegnato a ${info.workerName} (Tier ${info.workerTier}${info.trainingVramGb > 0 ? ` · ${info.trainingVramGb}GB VRAM` : ''})`,
+              ],
+            }));
+          },
+          onProgress: (ev) => {
+            set({ trainingProgress: ev });
+          },
+        });
+
+        const safeAdapterName =
+          ollamaModelName.trim().replace(/[^a-zA-Z0-9._-]/g, '-') || `remote-${Date.now()}`;
+        const saved = await saveRemoteLoraAdapter({
+          adapterName: safeAdapterName,
+          chunksB64: remoteRes.chunksB64,
+          baseModelHf,
+          method,
+        });
+        set((s) => ({
+          trainingProgress: {
+            jobId: remoteRes.jobId,
+            phase: 'completed',
+            epoch: epochs,
+            totalEpochs: epochs,
+            step: 1,
+            totalSteps: 1,
+            loss: remoteRes.finalLoss ?? undefined,
+          },
+          trainingLogs: [
+            ...s.trainingLogs.slice(-80),
+            `✅ Adattatore PEFT E2E ricevuto (${(remoteRes.archiveBytes / (1024 * 1024)).toFixed(2)} MB) e salvato in ${saved.adapterDir}`,
+            remoteRes.settlement
+              ? `⚡ Settlement: ${remoteRes.settlement.creditsTransferred.toFixed(4)} SYND`
+              : '',
+          ].filter(Boolean),
+        }));
+        await get().refreshSavedAdapters();
+        await get().refreshLeaderboard();
+      }
+    } catch (err) {
+      if (err instanceof TrainingCancelledError) {
+        set((s) => ({
+          trainingLogs: [...s.trainingLogs.slice(-80), '⚠️ Training LoRA remoto annullato.'],
+        }));
+      } else {
+        set({
+          trainingError: extractErrorMessage(err, 'Errore durante fine-tuning LoRA.'),
+        });
+      }
+    } finally {
+      unlisten();
+      if (target === 'remote') {
+        await get().refreshLeaderboard().catch(() => {});
+      }
+      const st = get();
+      if (
+        (target === 'local' && st.activeTrainingJobId === jobId) ||
+        (target === 'remote' && st.activeTrainingRequestId === requestId)
+      ) {
+        set({
+          isTrainingLora: false,
+          activeTrainingJobId: null,
+          activeTrainingRequestId: null,
+        });
+      }
+    }
+  },
+
+  cancelActiveLoraTraining: async () => {
+    const { activeTrainingJobId, activeTrainingRequestId, nodeId, authToken } = get();
+    set((s) => ({
+      trainingLogs: [...s.trainingLogs.slice(-80), '⏳ Annullamento training in corso...'],
+    }));
+    if (activeTrainingRequestId && nodeId) {
+      syndNetworkClient.cancelRemoteTraining(activeTrainingRequestId, nodeId, authToken);
+    }
+    if (activeTrainingJobId) {
+      await cancelTrainingJob(activeTrainingJobId).catch(() => {});
+    }
+    if (!activeTrainingRequestId) {
+      set({
+        isTrainingLora: false,
+        activeTrainingJobId: null,
+        activeTrainingRequestId: null,
+      });
+    }
+  },
+
+  mergeSavedAdapterToOllama: async ({ adapterName, baseModelHf, ollamaModelName, hfToken }) => {
+    set({ isTrainingLora: true, trainingError: null });
+    try {
+      const created = await mergeLoraAdapterToOllama({
+        adapterName,
+        baseModelHf,
+        ollamaModelName,
+        hfToken,
+      });
+      set((s) => ({
+        trainingLogs: [
+          ...s.trainingLogs.slice(-80),
+          `✅ Adattatore '${adapterName}' fuso e importato in Ollama come '${created}'`,
+        ],
+      }));
+      await get().refreshSavedAdapters();
+      await get().refreshOllama();
+    } catch (err) {
+      set({
+        trainingError: extractErrorMessage(err, 'Merge e importazione Ollama falliti.'),
+      });
+    } finally {
+      set({ isTrainingLora: false });
+    }
   },
 }));
 

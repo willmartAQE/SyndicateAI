@@ -1,7 +1,7 @@
 {
   "name": "synd-ai",
   "private": true,
-  "version": "0.1.43",
+  "version": "0.1.44",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Syndicate AI - Applicazione desktop cross-platform per il Vibe Coding decentralizzato",

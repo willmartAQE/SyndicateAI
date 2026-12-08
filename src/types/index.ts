@@ -23,6 +23,7 @@ export interface OllamaStatus {
   error: string | null;
   loadedModels?: OllamaLoadedModelInfo[];
   cpuOffloadActive?: boolean;
+  backend?: 'ollama' | 'openai' | 'vllm' | 'sglang' | string;
 }
 
 export interface OllamaModel {
@@ -45,6 +46,7 @@ export interface HardwareSpecs {
   ramGb: number;
   gpuName: string | null;
   gpuVramGb: number;
+  gpuCount?: number;
   measuredCpuGflops: number;
   estimatedGpuTflops: number;
   estimatedTotalTflops: number;
@@ -104,6 +106,7 @@ export interface HeartbeatPayload {
   onlineNodes: number;
   sharingNodes: number;
   readyWorkerNodes?: number;
+  readyTrainingNodes?: number;
   activeRemoteJobs?: number;
   liveCpuCores: number;
   liveRamGb: number;
@@ -165,6 +168,9 @@ export interface LeaderboardEntry {
   ramGb: number;
   gpuName: string | null;
   gpuVramGb: number;
+  gpuCount?: number;
+  workerBackend?: string;
+  maxConcurrentJobs?: number;
   measuredCpuGflops: number;
   estimatedTflops: number;
   measuredTokPerSec?: number;
@@ -178,6 +184,10 @@ export interface LeaderboardEntry {
   verifiedIdentity?: boolean;
   e2eReady?: boolean;
   workerReady?: boolean;
+  trainingReady?: boolean;
+  trainingBackends?: string[];
+  trainingVramGb?: number;
+  busyTraining?: boolean;
   models?: string[];
   busyJobs?: number;
   lastHeartbeat: number;
@@ -189,6 +199,7 @@ export interface NetworkStats {
   onlineNodes: number;
   sharingNodes: number;
   readyWorkerNodes?: number;
+  readyTrainingNodes?: number;
   activeRemoteJobs?: number;
   totalSettledTasks?: number;
   totalComputeCreditsSettled?: number;
@@ -470,5 +481,126 @@ export interface ActiveNetworkJob {
   chunksReceived: number;
   charsReceived: number;
   e2e?: boolean;
+}
+
+export interface RagIndexStatus {
+  indexedFiles: number;
+  totalChunks: number;
+  embeddingModel?: string | null;
+  semanticEnabled: boolean;
+  recommendedModel: string;
+  lastIndexedAtMs: number;
+  indexPath: string;
+}
+
+export interface RagQueryHit {
+  path: string;
+  startLine: number;
+  endLine: number;
+  content: string;
+  score: number;
+  matchedBy: string;
+}
+
+export interface RagSearchResponse {
+  hits: RagQueryHit[];
+  totalChars: number;
+  usedSemantic: boolean;
+  embeddingModel?: string | null;
+}
+
+export interface RagIndexProgress {
+  processedFiles: number;
+  totalFiles: number;
+  totalChunks: number;
+  semanticEnabled: boolean;
+}
+
+export type TrainingTargetMode = 'local' | 'remote';
+export type TrainingMethod = 'qlora' | 'lora';
+
+export interface TrainerEnvironmentStatus {
+  pythonFound: boolean;
+  pythonVersion: string;
+  pythonExecutable: string;
+  venvActive: boolean;
+  torchAvailable: boolean;
+  cudaAvailable: boolean;
+  mpsAvailable: boolean;
+  bitsandbytesAvailable: boolean;
+  peftAvailable: boolean;
+  transformersAvailable: boolean;
+  trlAvailable: boolean;
+  datasetsAvailable: boolean;
+  gpuVramGb: number;
+  readyForLora: boolean;
+  readyForQlora: boolean;
+  trainingBackends: string[];
+}
+
+export interface DatasetExampleInput {
+  instruction?: string;
+  input?: string;
+  output?: string;
+  prompt?: string;
+  completion?: string;
+  messages?: Array<{ role: string; content: string }>;
+  source?: string;
+}
+
+export interface DatasetStats {
+  totalExamples: number;
+  datasetPath: string;
+  lastUpdatedMs: number;
+  samplePreviews: string[];
+}
+
+export interface TrainingJobConfig {
+  jobId?: string;
+  baseModelHf: string;
+  ollamaModelName: string;
+  method: TrainingMethod;
+  epochs: number;
+  loraRank: number;
+  learningRate: number;
+  maxSeqLen: number;
+  datasetPath?: string;
+  datasetJsonl?: string;
+  hfToken?: string;
+  allowAnyModel?: boolean;
+  dryRun?: boolean;
+}
+
+export interface TrainingProgressEvent {
+  jobId?: string;
+  phase: string;
+  epoch?: number;
+  totalEpochs?: number;
+  step?: number;
+  totalSteps?: number;
+  loss?: number;
+  etaSec?: number;
+  message?: string;
+}
+
+export interface TrainingLocalResult {
+  jobId: string;
+  adapterDir: string;
+  archivePath: string;
+  archiveBytes: number;
+  mergedDir?: string | null;
+  ollamaModel?: string | null;
+  samplesCount: number;
+  finalLoss?: number | null;
+}
+
+export interface SavedLoraAdapter {
+  name: string;
+  adapterDir: string;
+  baseModelHf?: string | null;
+  method?: string | null;
+  createdAtMs: number;
+  sizeBytes: number;
+  hasMergedHf: boolean;
 }
 

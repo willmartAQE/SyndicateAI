@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Database,
   FileCode2,
   Folder,
   FolderOpen,
@@ -118,10 +119,16 @@ export const AgentFileExplorer: React.FC = () => {
     agentPendingChanges,
     agentIsBusy,
     agentIsRefreshing,
+    ollamaStatus,
+    ragStatus,
+    ragIndexing,
+    ragInstallingModel,
     codeBlocks,
     activeCodeBlockId,
     openAgentProject,
     refreshAgentProjectTree,
+    reindexProjectRag,
+    installRagEmbeddingModel,
     selectAgentFile,
     setActiveCodeBlock,
     acceptAllAgentChanges,
@@ -298,6 +305,54 @@ export const AgentFileExplorer: React.FC = () => {
           </div>
         )}
       </div>
+
+      {agentProjectOverview && (
+        <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[10px]">
+          <div className="flex min-w-0 items-center gap-1.5 text-slate-400">
+            <Database className="h-3 w-3 shrink-0 text-cyan-400" />
+            {ragIndexing ? (
+              <span className="truncate text-cyan-300">{t.ragIndexingLabel}</span>
+            ) : (
+              <span className="flex min-w-0 items-center gap-1 truncate">
+                <span className="font-mono text-slate-300">
+                  RAG {ragStatus?.totalChunks ?? 0} {t.ragChunksLabel}
+                </span>
+                <span
+                  className={`rounded px-1 py-0.5 text-[9px] font-semibold ${
+                    ragStatus?.semanticEnabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {ragStatus?.semanticEnabled ? t.ragSemanticBadge : t.ragBm25Badge}
+                </span>
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {ollamaStatus.running && ragStatus && !ragStatus.semanticEnabled && (
+              <button
+                type="button"
+                onClick={() => void installRagEmbeddingModel()}
+                disabled={ragInstallingModel || ragIndexing}
+                className="rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-45"
+                title={ragStatus.recommendedModel}
+              >
+                {ragInstallingModel ? '...' : t.ragInstallEmbedBtn}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void reindexProjectRag(true)}
+              disabled={ragIndexing}
+              className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-45"
+              title={t.ragReindexTooltip}
+            >
+              <RefreshCw className={`h-3 w-3 ${ragIndexing ? 'animate-spin text-cyan-300' : ''}`} />
+            </button>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

@@ -138,6 +138,37 @@ function pickPromptExamplePaths(
 }
 
 /**
+ * Riduce la sezione `mainFiles` a max 4 file / 4.000 caratteri quando il blocco RAG fornisce chunk mirati.
+ */
+export function compressPromptContextForRag(context: ProjectContextPayload): string {
+  const parts: string[] = [
+    `Project structure (${context.fileCount} files, ${context.totalLines} lines):`,
+    context.treeText,
+  ];
+  if (context.recentCommits.length > 0) {
+    parts.push('', 'Recent commits:', context.recentCommits.join('\n'));
+  }
+  if (context.projectRules) {
+    parts.push('', '=== PROJECT RULES ===', context.projectRules);
+  }
+  if (context.mainFiles.length > 0) {
+    const picked: string[] = [];
+    let used = 0;
+    for (const mf of context.mainFiles.slice(0, 4)) {
+      const cap = Math.min(1200, Math.max(0, 4000 - used));
+      if (cap < 200) break;
+      const body = mf.content.length > cap ? `${mf.content.slice(0, cap)}\n... [truncated]` : mf.content;
+      picked.push(`--- ${mf.path} ---\n${body}`);
+      used += body.length;
+    }
+    if (picked.length > 0) {
+      parts.push('', '=== CORE PROJECT FILES (COMPACT) ===', picked.join('\n\n'));
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
  * Costruisce il prompt di Fase 1 (Analisi & Piano d'azione strutturato prima di toccare i file).
  */
 export function buildAgentPlanPrompt(
@@ -145,7 +176,8 @@ export function buildAgentPlanPrompt(
   context: ProjectContextPayload,
   language: Language,
   openFileSnippets: Array<{ path: string; content: string }> = [],
-  conversationHistory = ''
+  conversationHistory = '',
+  ragContext = ''
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
   const { isDocTask, examplePath } = pickPromptExamplePaths(userRequest, context);
@@ -168,13 +200,16 @@ export function buildAgentPlanPrompt(
         conversationHistory,
       ].join('\n')
     : '';
+  const hasRag = ragContext.trim().length > 0;
+  const projectContextBlock = hasRag ? compressPromptContextForRag(context) : context.promptContext;
 
   return [
     `USER REQUEST: ${userRequest}`,
     historyBlock,
     '',
     '=== FULL PROJECT CONTEXT ===',
-    context.promptContext,
+    projectContextBlock,
+    ...(hasRag ? ['', ragContext.trim()] : []),
     openFilesBlock,
     ...(isDocTask
       ? [
@@ -213,6 +248,7 @@ export function buildAgentExecutionPrompt(params: {
   previousError?: string;
   investigationNotes?: string;
   conversationHistory?: string;
+  ragContext?: string;
 }): string {
   const {
     userRequest,
@@ -223,6 +259,7 @@ export function buildAgentExecutionPrompt(params: {
     previousError,
     investigationNotes,
     conversationHistory,
+    ragContext,
   } = params;
   const currentYear = new Date().getFullYear();
   const replyLang = language === 'en' ? 'English' : 'Italian';
@@ -255,6 +292,10 @@ export function buildAgentExecutionPrompt(params: {
     '=== TARGET FILES CURRENT CONTENT ===',
     fileContentsSection,
   ];
+
+  if (ragContext && ragContext.trim().length > 0) {
+    parts.push('', ragContext.trim());
+  }
 
   if (investigationNotes) {
     parts.push(

@@ -44,6 +44,19 @@ const MIN_NODE_TFLOPS = 0.1; // Soglia minima per dare peso anche a nodi solo CP
 const PAYLOAD_TIMEOUT_MS = 15_000; // Finestra per ricevere il payload sigillato E2E dopo l'allocazione
 const JOB_TIMEOUT_MS = 120_000; // Timeout di inattivita' senza nuovi chunk/completamento (120s)
 const JOB_MAX_DURATION_MS = 360_000; // Durata massima assoluta di un job attivo in streaming (6 min)
+const MIN_TRAINING_CREDITS_TO_ROUTE = 2.0;
+const TRAINING_INACTIVITY_TIMEOUT_MS = 600_000; // 10 min senza progress event
+const TRAINING_MAX_DURATION_MS = 1_800_000; // 30 min cap assoluto
+const ALLOWED_REMOTE_TRAINING_PREFIXES = [
+  'Qwen/Qwen2.5',
+  'Qwen/Qwen3',
+  'meta-llama/Llama-3',
+  'mistralai/',
+  'google/gemma',
+  'deepseek-ai/',
+  'codellama/',
+  'bigcode/',
+];
 const TIER_RANK = { S: 4, A: 3, B: 2, C: 1 };
 
 // Inizializzazione database SQLite locale (DB_PATH opzionale per test isolati)
@@ -115,6 +128,12 @@ if (!existingColumns.has('measured_tok_s')) {
 }
 if (!existingColumns.has('time_for_compute_credits')) {
   db.exec('ALTER TABLE nodes ADD COLUMN time_for_compute_credits REAL NOT NULL DEFAULT 0;');
+}
+if (!existingColumns.has('gpu_count')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN gpu_count INTEGER NOT NULL DEFAULT 1;');
+}
+if (!existingColumns.has('worker_backend')) {
+  db.exec("ALTER TABLE nodes ADD COLUMN worker_backend TEXT NOT NULL DEFAULT 'ollama';");
 }
 
 const settlementColumns = new Set(
@@ -325,12 +344,12 @@ function calculateTier(ramGb, gpuVramGb = 0) {
 const stmtFindNodeById = db.prepare('SELECT * FROM nodes WHERE id = ?');
 const stmtInsertNode = db.prepare(`
   INSERT INTO nodes (
-    id, name, cpu_model, cpu_cores, ram_gb, gpu_name, gpu_vram_gb,
+    id, name, cpu_model, cpu_cores, ram_gb, gpu_name, gpu_vram_gb, gpu_count, worker_backend,
     measured_cpu_gflops, estimated_tflops,
     tier, credits, is_sharing, last_heartbeat, last_credit_at, created_at,
     public_key, auth_token_hash
   ) VALUES (
-    @id, @name, @cpu_model, @cpu_cores, @ram_gb, @gpu_name, @gpu_vram_gb,
+    @id, @name, @cpu_model, @cpu_cores, @ram_gb, @gpu_name, @gpu_vram_gb, @gpu_count, @worker_backend,
     @measured_cpu_gflops, @estimated_tflops,
     @tier, @credits, @is_sharing, @last_heartbeat, @last_credit_at, @created_at,
     @public_key, @auth_token_hash
@@ -344,6 +363,8 @@ const stmtUpdateNodeSpecs = db.prepare(`
     ram_gb = @ram_gb,
     gpu_name = @gpu_name,
     gpu_vram_gb = @gpu_vram_gb,
+    gpu_count = @gpu_count,
+    worker_backend = @worker_backend,
     measured_cpu_gflops = @measured_cpu_gflops,
     estimated_tflops = @estimated_tflops,
     tier = @tier,
@@ -377,6 +398,8 @@ const stmtLeaderboard = db.prepare(`
     ram_gb,
     gpu_name,
     gpu_vram_gb,
+    gpu_count,
+    worker_backend,
     measured_cpu_gflops,
     estimated_tflops,
     measured_tok_s,
@@ -550,14 +573,24 @@ if (tokBackfillRows.length > 0) {
   backfillTokTx(tokBackfillRows);
 }
 
-// Registri in memoria per worker WebSocket attivi, job distribuiti e swarm paralleli
-const activeWorkers = new Map(); // nodeId -> { ws, nodeId, isSharing, ollamaRunning, models, busyJobs: Set<string>, updatedAt }
+// Registri in memoria per worker WebSocket attivi, job distribuiti, training e swarm paralleli
+const activeWorkers = new Map(); // nodeId -> { ws, nodeId, isSharing, ollamaRunning, models, trainingCapable, trainingBackends, trainingVramGb, busyTrainingJobId, busyJobs: Set<string>, updatedAt }
 const wsToNodeId = new WeakMap(); // WebSocket -> nodeId
 const wsAuthTokens = new WeakMap(); // WebSocket -> authToken
 const activeJobs = new Map(); // jobId -> { jobId, requestId, swarmId?, subtaskId?, subtaskLabel?, sessionId, requesterWs, requesterNodeId, workerWs, workerNodeId, model, phase, startedAt, timeoutHandle }
 const requestIdToJobId = new Map(); // requestId -> jobId
+const activeTrainingJobs = new Map(); // jobId -> { jobId, requestId, requesterWs, requesterNodeId, workerWs, workerNodeId, baseModelHf, method, state, maxDurationMs, startedAt, settled, lastTimeoutArmAt, timeoutHandle }
+const trainingRequestIdToJobId = new Map(); // requestId -> jobId
 const activeSwarms = new Map(); // swarmId -> { swarmId, sessionId, requesterWs, requesterNodeId, jobIds: Set<string>, totalSubtasks, results: Array, errors: Array }
 const rateLimitBuckets = new Map(); // nodeId -> number[] timestamps
+
+function isAllowedRemoteTrainingModel(modelId) {
+  const trimmed = String(modelId || '').trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('\\') || /\s/.test(trimmed)) {
+    return false;
+  }
+  return ALLOWED_REMOTE_TRAINING_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
 
 /**
  * Rate limiter sliding-window (30 richieste/min per nodo richiedente).
@@ -578,6 +611,27 @@ function checkRateLimit(nodeId) {
 /**
  * Confronta il modello richiesto con quelli installati sul worker (gestisce il tag `:latest` implicito di Ollama).
  */
+function extractExplicitParamB(modelName) {
+  const lower = String(modelName || '').toLowerCase();
+  const match = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:$|[^a-z0-9])/);
+  return match ? Number(match[1]) || null : null;
+}
+
+function normalizeModelKey(modelName) {
+  let clean = String(modelName || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (clean.includes('/')) {
+    clean = clean.split('/').pop() || clean;
+  }
+  clean = clean.replace(/:latest$/i, '');
+  let prev;
+  do {
+    prev = clean;
+    clean = clean.replace(/(?:[-_](?:instruct|chat|awq|gptq|fp8|bf16|fp16|gguf|int4|int8)|[-:]q\d+_k_[msl]|[-:]q\d+_\d+)$/i, '');
+  } while (clean !== prev);
+  return clean.replace(/[:_]+/g, '-');
+}
+
 function matchWorkerModel(workerModels, requestedModel) {
   if (!Array.isArray(workerModels) || workerModels.length === 0 || !requestedModel) {
     return null;
@@ -605,16 +659,31 @@ function matchWorkerModel(workerModels, requestedModel) {
       return candidate;
     }
   }
+
+  // Fallback cross-format HuggingFace (es. Qwen/Qwen2.5-Coder-32B-Instruct-AWQ) <-> Ollama (qwen2.5-coder:32b)
+  const reqKey = normalizeModelKey(req);
+  const reqParam = extractExplicitParamB(req);
+  if (reqKey) {
+    for (const candidate of workerModels) {
+      const candParam = extractExplicitParamB(candidate);
+      if (reqParam !== null && candParam !== null && reqParam !== candParam) {
+        continue;
+      }
+      if (normalizeModelKey(candidate) === reqKey) {
+        return candidate;
+      }
+    }
+  }
   return null;
 }
 
 /**
- * Estrae i miliardi di parametri (es. 7b -> 7, 3.5:4b -> 4) dal nome modello Ollama.
+ * Estrae i miliardi di parametri (es. 7b -> 7, 3.5:4b -> 4, Qwen2.5-Coder-32B-Instruct -> 32).
  */
 function extractModelParamB(modelName) {
   const lower = String(modelName || '').toLowerCase();
-  const match = lower.match(/(?::|-)(\d+(?:\.\d+)?)b\b/);
-  if (match) return Number(match[1]) || 7;
+  const explicit = extractExplicitParamB(lower);
+  if (explicit !== null) return explicit;
   if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
   if (lower.includes('codestral')) return 22;
   return 7;
@@ -653,6 +722,8 @@ function getMaxSafeParamsForNode(row) {
   const vram = Number(row?.gpu_vram_gb) || 0;
   const ram = Number(row?.ram_gb) || 0;
   const tflops = Number(row?.estimated_tflops) || 0;
+  if (vram >= 64) return 74;
+  if (vram >= 40) return 36;
   if (vram >= 20) return 34;
   if (vram >= 12) return 16;
   if (vram >= 6.5) return 8.5;
@@ -772,6 +843,25 @@ function getNetworkModels(excludeNodeId = null) {
 /**
  * Seleziona il miglior worker live disponibile per un modello e un richiedente.
  */
+function isBatchingBackend(backend) {
+  return backend === 'vllm' || backend === 'sglang' || backend === 'openai';
+}
+
+function computeWorkerMaxConcurrentJobs(worker, row) {
+  const explicit = Number(worker?.maxConcurrentJobs);
+  if (Number.isFinite(explicit) && explicit >= 1) {
+    return Math.min(16, Math.max(1, Math.round(explicit)));
+  }
+  const backend = String(worker?.workerBackend || row?.worker_backend || 'ollama').toLowerCase();
+  const gpuCount = Math.max(1, Number(worker?.gpuCount || row?.gpu_count || 1));
+  const vram = Number(row?.gpu_vram_gb) || 0;
+  if (isBatchingBackend(backend) && (gpuCount > 1 || vram >= 24)) {
+    return Math.min(16, Math.max(4, gpuCount * 3));
+  }
+  if (gpuCount > 1) return 4;
+  return 3;
+}
+
 /**
  * Filtra gli straggler Tier C troppo lenti rispetto ai worker Tier S/A/B o GPU veloci,
  * mantenendo il pool completo come fallback.
@@ -779,33 +869,35 @@ function getNetworkModels(excludeNodeId = null) {
 function filterFastWorkerPool(candidates, maxSpeedGap = 8, maxBusyJobsPerFastNode = Infinity) {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
   const topSpeed = candidates.reduce((best, c) => Math.max(best, c.effectiveSpeed || 0), 0);
-  const hasTierBOrBetter = candidates.some(
-    (c) => (c.tierRank || 0) >= 2 && (c.busyCount || 0) < maxBusyJobsPerFastNode
-  );
+  const canTakeJob = (c) => {
+    const cap = Math.min(maxBusyJobsPerFastNode, c.maxConcurrentJobs || maxBusyJobsPerFastNode);
+    return (c.busyCount || 0) < cap;
+  };
+  const hasTierBOrBetter = candidates.some((c) => (c.tierRank || 0) >= 2 && canTakeJob(c));
   const tierPreferred = hasTierBOrBetter
-    ? candidates.filter(
-        (c) => (c.tierRank || 0) >= 2 && (c.busyCount || 0) < maxBusyJobsPerFastNode
-      )
+    ? candidates.filter((c) => (c.tierRank || 0) >= 2 && canTakeJob(c))
     : candidates;
   const base = tierPreferred.length > 0 ? tierPreferred : candidates;
 
   if (topSpeed < 4.0) return base;
   const minFastSpeed = Math.max(2.5, topSpeed / maxSpeedGap);
   const fast = base.filter(
-    (c) =>
-      (c.effectiveSpeed || 0) >= minFastSpeed &&
-      (c.busyCount || 0) < maxBusyJobsPerFastNode
+    (c) => (c.effectiveSpeed || 0) >= minFastSpeed && canTakeJob(c)
   );
   return fast.length > 0 ? fast : base;
 }
 
 function compareRankedWorkers(a, b) {
-  const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < 3 ? 1 : 0;
-  const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < 3 ? 1 : 0;
+  const capA = a.maxConcurrentJobs || 3;
+  const capB = b.maxConcurrentJobs || 3;
+  const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < capA ? 1 : 0;
+  const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < capB ? 1 : 0;
   if (bucketB !== bucketA) return bucketB - bucketA;
 
-  const adjSpeedA = (a.effectiveSpeed || 0) / (1 + (a.busyCount || 0) * 0.65);
-  const adjSpeedB = (b.effectiveSpeed || 0) / (1 + (b.busyCount || 0) * 0.65);
+  const penaltyA = isBatchingBackend(a.workerBackend) ? 0.25 : 0.65;
+  const penaltyB = isBatchingBackend(b.workerBackend) ? 0.25 : 0.65;
+  const adjSpeedA = (a.effectiveSpeed || 0) / (1 + (a.busyCount || 0) * penaltyA);
+  const adjSpeedB = (b.effectiveSpeed || 0) / (1 + (b.busyCount || 0) * penaltyB);
   if (Math.abs(adjSpeedB - adjSpeedA) >= 0.5) return adjSpeedB - adjSpeedA;
 
   return (
@@ -832,7 +924,8 @@ function selectBestWorker({
       !worker.ws ||
       worker.ws.readyState !== 1 ||
       !worker.isSharing ||
-      !worker.ollamaRunning
+      !worker.ollamaRunning ||
+      worker.busyTrainingJobId
     ) {
       continue;
     }
@@ -866,11 +959,15 @@ function selectBestWorker({
         ? (scoreCodingModelFamily(matchedModel) >= 80 ? 10 : 0) +
           (paramB >= 14 ? 3 : paramB >= 7 ? 2 : 1)
         : 0;
+    const workerBackend = String(worker.workerBackend || row.worker_backend || 'ollama').toLowerCase();
+    const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(worker, row);
     const candidate = {
       worker,
       row,
       matchedModel,
       busyCount: worker.busyJobs.size,
+      maxConcurrentJobs,
+      workerBackend,
       tflops,
       effectiveSpeed,
       capabilityBand,
@@ -900,7 +997,7 @@ function selectBestWorker({
 
   const basePool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
   if (basePool.length === 0) return null;
-  const pool = filterFastWorkerPool(basePool, 8, 3);
+  const pool = filterFastWorkerPool(basePool, 8, 16);
 
   pool.sort(compareRankedWorkers);
 
@@ -926,7 +1023,8 @@ function selectDistinctWorkers({
       !worker.ws ||
       worker.ws.readyState !== 1 ||
       !worker.isSharing ||
-      !worker.ollamaRunning
+      !worker.ollamaRunning ||
+      worker.busyTrainingJobId
     ) {
       continue;
     }
@@ -953,11 +1051,17 @@ function selectDistinctWorkers({
     }
 
     const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+    const workerBackend = String(worker.workerBackend || row.worker_backend || 'ollama').toLowerCase();
+    const gpuCount = Math.max(1, Number(worker.gpuCount || row.gpu_count || 1));
+    const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(worker, row);
     candidates.push({
       worker,
       row,
       matchedModel,
       busyCount: worker.busyJobs.size,
+      maxConcurrentJobs,
+      workerBackend,
+      gpuCount,
       tflops,
       effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
       tierRank: TIER_RANK[row.tier] || 0,
@@ -971,8 +1075,36 @@ function selectDistinctWorkers({
 
   pool.sort(compareRankedWorkers);
 
-  if (autoTrimToWorkers || count <= pool.length) {
-    return pool.slice(0, Math.min(count, pool.length));
+  if (count <= pool.length) {
+    return pool.slice(0, count);
+  }
+
+  if (autoTrimToWorkers) {
+    // Prima 1 slot per ogni worker fisico distinto, poi slot paralleli extra sui nodi batching vLLM/SGLang o multi-GPU
+    const slotted = [...pool];
+    const perNodeExtraUsed = new Map();
+    for (const c of pool) {
+      perNodeExtraUsed.set(c.row.id, 1);
+    }
+    let progressed = true;
+    while (slotted.length < count && progressed) {
+      progressed = false;
+      for (const c of pool) {
+        if (slotted.length >= count) break;
+        const canMultiSlot = isBatchingBackend(c.workerBackend) || c.gpuCount > 1;
+        if (!canMultiSlot) continue;
+        const maxSlotsForSwarm = isBatchingBackend(c.workerBackend)
+          ? Math.min(4, Math.max(1, c.maxConcurrentJobs - c.busyCount))
+          : Math.min(2, Math.max(1, c.maxConcurrentJobs - c.busyCount));
+        const used = perNodeExtraUsed.get(c.row.id) || 1;
+        if (used < maxSlotsForSwarm) {
+          slotted.push(c);
+          perNodeExtraUsed.set(c.row.id, used + 1);
+          progressed = true;
+        }
+      }
+    }
+    return slotted;
   }
 
   const assigned = [];
@@ -1001,7 +1133,8 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
       !worker.ws ||
       worker.ws.readyState !== 1 ||
       !worker.isSharing ||
-      !worker.ollamaRunning
+      !worker.ollamaRunning ||
+      worker.busyTrainingJobId
     ) {
       continue;
     }
@@ -1204,6 +1337,7 @@ function getNetworkStats(now = Date.now()) {
   const settlementTotals = stmtSettlementStats.get();
 
   let readyWorkerNodes = 0;
+  let readyTrainingNodes = 0;
   for (const worker of activeWorkers.values()) {
     if (
       worker.ws &&
@@ -1214,6 +1348,9 @@ function getNetworkStats(now = Date.now()) {
       worker.models.length > 0
     ) {
       readyWorkerNodes += 1;
+    }
+    if (worker.ws && worker.ws.readyState === 1 && worker.isSharing && worker.trainingCapable) {
+      readyTrainingNodes += 1;
     }
   }
 
@@ -1234,6 +1371,7 @@ function getNetworkStats(now = Date.now()) {
     onlineNodes: row.onlineNodes,
     sharingNodes: row.sharingNodes,
     readyWorkerNodes,
+    readyTrainingNodes,
     activeRemoteJobs: activeJobs.size,
     totalSettledTasks: Number(settlementTotals?.totalSettledTasks || 0),
     totalComputeCreditsSettled: Number(
@@ -1301,7 +1439,16 @@ function serializeNode(row, now = Date.now()) {
       liveWorker.ollamaRunning &&
       liveWorker.models.length > 0
   );
+  const trainingReady = Boolean(
+    liveWorker && liveWorker.ws && liveWorker.ws.readyState === 1 && liveWorker.isSharing && liveWorker.trainingCapable
+  );
   const breakdown = getNodeCreditBreakdown(row);
+
+  const liveBackend = String(
+    liveWorker?.workerBackend || row.worker_backend || 'ollama'
+  ).toLowerCase();
+  const liveGpuCount = Math.max(1, Number(liveWorker?.gpuCount || row.gpu_count || 1));
+  const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(liveWorker, row);
 
   return {
     nodeId: row.id,
@@ -1311,6 +1458,9 @@ function serializeNode(row, now = Date.now()) {
     ramGb: row.ram_gb,
     gpuName: row.gpu_name,
     gpuVramGb: row.gpu_vram_gb,
+    gpuCount: liveGpuCount,
+    workerBackend: liveBackend,
+    maxConcurrentJobs,
     measuredCpuGflops: Number(Number(row.measured_cpu_gflops || 0).toFixed(1)),
     estimatedTflops: Number(Number(row.estimated_tflops || 0).toFixed(2)),
     measuredTokPerSec: Number(Number(row.measured_tok_s || 0).toFixed(2)),
@@ -1324,6 +1474,10 @@ function serializeNode(row, now = Date.now()) {
     verifiedIdentity: Boolean(row.public_key),
     e2eReady: Boolean(liveWorker && liveWorker.e2ePublicKey),
     workerReady,
+    trainingReady,
+    trainingBackends: liveWorker && Array.isArray(liveWorker.trainingBackends) ? liveWorker.trainingBackends : [],
+    trainingVramGb: liveWorker ? Number(liveWorker.trainingVramGb || 0) : 0,
+    busyTraining: Boolean(liveWorker && liveWorker.busyTrainingJobId),
     models: liveWorker ? liveWorker.models : [],
     busyJobs: liveWorker ? liveWorker.busyJobs.size : 0,
     lastHeartbeat: row.last_heartbeat,
@@ -1570,12 +1724,15 @@ function dispatchNextQueuedSwarmSubtask(swarm, preferredWorkerNodeId = null) {
   if (preferredWorkerNodeId) {
     const worker = activeWorkers.get(preferredWorkerNodeId);
     const row = worker ? stmtFindNodeById.get(preferredWorkerNodeId) : null;
+    const maxConc = worker && row ? computeWorkerMaxConcurrentJobs(worker, row) : 3;
     if (
       worker &&
       worker.ws &&
       worker.ws.readyState === 1 &&
       worker.isSharing &&
       worker.ollamaRunning &&
+      !worker.busyTrainingJobId &&
+      worker.busyJobs.size < maxConc &&
       (!swarm.e2e || worker.e2ePublicKey) &&
       row &&
       row.is_sharing
@@ -1816,6 +1973,147 @@ function handleSwarmSubtaskFailure(job, code, error) {
 }
 
 /**
+ * Seleziona un nodo worker GPU compatibile per un job di fine-tuning LoRA/QLoRA
+ * garantendo mutua esclusione rigorosa rispetto all'inferenza attiva (`busyJobs.size === 0`).
+ */
+function selectTrainingWorker({ requesterNodeId, preferredMethod = 'qlora' }) {
+  const candidates = [];
+  const wantMethod = String(preferredMethod || 'qlora').toLowerCase();
+
+  for (const worker of activeWorkers.values()) {
+    if (
+      !worker.ws ||
+      worker.ws.readyState !== 1 ||
+      !worker.isSharing ||
+      !worker.trainingCapable ||
+      !worker.e2ePublicKey
+    ) {
+      continue;
+    }
+    if (worker.nodeId === requesterNodeId) {
+      continue;
+    }
+    if (worker.busyJobs.size > 0 || worker.busyTrainingJobId) {
+      continue;
+    }
+
+    const row = stmtFindNodeById.get(worker.nodeId);
+    if (!row || !row.is_sharing) {
+      continue;
+    }
+
+    const backends = Array.isArray(worker.trainingBackends)
+      ? worker.trainingBackends.map((b) => String(b).toLowerCase())
+      : [];
+    const methodMatch =
+      wantMethod === 'qlora'
+        ? backends.includes('qlora') || backends.includes('cuda')
+          ? 2
+          : backends.includes('lora') || backends.includes('mps')
+            ? 1
+            : 0
+        : backends.includes('lora') || backends.includes('mps') || backends.includes('cuda')
+          ? 2
+          : 0;
+    const vramGb = Math.max(Number(worker.trainingVramGb) || 0, Number(row.gpu_vram_gb) || 0);
+    const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+
+    candidates.push({
+      worker,
+      row,
+      methodMatch,
+      vramGb,
+      tflops,
+      tierRank: TIER_RANK[row.tier] || 0,
+    });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort(
+    (a, b) =>
+      b.methodMatch - a.methodMatch ||
+      b.vramGb - a.vramGb ||
+      b.tierRank - a.tierRank ||
+      b.tflops - a.tflops ||
+      a.worker.nodeId.localeCompare(b.worker.nodeId)
+  );
+  return candidates[0];
+}
+
+function releaseAndSettleTrainingJob(job, { phase = 'lora-training' } = {}) {
+  if (!job || job.settled) return null;
+  job.settled = true;
+
+  if (job.timeoutHandle) {
+    clearTimeout(job.timeoutHandle);
+    job.timeoutHandle = null;
+  }
+  activeTrainingJobs.delete(job.jobId);
+  if (job.requestId) {
+    trainingRequestIdToJobId.delete(job.requestId);
+  }
+  const worker = activeWorkers.get(job.workerNodeId);
+  if (worker && worker.busyTrainingJobId === job.jobId) {
+    worker.busyTrainingJobId = null;
+  }
+
+  if (job.state !== 'running') {
+    return null;
+  }
+
+  const nowTs = Date.now();
+  const durationSec = Math.max((nowTs - (job.startedAt || nowTs)) / 1000, 0.1);
+  try {
+    return settleTaskCreditsTx({
+      jobId: job.jobId,
+      sessionId: null,
+      requesterNodeId: job.requesterNodeId,
+      workerNodeId: job.workerNodeId,
+      model: job.baseModelHf,
+      phase,
+      durationSec,
+      tokensGenerated: 0,
+      now: nowTs,
+    });
+  } catch (err) {
+    console.error('[training-settlement] Errore settlement:', err);
+    return null;
+  }
+}
+
+function armTrainingJobTimeout(job) {
+  if (!job || job.settled) return;
+  if (job.timeoutHandle) {
+    clearTimeout(job.timeoutHandle);
+    job.timeoutHandle = null;
+  }
+  const now = Date.now();
+  job.lastTimeoutArmAt = now;
+  const elapsed = Math.max(0, now - (job.startedAt || now));
+  const maxMs = Math.min(TRAINING_MAX_DURATION_MS, Math.max(60_000, Number(job.maxDurationMs) || TRAINING_MAX_DURATION_MS));
+  const remainingMax = Math.max(1000, maxMs - elapsed);
+  const delayMs = Math.min(TRAINING_INACTIVITY_TIMEOUT_MS, remainingMax);
+
+  job.timeoutHandle = setTimeout(() => {
+    const settlement = releaseAndSettleTrainingJob(job, { phase: 'lora-training-timeout' });
+    sendWsJson(job.workerWs, {
+      type: 'worker-training-cancel',
+      jobId: job.jobId,
+    });
+    sendWsJson(job.requesterWs, {
+      type: 'training-error',
+      requestId: job.requestId,
+      jobId: job.jobId,
+      code: 'TRAINING_TIMEOUT',
+      error: 'Timeout di inattività o durata massima raggiunta per il training remoto.',
+      ...(settlement ? { settlement } : {}),
+    });
+    broadcastNetworkUpdate('network-update');
+  }, delayMs);
+}
+
+/**
  * Pulisce lo stato quando un socket WebSocket si disconnette (worker o richiedente).
  */
 function cleanupWorkerDisconnect(ws) {
@@ -1859,6 +2157,28 @@ function cleanupWorkerDisconnect(ws) {
       releaseActiveJob(jobId);
       sendWsJson(job.workerWs, {
         type: 'worker-task-cancel',
+        jobId,
+      });
+      stateChanged = true;
+    }
+  }
+
+  for (const [jobId, tJob] of Array.from(activeTrainingJobs.entries())) {
+    if (tJob.workerWs === ws) {
+      const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-disconnected' });
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-error',
+        requestId: tJob.requestId,
+        jobId,
+        code: 'WORKER_DISCONNECTED',
+        error: 'Il nodo worker GPU si è disconnesso durante il fine-tuning.',
+        ...(settlement ? { settlement } : {}),
+      });
+      stateChanged = true;
+    } else if (tJob.requesterWs === ws) {
+      releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-requester-left' });
+      sendWsJson(tJob.workerWs, {
+        type: 'worker-training-cancel',
         jobId,
       });
       stateChanged = true;
@@ -1926,11 +2246,36 @@ wss.on('connection', (ws) => {
         : [];
       const prev = activeWorkers.get(nodeId);
       const busyJobs = prev && prev.ws === ws ? prev.busyJobs : new Set();
+      const busyTrainingJobId = prev && prev.ws === ws ? prev.busyTrainingJobId || null : null;
 
       const e2ePublicKey =
         typeof msg.e2ePublicKey === 'string' && msg.e2ePublicKey.trim()
           ? msg.e2ePublicKey.trim()
           : null;
+
+      const rawBackend = typeof msg.workerBackend === 'string' ? msg.workerBackend.trim().toLowerCase() : '';
+      const workerBackend = ['ollama', 'vllm', 'sglang', 'openai'].includes(rawBackend)
+        ? rawBackend
+        : String(nodeRow.worker_backend || 'ollama');
+      const parsedHelloGpu = Number(msg.gpuCount);
+      const gpuCount =
+        Number.isFinite(parsedHelloGpu) && parsedHelloGpu >= 1
+          ? Math.min(32, Math.round(parsedHelloGpu))
+          : Math.max(1, Number(nodeRow.gpu_count || 1));
+      const parsedHelloConc = Number(msg.maxConcurrentJobs);
+      const maxConcurrentJobs =
+        Number.isFinite(parsedHelloConc) && parsedHelloConc >= 1
+          ? Math.min(16, Math.round(parsedHelloConc))
+          : undefined;
+      const trainingCapable = Boolean(msg.trainingCapable);
+      const trainingBackends = Array.isArray(msg.trainingBackends)
+        ? Array.from(new Set(msg.trainingBackends.map((b) => String(b).trim().toLowerCase()).filter(Boolean)))
+        : [];
+      const parsedTrainVram = Number(msg.trainingVramGb);
+      const trainingVramGb =
+        Number.isFinite(parsedTrainVram) && parsedTrainVram > 0
+          ? Number(parsedTrainVram.toFixed(1))
+          : Number(nodeRow.gpu_vram_gb || 0);
 
       wsToNodeId.set(ws, nodeId);
       stmtTouchHeartbeat.run({ id: nodeId, last_heartbeat: Date.now() });
@@ -1941,6 +2286,13 @@ wss.on('connection', (ws) => {
         ollamaRunning: Boolean(msg.ollamaRunning),
         models,
         e2ePublicKey,
+        workerBackend,
+        gpuCount,
+        maxConcurrentJobs,
+        trainingCapable,
+        trainingBackends,
+        trainingVramGb,
+        busyTrainingJobId,
         busyJobs,
         updatedAt: Date.now(),
       });
@@ -2660,6 +3012,286 @@ wss.on('connection', (ws) => {
         });
       }
       broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    // 7. Fine-Tuning LoRA / QLoRA distribuito E2E (mutua esclusione VRAM GPU)
+    if (msg.type === 'training-request') {
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+      const requesterNodeId =
+        typeof msg.requesterNodeId === 'string' ? msg.requesterNodeId.trim() : '';
+      const requesterE2ePublicKey =
+        typeof msg.requesterE2ePublicKey === 'string' ? msg.requesterE2ePublicKey.trim() : '';
+      const baseModelHf = typeof msg.baseModelHf === 'string' ? msg.baseModelHf.trim() : '';
+      const method = typeof msg.method === 'string' ? msg.method.trim().toLowerCase() : 'qlora';
+
+      if (!requestId || !requesterNodeId || !requesterE2ePublicKey || !baseModelHf) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'INVALID_REQUEST',
+          error: 'Parametri training-request non validi o incompleti.',
+        });
+        return;
+      }
+
+      const requester = stmtFindNodeById.get(requesterNodeId);
+      if (!requester) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'NODE_NOT_REGISTERED',
+          error: 'Nodo richiedente non registrato sul server SYND.',
+        });
+        return;
+      }
+
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (!verifyNodeAuth(requester, token)) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'UNAUTHORIZED',
+          error: 'Identità nodo non autorizzata (token mancante o non valido).',
+        });
+        return;
+      }
+
+      if (!checkRateLimit(requesterNodeId)) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'RATE_LIMITED',
+          error: 'Limite richieste al minuto superato. Riprova tra qualche secondo.',
+        });
+        return;
+      }
+
+      if ((Number(requester.credits) || 0) < MIN_TRAINING_CREDITS_TO_ROUTE) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'INSUFFICIENT_CREDITS',
+          error: `Crediti SYND insufficienti (${Number(requester.credits || 0).toFixed(2)} SYND). Servono almeno ${MIN_TRAINING_CREDITS_TO_ROUTE.toFixed(1)} SYND per avviare un training GPU remoto.`,
+        });
+        return;
+      }
+
+      if (!isAllowedRemoteTrainingModel(baseModelHf)) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'UNTRUSTED_MODEL',
+          error: `Il modello '${baseModelHf}' non è incluso nell'allowlist sicura per training remoto.`,
+        });
+        return;
+      }
+
+      const selected = selectTrainingWorker({
+        requesterNodeId,
+        preferredMethod: method,
+      });
+      if (!selected) {
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId,
+          code: 'NO_TRAINING_WORKERS_AVAILABLE',
+          error: 'Nessun nodo GPU trainingReady libero al momento (tutte le GPU idonee sono occupate).',
+        });
+        return;
+      }
+
+      const jobId = crypto.randomUUID();
+      const maxDurationSec = Math.min(1800, Math.max(60, Number(msg.maxDurationSec) || 1800));
+      selected.worker.busyTrainingJobId = jobId;
+
+      const tJob = {
+        jobId,
+        requestId,
+        requesterWs: ws,
+        requesterNodeId,
+        workerWs: selected.worker.ws,
+        workerNodeId: selected.worker.nodeId,
+        baseModelHf,
+        method,
+        state: 'awaiting_payload',
+        maxDurationMs: maxDurationSec * 1000,
+        startedAt: Date.now(),
+        lastTimeoutArmAt: Date.now(),
+        settled: false,
+        timeoutHandle: null,
+      };
+      tJob.timeoutHandle = setTimeout(() => {
+        releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-payload-timeout' });
+        sendWsJson(tJob.workerWs, { type: 'worker-training-cancel', jobId });
+        sendWsJson(tJob.requesterWs, {
+          type: 'training-error',
+          requestId,
+          jobId,
+          code: 'PAYLOAD_TIMEOUT',
+          error: 'Timeout attesa dataset/config cifrata E2E per il training.',
+        });
+        broadcastNetworkUpdate('network-update');
+      }, PAYLOAD_TIMEOUT_MS);
+
+      activeTrainingJobs.set(jobId, tJob);
+      trainingRequestIdToJobId.set(requestId, jobId);
+
+      sendWsJson(selected.worker.ws, {
+        type: 'worker-training-assign',
+        jobId,
+        requesterNodeId,
+        requesterE2ePublicKey,
+        baseModelHf,
+        method,
+      });
+
+      sendWsJson(ws, {
+        type: 'training-assigned',
+        requestId,
+        jobId,
+        workerNodeId: selected.worker.nodeId,
+        workerName: selected.row.name,
+        workerTier: selected.row.tier,
+        workerE2ePublicKey: selected.worker.e2ePublicKey,
+        trainingVramGb: selected.vramGb,
+      });
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    if (msg.type === 'training-payload') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const tJob = activeTrainingJobs.get(jobId);
+      if (!tJob || tJob.requesterWs !== ws || tJob.state !== 'awaiting_payload') return;
+      if (!msg.encryptedPayload || typeof msg.encryptedPayload !== 'object') {
+        releaseAndSettleTrainingJob(tJob);
+        sendWsJson(tJob.workerWs, { type: 'worker-training-cancel', jobId });
+        sendWsJson(ws, {
+          type: 'training-error',
+          requestId: tJob.requestId,
+          jobId,
+          code: 'INVALID_E2E_PAYLOAD',
+          error: 'Payload E2E training mancante o non valido.',
+        });
+        broadcastNetworkUpdate('network-update');
+        return;
+      }
+
+      tJob.state = 'running';
+      tJob.startedAt = Date.now();
+      armTrainingJobTimeout(tJob);
+      sendWsJson(tJob.workerWs, {
+        type: 'worker-training-payload',
+        jobId,
+        encryptedPayload: msg.encryptedPayload,
+      });
+      return;
+    }
+
+    if (msg.type === 'worker-training-progress') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const tJob = activeTrainingJobs.get(jobId);
+      if (!tJob || tJob.workerWs !== ws || tJob.state !== 'running') return;
+      if (Date.now() - (tJob.lastTimeoutArmAt || 0) >= 2000) {
+        armTrainingJobTimeout(tJob);
+      }
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-progress',
+        requestId: tJob.requestId,
+        jobId,
+        ...(msg.encryptedProgress ? { encryptedProgress: msg.encryptedProgress } : {}),
+        ...(typeof msg.phase === 'string' ? { phase: msg.phase } : {}),
+        ...(typeof msg.epoch === 'number' ? { epoch: msg.epoch } : {}),
+        ...(typeof msg.totalEpochs === 'number' ? { totalEpochs: msg.totalEpochs } : {}),
+        ...(typeof msg.step === 'number' ? { step: msg.step } : {}),
+        ...(typeof msg.totalSteps === 'number' ? { totalSteps: msg.totalSteps } : {}),
+        ...(typeof msg.loss === 'number' ? { loss: msg.loss } : {}),
+      });
+      return;
+    }
+
+    if (msg.type === 'worker-training-artifact-chunk') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const tJob = activeTrainingJobs.get(jobId);
+      if (!tJob || tJob.workerWs !== ws || tJob.state !== 'running') return;
+      if (Date.now() - (tJob.lastTimeoutArmAt || 0) >= 2000) {
+        armTrainingJobTimeout(tJob);
+      }
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-artifact-chunk',
+        requestId: tJob.requestId,
+        jobId,
+        encryptedChunk: msg.encryptedChunk,
+      });
+      return;
+    }
+
+    if (msg.type === 'worker-training-complete') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const tJob = activeTrainingJobs.get(jobId);
+      if (!tJob || tJob.workerWs !== ws) return;
+
+      const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training' });
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-complete',
+        requestId: tJob.requestId,
+        jobId,
+        archiveBytes: Number(msg.archiveBytes) || 0,
+        samplesCount: Number(msg.samplesCount) || 0,
+        finalLoss: typeof msg.finalLoss === 'number' ? msg.finalLoss : null,
+        settlement,
+      });
+      broadcastNetworkUpdate('task-settled');
+      return;
+    }
+
+    if (msg.type === 'worker-training-error') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const tJob = activeTrainingJobs.get(jobId);
+      if (!tJob || tJob.workerWs !== ws) return;
+
+      const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-error' });
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-error',
+        requestId: tJob.requestId,
+        jobId,
+        code: 'WORKER_EXECUTION_ERROR',
+        error: typeof msg.error === 'string' && msg.error ? msg.error : 'Errore durante training LoRA sul worker GPU.',
+        ...(settlement ? { settlement } : {}),
+      });
+      broadcastNetworkUpdate('network-update');
+      return;
+    }
+
+    if (msg.type === 'training-cancel') {
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId.trim() : '';
+      const resolvedId = jobId || (requestId ? trainingRequestIdToJobId.get(requestId) : '');
+      const tJob = resolvedId ? activeTrainingJobs.get(resolvedId) : null;
+      if (!tJob) return;
+
+      const requester = stmtFindNodeById.get(tJob.requesterNodeId);
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (tJob.requesterWs !== ws && !(requester && verifyNodeAuth(requester, token))) {
+        return;
+      }
+
+      const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-cancelled' });
+      sendWsJson(tJob.workerWs, {
+        type: 'worker-training-cancel',
+        jobId: tJob.jobId,
+      });
+      sendWsJson(tJob.requesterWs, {
+        type: 'training-cancelled',
+        requestId: tJob.requestId,
+        jobId: tJob.jobId,
+        ...(settlement ? { settlement } : {}),
+      });
+      broadcastNetworkUpdate('network-update');
+      return;
     }
   });
 
@@ -2698,6 +3330,8 @@ app.post('/register', (req, res) => {
       ramGb,
       gpuName,
       gpuVramGb,
+      gpuCount,
+      workerBackend,
       measuredCpuGflops,
       publicKey,
       authTimestamp,
@@ -2712,6 +3346,15 @@ app.post('/register', (req, res) => {
     }
 
     const parsedVram = Number.isFinite(Number(gpuVramGb)) ? Number(gpuVramGb) : 0;
+    const parsedGpuCount =
+      Number.isFinite(Number(gpuCount)) && Number(gpuCount) >= 1
+        ? Math.min(32, Math.round(Number(gpuCount)))
+        : 1;
+    const rawRegBackend =
+      typeof workerBackend === 'string' ? workerBackend.trim().toLowerCase() : '';
+    const parsedBackend = ['ollama', 'vllm', 'sglang', 'openai'].includes(rawRegBackend)
+      ? rawRegBackend
+      : 'ollama';
     const parsedCpuGflops =
       Number.isFinite(Number(measuredCpuGflops)) && Number(measuredCpuGflops) >= 0
         ? Number(Number(measuredCpuGflops).toFixed(1))
@@ -2799,6 +3442,8 @@ app.post('/register', (req, res) => {
         ram_gb: parsedRam,
         gpu_name: nextGpuName,
         gpu_vram_gb: parsedVram,
+        gpu_count: parsedGpuCount > 1 || gpuCount !== undefined ? parsedGpuCount : existing.gpu_count || 1,
+        worker_backend: rawRegBackend ? parsedBackend : existing.worker_backend || 'ollama',
         measured_cpu_gflops: nextCpuGflops,
         estimated_tflops: nextEstimatedTflops,
         tier,
@@ -2812,6 +3457,8 @@ app.post('/register', (req, res) => {
         nodeId: updated.id,
         name: updated.name,
         tier: updated.tier,
+        gpuCount: Math.max(1, Number(updated.gpu_count || 1)),
+        workerBackend: updated.worker_backend || 'ollama',
         credits: Number(Number(updated.credits).toFixed(6)),
         measuredCpuGflops: updated.measured_cpu_gflops,
         estimatedTflops: updated.estimated_tflops,
@@ -2867,6 +3514,8 @@ app.post('/register', (req, res) => {
       ram_gb: parsedRam,
       gpu_name: gpuName ? String(gpuName) : null,
       gpu_vram_gb: parsedVram,
+      gpu_count: parsedGpuCount,
+      worker_backend: parsedBackend,
       measured_cpu_gflops: parsedCpuGflops,
       estimated_tflops: estimatedTflops,
       tier,
@@ -2885,6 +3534,8 @@ app.post('/register', (req, res) => {
       nodeId: newNodeId,
       name: safeName,
       tier,
+      gpuCount: parsedGpuCount,
+      workerBackend: parsedBackend,
       credits: WELCOME_BONUS_CREDITS,
       measuredCpuGflops: parsedCpuGflops,
       estimatedTflops,

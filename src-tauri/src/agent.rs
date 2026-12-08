@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
-const EXCLUDED_DIRS: &[&str] = &[
+pub(crate) const EXCLUDED_DIRS: &[&str] = &[
     ".git",
+    ".syndai",
     "node_modules",
     "target",
     "dist",
@@ -287,7 +288,7 @@ fn normalize_rel_path(rel: &Path) -> String {
         .join("/")
 }
 
-fn get_active_project_root(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+pub(crate) fn get_active_project_root(state: &State<'_, AppState>) -> Result<PathBuf, String> {
     let guard = state
         .agent
         .project_root
@@ -566,7 +567,7 @@ fn init_git_repo_internal(project_root: &Path) -> Result<bool, String> {
         if !gitignore_path.exists() {
             let _ = fs::write(
                 &gitignore_path,
-                "node_modules/\ntarget/\ndist/\nbuild/\n__pycache__/\n.venv/\n.DS_Store\n",
+                "node_modules/\ntarget/\ndist/\nbuild/\n__pycache__/\n.venv/\n.syndai/\n.DS_Store\n",
             );
         }
     }

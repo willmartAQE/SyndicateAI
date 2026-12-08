@@ -2,14 +2,107 @@ use futures_util::future::join_all;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use reqwest::{redirect, Client, Url};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_EXTERNAL_URLS: usize = 4;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024;
 const MAX_CONTENT_CHARS: usize = 24_000;
 const LINK_REQUEST_TIMEOUT_SECS: u64 = 15;
+const EXTERNAL_LINK_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_EXTERNAL_CACHE_ENTRIES: usize = 128;
 const LINK_USER_AGENT: &str = "SyndicateAI-LinkReader/1.0 (+https://github.com/willmartAQE/SyndicateAI)";
+
+static EXTERNAL_LINK_CACHE: OnceLock<Mutex<HashMap<String, (ExternalLinkContent, Instant)>>> =
+    OnceLock::new();
+static SHARED_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn external_link_cache() -> &'static Mutex<HashMap<String, (ExternalLinkContent, Instant)>> {
+    EXTERNAL_LINK_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_shared_http_client() -> Result<Client, String> {
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = build_external_http_client()?;
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| built).clone())
+}
+
+pub(crate) fn get_cached_external_link_at(
+    cache: &mut HashMap<String, (ExternalLinkContent, Instant)>,
+    key: &str,
+    now: Instant,
+) -> Option<ExternalLinkContent> {
+    cache.retain(|_, (_, inserted_at)| now.saturating_duration_since(*inserted_at) <= EXTERNAL_LINK_CACHE_TTL);
+    cache.get(key).map(|(item, _)| item.clone())
+}
+
+pub(crate) fn put_cached_external_link_at(
+    cache: &mut HashMap<String, (ExternalLinkContent, Instant)>,
+    key: &str,
+    item: ExternalLinkContent,
+    now: Instant,
+) {
+    if !item.ok {
+        return;
+    }
+    cache.retain(|_, (_, inserted_at)| now.saturating_duration_since(*inserted_at) <= EXTERNAL_LINK_CACHE_TTL);
+    if cache.len() >= MAX_EXTERNAL_CACHE_ENTRIES {
+        if let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(key.to_string(), (item, now));
+}
+
+fn get_cached_external_link(key: &str) -> Option<ExternalLinkContent> {
+    let mut guard = external_link_cache().lock().ok()?;
+    get_cached_external_link_at(&mut guard, key, Instant::now())
+}
+
+fn put_cached_external_link(key: &str, item: ExternalLinkContent) {
+    if let Ok(mut guard) = external_link_cache().lock() {
+        put_cached_external_link_at(&mut guard, key, item, Instant::now());
+    }
+}
+
+pub(crate) fn format_github_api_error(
+    status: reqwest::StatusCode,
+    remaining: Option<&str>,
+    reset_epoch_s: Option<&str>,
+) -> String {
+    let is_rate_limit = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN && remaining.map(str::trim) == Some("0"));
+    if is_rate_limit {
+        let reset_hint = reset_epoch_s
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .and_then(|reset_ts| {
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if reset_ts > now_s {
+                    let mins = (reset_ts - now_s).div_ceil(60);
+                    Some(format!(" (reset tra ~{} min)", mins))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        return format!(
+            "GitHub API rate limit non autenticato superato (60 req/ora){}",
+            reset_hint
+        );
+    }
+    format!("GitHub API HTTP {}", status)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,7 +323,22 @@ async fn fetch_github_json(client: &Client, api_url: &str) -> Result<serde_json:
         .map_err(|e| format!("Richiesta GitHub API fallita: {}", e))?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub API HTTP {}", resp.status()));
+        let status = resp.status();
+        let remaining = resp
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let reset = resp
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        return Err(format_github_api_error(
+            status,
+            remaining.as_deref(),
+            reset.as_deref(),
+        ));
     }
 
     let text = read_limited_text(resp).await?;
@@ -797,14 +905,15 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
         String::new()
     };
 
-    // Rimuove header/nav/footer rumorosi solo dopo aver estratto il <title>
-    for tag in ["nav", "footer"] {
+    // Rimuove blocchi di navigazione/sidebar rumorosi solo dopo aver estratto il <title>
+    for tag in ["nav", "footer", "aside"] {
         cleaned = strip_tag_blocks_ci(&cleaned, tag);
     }
 
     let mut text = String::with_capacity(cleaned.len() / 2);
     let mut in_tag = false;
     let mut tag_buf = String::new();
+    let mut in_pre = false;
 
     for ch in cleaned.chars() {
         if ch == '<' {
@@ -814,35 +923,89 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
         }
         if ch == '>' && in_tag {
             in_tag = false;
-            let tag_lower = tag_buf
-                .trim()
+            let raw_tag = tag_buf.trim();
+            let is_closing = raw_tag.starts_with('/');
+            let tag_lower = raw_tag
                 .trim_start_matches('/')
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(
-                tag_lower.as_str(),
-                "p" | "div"
-                    | "section"
-                    | "article"
-                    | "br"
-                    | "li"
-                    | "tr"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-                    | "pre"
-                    | "blockquote"
-            ) {
-                if !text.ends_with('\n') {
-                    text.push('\n');
+
+            if is_closing {
+                match tag_lower.as_str() {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "p" | "div" | "section"
+                    | "article" | "tr" | "blockquote" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                    }
+                    "pre" => {
+                        in_pre = false;
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("```\n");
+                    }
+                    "code" if !in_pre => {
+                        text.push('`');
+                    }
+                    _ => {}
                 }
-            } else if matches!(tag_lower.as_str(), "td" | "th") && !text.ends_with(' ') {
-                text.push(' ');
+            } else {
+                match tag_lower.as_str() {
+                    "h1" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("# ");
+                    }
+                    "h2" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("## ");
+                    }
+                    "h3" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("### ");
+                    }
+                    "h4" | "h5" | "h6" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("#### ");
+                    }
+                    "li" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("- ");
+                    }
+                    "pre" => {
+                        in_pre = true;
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str("```\n");
+                    }
+                    "code" if !in_pre => {
+                        text.push('`');
+                    }
+                    "p" | "div" | "section" | "article" | "br" | "tr" | "blockquote" => {
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                    }
+                    "td" | "th" => {
+                        if !text.ends_with(' ') {
+                            text.push(' ');
+                        }
+                    }
+                    _ => {}
+                }
             }
             continue;
         }
@@ -984,18 +1147,37 @@ async fn fetch_single_external_link(client: &Client, raw_url: &str) -> ExternalL
         }
     };
 
+    let cache_key = parsed_url.as_str().to_string();
+    if let Some(mut cached) = get_cached_external_link(&cache_key) {
+        cached.url = raw_url.to_string();
+        return cached;
+    }
+
     let result = if let Some(gh_target) = parse_github_target(&parsed_url) {
         match fetch_github_target(client, raw_url, gh_target).await {
             Ok(ok_res) => Ok(ok_res),
-            // Fallback alla lettura HTML/testo generica se la GitHub API rate-limita o non risponde
-            Err(_) => fetch_generic_url(client, &parsed_url).await,
+            // Fallback alla lettura HTML/testo generica se la GitHub API rate-limita o non risponde,
+            // ma preserva l'errore GitHub rate limit se il fallback fallisce.
+            Err(gh_err) => match fetch_generic_url(client, &parsed_url).await {
+                Ok(fallback_res) => Ok(fallback_res),
+                Err(fallback_err) => {
+                    if gh_err.contains("rate limit") {
+                        Err(gh_err)
+                    } else {
+                        Err(fallback_err)
+                    }
+                }
+            },
         }
     } else {
         fetch_generic_url(client, &parsed_url).await
     };
 
     match result {
-        Ok(res) => res,
+        Ok(res) => {
+            put_cached_external_link(&cache_key, res.clone());
+            res
+        }
         Err(err) => ExternalLinkContent {
             url: raw_url.to_string(),
             resolved_url: raw_url.to_string(),
@@ -1027,21 +1209,7 @@ pub async fn fetch_external_links(urls: Vec<String>) -> Result<Vec<ExternalLinkC
         return Ok(Vec::new());
     }
 
-    let policy = redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Troppi redirect HTTP");
-        }
-        if let Err(err) = validate_external_url(attempt.url().as_str()) {
-            return attempt.error(err);
-        }
-        attempt.follow()
-    });
-
-    let client = Client::builder()
-        .timeout(Duration::from_secs(LINK_REQUEST_TIMEOUT_SECS))
-        .redirect(policy)
-        .build()
-        .map_err(|e| format!("Inizializzazione client HTTP link esterni fallita: {}", e))?;
+    let client = get_shared_http_client()?;
 
     let futures = unique_urls
         .iter()
@@ -1145,7 +1313,7 @@ pub async fn search_external_context(
         return Ok(Vec::new());
     }
 
-    let client = build_external_http_client()?;
+    let client = get_shared_http_client()?;
     let search_github = include_github.unwrap_or(true);
     let mut target_urls: Vec<String> = Vec::new();
 
@@ -1305,6 +1473,80 @@ mod tests {
         "#;
         let urls = extract_search_result_urls_from_ddg_html(ddg);
         assert_eq!(urls, vec!["https://twelvedata.com/docs".to_string()]);
+    }
+
+    #[test]
+    fn caches_successful_links_with_5_minute_ttl() {
+        let mut cache: HashMap<String, (ExternalLinkContent, Instant)> = HashMap::new();
+        let t0 = Instant::now();
+        let ok_item = ExternalLinkContent {
+            url: "https://example.com/docs".into(),
+            resolved_url: "https://example.com/docs".into(),
+            kind: "html".into(),
+            title: "Docs".into(),
+            content: "Hello".into(),
+            truncated: false,
+            ok: true,
+            error: None,
+        };
+        let err_item = ExternalLinkContent {
+            ok: false,
+            error: Some("timeout".into()),
+            ..ok_item.clone()
+        };
+
+        put_cached_external_link_at(&mut cache, "https://example.com/err", err_item, t0);
+        assert!(get_cached_external_link_at(&mut cache, "https://example.com/err", t0).is_none());
+
+        put_cached_external_link_at(&mut cache, "https://example.com/docs", ok_item, t0);
+        assert!(get_cached_external_link_at(
+            &mut cache,
+            "https://example.com/docs",
+            t0 + Duration::from_secs(60)
+        )
+        .is_some());
+        assert!(get_cached_external_link_at(
+            &mut cache,
+            "https://example.com/docs",
+            t0 + Duration::from_secs(301)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn formats_github_rate_limit_errors_with_reset_info() {
+        let rl_403 = format_github_api_error(reqwest::StatusCode::FORBIDDEN, Some("0"), Some("1700000000"));
+        assert!(rl_403.to_ascii_lowercase().contains("rate limit"));
+        assert!(rl_403.contains("60 req/ora"));
+
+        let rl_429 = format_github_api_error(reqwest::StatusCode::TOO_MANY_REQUESTS, None, None);
+        assert!(rl_429.to_ascii_lowercase().contains("rate limit"));
+
+        let not_found = format_github_api_error(reqwest::StatusCode::NOT_FOUND, Some("59"), None);
+        assert_eq!(not_found, "GitHub API HTTP 404 Not Found");
+    }
+
+    #[test]
+    fn extracts_clean_markdown_headings_lists_and_code() {
+        let html = r#"
+        <html>
+          <head><title>API Guide</title></head>
+          <body>
+            <aside>Sidebar promo</aside>
+            <h1>Getting Started</h1>
+            <ul><li>First item</li><li>Second item</li></ul>
+            <p>Call <code>fetch_url()</code> now.</p>
+            <pre><code>let x = 1;</code></pre>
+          </body>
+        </html>
+        "#;
+        let (_title, md) = extract_readable_html(html);
+        assert!(md.contains("# Getting Started"));
+        assert!(md.contains("- First item"));
+        assert!(md.contains("- Second item"));
+        assert!(md.contains("`fetch_url()`"));
+        assert!(md.contains("```"));
+        assert!(!md.contains("Sidebar promo"));
     }
 }
 

@@ -6,6 +6,8 @@ import {
   NetworkStats,
   NodeTier,
   TaskSettlement,
+  TrainingMethod,
+  TrainingProgressEvent,
 } from '../types';
 import {
   decryptJsonPayload,
@@ -18,11 +20,21 @@ import {
   isE2eCryptoAvailable,
 } from '../utils/e2eCrypto';
 import {
+  cancelTrainingJob,
   cancelWorkerJob,
   executeWorkerTask,
+  executeWorkerTrainingJob,
+  subscribeTrainerEvents,
   WorkerJobChunkPayload,
 } from './tauriBridge';
 import { hasUsableCodeOrText } from '../utils/codeExtractor';
+
+export class TrainingCancelledError extends Error {
+  constructor(message = 'Training remoto annullato.') {
+    super(message);
+    this.name = 'TrainingCancelledError';
+  }
+}
 
 export interface WorkerCapabilities {
   nodeId: string | null;
@@ -30,6 +42,15 @@ export interface WorkerCapabilities {
   isSharing: boolean;
   ollamaRunning: boolean;
   ollamaUrl: string;
+  engineApiKey?: string;
+  workerBackend?: string;
+  gpuCount?: number;
+  maxConcurrentJobs?: number;
+  trainingCapable?: boolean;
+  trainingBackends?: string[];
+  trainingVramGb?: number;
+  allowRemoteTraining?: boolean;
+  localTrainingActive?: boolean;
   models: string[];
 }
 
@@ -60,6 +81,61 @@ export interface RemoteTaskAssignedInfo {
   workerTflops: number;
   model: string;
   e2eEncrypted: boolean;
+}
+
+export interface DispatchRemoteTrainingOptions {
+  requestId?: string;
+  requesterNodeId: string;
+  authToken?: string | null;
+  baseModelHf: string;
+  method: TrainingMethod;
+  epochs: number;
+  loraRank: number;
+  learningRate: number;
+  maxSeqLen: number;
+  datasetJsonl: string;
+  hfToken?: string;
+  maxDurationSec?: number;
+  onAssigned?: (info: {
+    jobId: string;
+    workerName: string;
+    workerTier: NodeTier;
+    trainingVramGb: number;
+  }) => void;
+  onProgress?: (ev: TrainingProgressEvent) => void;
+}
+
+export interface RemoteTrainingResult {
+  jobId: string;
+  chunksB64: string[];
+  archiveBytes: number;
+  samplesCount: number;
+  finalLoss?: number | null;
+  settlement?: TaskSettlement | null;
+}
+
+interface PendingOutboundTraining {
+  requestId: string;
+  requesterNodeId: string;
+  authToken?: string | null;
+  e2eKeyPair: E2eKeyPair;
+  aesKey?: CryptoKey;
+  assignedJobId?: string;
+  sealedPayload: {
+    baseModelHf: string;
+    method: TrainingMethod;
+    epochs: number;
+    loraRank: number;
+    learningRate: number;
+    maxSeqLen: number;
+    datasetJsonl: string;
+    hfToken?: string;
+  };
+  chunksB64: string[];
+  onAssigned?: DispatchRemoteTrainingOptions['onAssigned'];
+  onProgress?: DispatchRemoteTrainingOptions['onProgress'];
+  resolve: (result: RemoteTrainingResult) => void;
+  reject: (err: Error) => void;
 }
 
 export interface DispatchRemoteTaskOptions {
@@ -249,6 +325,13 @@ class SyndNetworkClient {
   private workerSendQueues = new Map<string, Promise<void>>();
   private requesterJobKeys = new Map<string, CryptoKey>();
   private requesterDecryptQueues = new Map<string, Promise<void>>();
+  private pendingTrainingRequests = new Map<string, PendingOutboundTraining>();
+  private trainingJobToRequestId = new Map<string, string>();
+  private pendingWorkerTrainingAssignments = new Map<
+    string,
+    { aesKey: CryptoKey; baseModelHf: string }
+  >();
+  private activeWorkerTrainingJobs = new Set<string>();
 
   connect(serverUrl: string, handlers: NetworkSnapshotHandlers): () => void {
     this.serverUrl = serverUrl.replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
@@ -395,8 +478,24 @@ class SyndNetworkClient {
       nodeId: this.capabilities.nodeId,
       authToken: this.capabilities.authToken ?? undefined,
       isSharing: this.capabilities.isSharing,
-      ollamaRunning: this.capabilities.ollamaRunning,
+      ollamaRunning: Boolean(
+        !this.capabilities.localTrainingActive && this.capabilities.ollamaRunning
+      ),
       models: this.capabilities.models,
+      workerBackend: this.capabilities.workerBackend ?? 'ollama',
+      gpuCount: this.capabilities.gpuCount ?? 1,
+      maxConcurrentJobs: this.capabilities.maxConcurrentJobs,
+      trainingCapable: Boolean(
+        !this.capabilities.localTrainingActive &&
+          this.capabilities.allowRemoteTraining &&
+          this.capabilities.trainingCapable
+      ),
+      trainingBackends: this.capabilities.allowRemoteTraining
+        ? this.capabilities.trainingBackends ?? []
+        : [],
+      trainingVramGb: this.capabilities.allowRemoteTraining
+        ? this.capabilities.trainingVramGb ?? 0
+        : 0,
       e2ePublicKey: this.workerE2eKeyPair?.publicKeyB64 ?? undefined,
     });
   }
@@ -432,6 +531,82 @@ class SyndNetworkClient {
       pending.reject(new Error(reason));
     }
     this.activeSwarmIds.clear();
+
+    for (const [reqId, pending] of Array.from(this.pendingTrainingRequests.entries())) {
+      this.pendingTrainingRequests.delete(reqId);
+      if (pending.assignedJobId) {
+        this.trainingJobToRequestId.delete(pending.assignedJobId);
+        this.cleanupRequesterJob(pending.assignedJobId);
+      }
+      pending.reject(new Error(reason));
+    }
+  }
+
+  cancelRemoteTraining(requestId: string, requesterNodeId: string, authToken?: string | null): void {
+    const pending = this.pendingTrainingRequests.get(requestId);
+    this.sendJson({
+      type: 'training-cancel',
+      requestId,
+      jobId: pending?.assignedJobId,
+      requesterNodeId,
+      authToken: authToken ?? undefined,
+    });
+  }
+
+  async dispatchRemoteTraining(
+    options: DispatchRemoteTrainingOptions
+  ): Promise<RemoteTrainingResult> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error('Server WebSocket non connesso per il training GPU remoto.');
+    }
+    if (!isE2eCryptoAvailable()) {
+      throw new Error('WebCrypto ECDH P-256 non disponibile per training E2E.');
+    }
+    const requestId =
+      options.requestId ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `train-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const e2eKeyPair = await generateEphemeralE2eKeyPair();
+
+    return new Promise<RemoteTrainingResult>((resolve, reject) => {
+      this.pendingTrainingRequests.set(requestId, {
+        requestId,
+        requesterNodeId: options.requesterNodeId,
+        authToken: options.authToken,
+        e2eKeyPair,
+        sealedPayload: {
+          baseModelHf: options.baseModelHf,
+          method: options.method,
+          epochs: options.epochs,
+          loraRank: options.loraRank,
+          learningRate: options.learningRate,
+          maxSeqLen: options.maxSeqLen,
+          datasetJsonl: options.datasetJsonl,
+          hfToken: options.hfToken,
+        },
+        chunksB64: [],
+        onAssigned: options.onAssigned,
+        onProgress: options.onProgress,
+        resolve,
+        reject,
+      });
+
+      const sent = this.sendJson({
+        type: 'training-request',
+        requestId,
+        requesterNodeId: options.requesterNodeId,
+        authToken: options.authToken ?? undefined,
+        requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
+        baseModelHf: options.baseModelHf,
+        method: options.method,
+        maxDurationSec: options.maxDurationSec ?? 1800,
+      });
+      if (!sent) {
+        this.pendingTrainingRequests.delete(requestId);
+        reject(new Error('Connessione WebSocket persa durante training-request.'));
+      }
+    });
   }
 
   async cancelActiveRemoteTask(): Promise<void> {
@@ -764,6 +939,70 @@ class SyndNetworkClient {
         this.workerSendQueues.delete(jobId);
         this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
         void cancelWorkerJob(jobId);
+      }
+      return;
+    }
+
+    if (type === 'training-assigned') {
+      void this.handleTrainingAssigned(msg);
+      return;
+    }
+
+    if (type === 'training-progress') {
+      this.handleTrainingProgress(msg);
+      return;
+    }
+
+    if (type === 'training-artifact-chunk') {
+      this.handleTrainingArtifactChunk(msg);
+      return;
+    }
+
+    if (type === 'training-complete') {
+      void this.handleTrainingComplete(msg);
+      return;
+    }
+
+    if (type === 'training-cancelled' || type === 'training-error') {
+      const jobId = String(msg.jobId || '');
+      const reqId =
+        String(msg.requestId || '') || (jobId ? this.trainingJobToRequestId.get(jobId) || '' : '');
+      const pending = reqId ? this.pendingTrainingRequests.get(reqId) : undefined;
+      if (pending) {
+        this.pendingTrainingRequests.delete(reqId);
+        if (pending.assignedJobId) {
+          this.trainingJobToRequestId.delete(pending.assignedJobId);
+          this.cleanupRequesterJob(pending.assignedJobId);
+        }
+        if (type === 'training-cancelled') {
+          pending.reject(
+            new TrainingCancelledError(String(msg.error || 'Training remoto annullato.'))
+          );
+        } else {
+          pending.reject(
+            new Error(String(msg.error || 'Errore durante il training LoRA remoto.'))
+          );
+        }
+      }
+      return;
+    }
+
+    if (type === 'worker-training-assign') {
+      void this.handleIncomingWorkerTrainingAssign(msg);
+      return;
+    }
+
+    if (type === 'worker-training-payload') {
+      void this.handleIncomingWorkerTrainingPayload(msg);
+      return;
+    }
+
+    if (type === 'worker-training-cancel') {
+      const jobId = String(msg.jobId || '');
+      if (jobId) {
+        this.pendingWorkerTrainingAssignments.delete(jobId);
+        this.activeWorkerTrainingJobs.delete(jobId);
+        void cancelTrainingJob(jobId);
       }
     }
   }
@@ -1425,11 +1664,17 @@ class SyndNetworkClient {
     const isE2e = msg.e2e === true;
     if (!jobId || !model) return;
 
-    if (!this.capabilities.isSharing || !this.capabilities.ollamaRunning) {
+    if (
+      !this.capabilities.isSharing ||
+      !this.capabilities.ollamaRunning ||
+      this.capabilities.localTrainingActive ||
+      this.activeWorkerTrainingJobs.size > 0 ||
+      this.pendingWorkerTrainingAssignments.size > 0
+    ) {
       this.sendJson({
         type: 'worker-task-error',
         jobId,
-        error: 'Worker non disponibile (Sharing Mode disattivata o Ollama offline).',
+        error: 'Worker non disponibile o GPU impegnata in training.',
       });
       return;
     }
@@ -1516,6 +1761,7 @@ class SyndNetworkClient {
         model,
         prompt,
         ollamaUrl: this.capabilities.ollamaUrl,
+        engineApiKey: this.capabilities.engineApiKey,
         language,
         systemOverride,
         temperature,
@@ -1570,6 +1816,293 @@ class SyndNetworkClient {
       this.workerJobKeys.delete(jobId);
       this.workerSendQueues.delete(jobId);
       this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
+    }
+  }
+
+  private async handleTrainingAssigned(msg: Record<string, unknown>) {
+    const reqId = String(msg.requestId || '');
+    const pending = this.pendingTrainingRequests.get(reqId);
+    if (!pending) return;
+
+    const jobId = String(msg.jobId || '');
+    const peerPub = typeof msg.workerE2ePublicKey === 'string' ? msg.workerE2ePublicKey : '';
+    if (!jobId || !peerPub) {
+      this.pendingTrainingRequests.delete(reqId);
+      pending.reject(new Error('Chiave E2E worker mancante per training-assigned.'));
+      return;
+    }
+
+    try {
+      const aesKey = await deriveJobAesKey(pending.e2eKeyPair.privateKey, peerPub, jobId);
+      pending.assignedJobId = jobId;
+      pending.aesKey = aesKey;
+      this.trainingJobToRequestId.set(jobId, reqId);
+      this.requesterJobKeys.set(jobId, aesKey);
+      this.requesterDecryptQueues.set(jobId, Promise.resolve());
+
+      pending.onAssigned?.({
+        jobId,
+        workerName: String(msg.workerName || 'GPU Worker'),
+        workerTier: (String(msg.workerTier || 'A') as NodeTier),
+        trainingVramGb: Number(msg.trainingVramGb || 0),
+      });
+
+      const encryptedPayload = await encryptJsonPayload(aesKey, jobId, pending.sealedPayload);
+      this.sendJson({
+        type: 'training-payload',
+        jobId,
+        encryptedPayload,
+      });
+    } catch (err) {
+      this.pendingTrainingRequests.delete(reqId);
+      this.cleanupRequesterJob(jobId);
+      pending.reject(
+        err instanceof Error ? err : new Error('Errore cifratura payload training E2E.')
+      );
+    }
+  }
+
+  private handleTrainingProgress(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    const reqId =
+      String(msg.requestId || '') || (jobId ? this.trainingJobToRequestId.get(jobId) || '' : '');
+    const pending = reqId ? this.pendingTrainingRequests.get(reqId) : undefined;
+    if (!pending) return;
+
+    if (msg.encryptedProgress && pending.aesKey && jobId) {
+      const prev = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
+      const next = prev.then(async () => {
+        try {
+          const ev = await decryptJsonPayload<TrainingProgressEvent>(
+            pending.aesKey!,
+            jobId,
+            msg.encryptedProgress as EncryptedEnvelope
+          );
+          pending.onProgress?.({ ...ev, jobId });
+        } catch {
+          // ignore malformed progress frame
+        }
+      });
+      this.requesterDecryptQueues.set(jobId, next);
+      return;
+    }
+
+    pending.onProgress?.({
+      jobId,
+      phase: typeof msg.phase === 'string' ? msg.phase : 'training',
+      epoch: typeof msg.epoch === 'number' ? msg.epoch : undefined,
+      totalEpochs: typeof msg.totalEpochs === 'number' ? msg.totalEpochs : undefined,
+      step: typeof msg.step === 'number' ? msg.step : undefined,
+      totalSteps: typeof msg.totalSteps === 'number' ? msg.totalSteps : undefined,
+      loss: typeof msg.loss === 'number' ? msg.loss : undefined,
+    });
+  }
+
+  private handleTrainingArtifactChunk(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    const reqId =
+      String(msg.requestId || '') || (jobId ? this.trainingJobToRequestId.get(jobId) || '' : '');
+    const pending = reqId ? this.pendingTrainingRequests.get(reqId) : undefined;
+    if (!pending || !pending.aesKey || !msg.encryptedChunk || !jobId) return;
+
+    const prev = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
+    const next = prev.then(async () => {
+      const chunk = await decryptJsonPayload<{ index: number; total: number; dataB64: string }>(
+        pending.aesKey!,
+        jobId,
+        msg.encryptedChunk as EncryptedEnvelope
+      );
+      pending.chunksB64[chunk.index] = chunk.dataB64;
+    });
+    this.requesterDecryptQueues.set(jobId, next);
+  }
+
+  private async handleTrainingComplete(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    const reqId =
+      String(msg.requestId || '') || (jobId ? this.trainingJobToRequestId.get(jobId) || '' : '');
+    const pending = reqId ? this.pendingTrainingRequests.get(reqId) : undefined;
+    if (!pending) return;
+
+    try {
+      const q = jobId ? this.requesterDecryptQueues.get(jobId) : undefined;
+      if (q) await q;
+      this.pendingTrainingRequests.delete(reqId);
+      if (jobId) {
+        this.trainingJobToRequestId.delete(jobId);
+        this.cleanupRequesterJob(jobId);
+      }
+      pending.resolve({
+        jobId,
+        chunksB64: pending.chunksB64.filter((c) => typeof c === 'string'),
+        archiveBytes: Number(msg.archiveBytes || 0),
+        samplesCount: Number(msg.samplesCount || 0),
+        finalLoss: typeof msg.finalLoss === 'number' ? msg.finalLoss : null,
+        settlement: (msg.settlement as TaskSettlement | undefined) ?? null,
+      });
+    } catch (err) {
+      this.pendingTrainingRequests.delete(reqId);
+      if (jobId) {
+        this.trainingJobToRequestId.delete(jobId);
+        this.cleanupRequesterJob(jobId);
+      }
+      pending.reject(
+        err instanceof Error ? err : new Error('Errore ricezione adattatore LoRA E2E.')
+      );
+    }
+  }
+
+  private async handleIncomingWorkerTrainingAssign(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    if (!jobId) return;
+    if (
+      this.capabilities.localTrainingActive ||
+      this.activeWorkerJobs.size > 0 ||
+      this.activeWorkerTrainingJobs.size > 0 ||
+      this.pendingWorkerTrainingAssignments.size > 0
+    ) {
+      this.sendJson({
+        type: 'worker-training-error',
+        jobId,
+        error: 'GPU worker desktop già impegnata su un job attivo.',
+      });
+      return;
+    }
+    if (
+      !this.capabilities.allowRemoteTraining ||
+      !this.capabilities.trainingCapable ||
+      !this.workerE2eKeyPair ||
+      !msg.requesterE2ePublicKey
+    ) {
+      this.sendJson({
+        type: 'worker-training-error',
+        jobId,
+        error: 'Worker desktop non abilitato al training remoto.',
+      });
+      return;
+    }
+
+    try {
+      const aesKey = await deriveJobAesKey(
+        this.workerE2eKeyPair.privateKey,
+        String(msg.requesterE2ePublicKey),
+        jobId
+      );
+      this.pendingWorkerTrainingAssignments.set(jobId, {
+        aesKey,
+        baseModelHf: String(msg.baseModelHf || ''),
+      });
+    } catch (err) {
+      this.sendJson({
+        type: 'worker-training-error',
+        jobId,
+        error: err instanceof Error ? err.message : 'Errore handshake E2E training.',
+      });
+    }
+  }
+
+  private async handleIncomingWorkerTrainingPayload(msg: Record<string, unknown>) {
+    const jobId = String(msg.jobId || '');
+    const assignment = this.pendingWorkerTrainingAssignments.get(jobId);
+    this.pendingWorkerTrainingAssignments.delete(jobId);
+    if (!assignment || !msg.encryptedPayload) return;
+
+    if (this.activeWorkerJobs.size > 0 || this.activeWorkerTrainingJobs.size > 0) {
+      this.sendJson({
+        type: 'worker-training-error',
+        jobId,
+        error: 'GPU worker impegnata su un altro job attivo.',
+      });
+      return;
+    }
+
+    this.activeWorkerTrainingJobs.add(jobId);
+    let progressChain = Promise.resolve();
+    let unlisten: () => void = () => {};
+
+    try {
+      const payload = await decryptJsonPayload<{
+        baseModelHf: string;
+        method: string;
+        epochs?: number;
+        loraRank?: number;
+        learningRate?: number;
+        maxSeqLen?: number;
+        datasetJsonl: string;
+        hfToken?: string;
+      }>(assignment.aesKey, jobId, msg.encryptedPayload as EncryptedEnvelope);
+
+      unlisten = await subscribeTrainerEvents({
+        onWorkerProgress: (ev) => {
+          if (ev.jobId && ev.jobId !== jobId) return;
+          progressChain = progressChain
+            .then(async () => {
+              const enc = await encryptJsonPayload(assignment.aesKey, jobId, ev);
+              this.sendJson({
+                type: 'worker-training-progress',
+                jobId,
+                phase: ev.phase,
+                epoch: ev.epoch,
+                totalEpochs: ev.totalEpochs,
+                step: ev.step,
+                totalSteps: ev.totalSteps,
+                loss: ev.loss,
+                encryptedProgress: enc,
+              });
+            })
+            .catch(() => {});
+        },
+      });
+
+      const res = await executeWorkerTrainingJob({
+        jobId,
+        baseModelHf: String(payload.baseModelHf || assignment.baseModelHf),
+        method: String(payload.method || 'qlora'),
+        epochs: Number(payload.epochs || 2),
+        loraRank: Number(payload.loraRank || 16),
+        learningRate: Number(payload.learningRate || 2e-4),
+        maxSeqLen: Number(payload.maxSeqLen || 1024),
+        datasetJsonl: String(payload.datasetJsonl || ''),
+        hfToken: payload.hfToken,
+      });
+
+      await progressChain;
+
+      for (let i = 0; i < res.chunks.length; i += 1) {
+        if (!this.activeWorkerTrainingJobs.has(jobId)) break;
+        const encryptedChunk = await encryptJsonPayload(assignment.aesKey, jobId, {
+          index: i,
+          total: res.chunks.length,
+          dataB64: res.chunks[i],
+        });
+        this.sendJson({
+          type: 'worker-training-artifact-chunk',
+          jobId,
+          encryptedChunk,
+        });
+      }
+
+      if (this.activeWorkerTrainingJobs.has(jobId)) {
+        this.sendJson({
+          type: 'worker-training-complete',
+          jobId,
+          archiveBytes: res.archiveBytes,
+          samplesCount: res.samplesCount,
+          finalLoss: res.finalLoss ?? null,
+        });
+        this.handlers?.onWorkerJobSettled?.();
+      }
+    } catch (err) {
+      if (this.activeWorkerTrainingJobs.has(jobId)) {
+        this.sendJson({
+          type: 'worker-training-error',
+          jobId,
+          error: err instanceof Error ? err.message : 'Errore training remoto sul worker.',
+        });
+      }
+    } finally {
+      unlisten();
+      this.activeWorkerTrainingJobs.delete(jobId);
     }
   }
 }

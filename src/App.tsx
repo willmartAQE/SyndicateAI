@@ -34,6 +34,7 @@ export const App: React.FC = () => {
     theme,
     ollamaStatus,
     ollamaUrl,
+    engineApiKey,
     models,
     isCheckingOllama,
     serverUrl,
@@ -63,6 +64,10 @@ export const App: React.FC = () => {
     toggleDebugOpen,
     engineRecommendation,
     applyEngineInstallProgress,
+    allowRemoteTraining,
+    trainerEnv,
+    isTrainingLora,
+    refreshTrainerEnvironment,
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
@@ -269,17 +274,51 @@ export const App: React.FC = () => {
     refreshOllama,
   ]);
 
-  // Annuncia in tempo reale al coordinatore i modelli locali disponibili quando il nodo e' in Sharing Mode
+  // Annuncia in tempo reale al coordinatore i modelli locali e la capacità training quando il nodo è in Sharing Mode
   useEffect(() => {
+    void refreshTrainerEnvironment();
+  }, [refreshTrainerEnvironment]);
+
+  useEffect(() => {
+    const gpuCount = hardwareSpecs?.gpuCount ?? 1;
+    const backend =
+      ollamaStatus.backend === 'openai' ? 'vllm' : ollamaStatus.backend || 'ollama';
     syndNetworkClient.updateWorkerCapabilities({
       nodeId,
       authToken,
       isSharing,
       ollamaRunning: ollamaStatus.running,
       ollamaUrl,
+      engineApiKey,
+      workerBackend: backend,
+      gpuCount,
+      maxConcurrentJobs:
+        backend !== 'ollama' && (gpuCount > 1 || (hardwareSpecs?.gpuVramGb || 0) >= 24)
+          ? Math.min(16, Math.max(4, gpuCount * 3))
+          : gpuCount > 1
+            ? 4
+            : 3,
+      trainingCapable: Boolean(trainerEnv?.readyForLora),
+      trainingBackends: trainerEnv?.trainingBackends ?? [],
+      trainingVramGb: trainerEnv?.gpuVramGb || hardwareSpecs?.gpuVramGb || 0,
+      allowRemoteTraining,
+      localTrainingActive: isTrainingLora,
       models: models.map((m) => m.name),
     });
-  }, [nodeId, authToken, isSharing, ollamaStatus.running, ollamaUrl, models]);
+  }, [
+    nodeId,
+    authToken,
+    isSharing,
+    ollamaStatus.running,
+    ollamaStatus.backend,
+    ollamaUrl,
+    engineApiKey,
+    hardwareSpecs,
+    trainerEnv,
+    allowRemoteTraining,
+    isTrainingLora,
+    models,
+  ]);
 
   // Scorciatoia globale Cmd+Shift+D (macOS) / Ctrl+Shift+D per aprire/chiudere la finestra Debug
   useEffect(() => {

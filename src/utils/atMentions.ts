@@ -1,5 +1,6 @@
 import {
   getDiffSinceCheckpoint,
+  queryProjectRag,
   readProjectFile,
   searchProjectFiles,
 } from '../services/tauriBridge';
@@ -8,6 +9,7 @@ import {
   Language,
   ProjectContextPayload,
   ProjectTreeNode,
+  RagQueryHit,
 } from '../types';
 
 export function flattenProjectFilePaths(nodes: ProjectTreeNode[]): string[] {
@@ -52,6 +54,11 @@ const SPECIAL_MENTIONS: Array<{
     tag: '@rules',
     descIt: 'Allega regole progetto (.syndrules / AGENTS.md)',
     descEn: 'Attach project rules (.syndrules / AGENTS.md)',
+  },
+  {
+    tag: '@rag',
+    descIt: 'Forza ricerca semantica RAG nel progetto',
+    descEn: 'Force semantic RAG project retrieval',
   },
 ];
 
@@ -182,7 +189,12 @@ export async function resolveAtMentionsAndSearchContext(params: {
   const mentionedPaths: string[] = [];
 
   for (const candidate of mentionMatches) {
-    if (candidate === 'git-diff' || candidate === 'terminal' || candidate === 'rules') {
+    if (
+      candidate === 'git-diff' ||
+      candidate === 'terminal' ||
+      candidate === 'rules' ||
+      candidate === 'rag'
+    ) {
       continue;
     }
     const clean = candidate.replace(/^\.\//, '');
@@ -277,4 +289,71 @@ export async function resolveAtMentionsAndSearchContext(params: {
       : 'Usa questi riferimenti e risultati reali trovati nel progetto:';
 
   return `${basePrompt}\n\n${label}\n\n${sections.join('\n\n')}`;
+}
+
+export function formatRagHitsContextBlock(
+  hits: RagQueryHit[],
+  maxChars = 6000
+): string {
+  if (!Array.isArray(hits) || hits.length === 0) {
+    return '';
+  }
+  const chunks: string[] = [];
+  let usedChars = 0;
+
+  for (const hit of hits) {
+    const header = `--- ${hit.path} (lines ${hit.startLine}-${hit.endLine}, ${hit.matchedBy} ${hit.score}) ---`;
+    const body = hit.content.trim();
+    if (!body) continue;
+    const entry = `${header}\n${body}`;
+    if (chunks.length > 0 && usedChars + entry.length + 2 > maxChars) {
+      break;
+    }
+    if (entry.length > maxChars && chunks.length === 0) {
+      chunks.push(`${header}\n${body.slice(0, Math.max(200, maxChars - header.length - 4))}`);
+      break;
+    }
+    chunks.push(entry);
+    usedChars += entry.length + 2;
+  }
+
+  if (chunks.length === 0) {
+    return '';
+  }
+  return `=== RELEVANT PROJECT CHUNKS (RAG) ===\n${chunks.join('\n\n')}`;
+}
+
+/**
+ * Interroga l'indice RAG locale per recuperare i chunk più pertinenti entro un budget controllato,
+ * saltando i file già inclusi integralmente nelle tab aperte o nei file principali.
+ */
+export async function resolveProjectRagContext(params: {
+  rawPrompt: string;
+  excludePaths: string[];
+  ollamaUrl?: string;
+  maxChars?: number;
+  topK?: number;
+}): Promise<{ contextBlock: string; hits: RagQueryHit[] }> {
+  const { rawPrompt, excludePaths, ollamaUrl, maxChars = 6000, topK = 6 } = params;
+  const cleanPrompt = rawPrompt.replace(/@rag\b/gi, ' ').trim();
+  const forceRag = /\B@rag\b/i.test(rawPrompt);
+  if (!forceRag && cleanPrompt.length <= 15) {
+    return { contextBlock: '', hits: [] };
+  }
+
+  try {
+    const res = await queryProjectRag({
+      query: cleanPrompt || rawPrompt,
+      ollamaUrl,
+      topK,
+      excludePaths,
+    });
+    const contextBlock = formatRagHitsContextBlock(res.hits, maxChars);
+    return {
+      contextBlock,
+      hits: contextBlock ? res.hits : [],
+    };
+  } catch {
+    return { contextBlock: '', hits: [] };
+  }
 }

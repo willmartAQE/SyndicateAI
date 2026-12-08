@@ -4,6 +4,8 @@ import {
   ActiveNetworkJob,
   CodeSearchMatch,
   CpuValidationResult,
+  DatasetExampleInput,
+  DatasetStats,
   EngineInstallProgress,
   EngineInstallResult,
   EngineRecommendation,
@@ -17,8 +19,16 @@ import {
   OllamaModel,
   OllamaStatus,
   OllamaStreamPayload,
+  RagIndexProgress,
+  RagIndexStatus,
+  RagSearchResponse,
+  SavedLoraAdapter,
   SharingStatus,
   TaskSettlement,
+  TrainerEnvironmentStatus,
+  TrainingJobConfig,
+  TrainingLocalResult,
+  TrainingProgressEvent,
 } from '../types';
 import { calculateLocalTier, hasUsableCodeOrText } from '../utils/codeExtractor';
 
@@ -32,6 +42,11 @@ let browserHeartbeatTimer: number | null = null;
 let browserAbortController: AbortController | null = null;
 let browserModelInstallAbortController: AbortController | null = null;
 const browserWorkerAbortControllers = new Map<string, AbortController>();
+let runtimeEngineApiKey = '';
+
+export function setRuntimeEngineApiKey(apiKey: string | null | undefined): void {
+  runtimeEngineApiKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+}
 
 function detectBrowserRepetitiveLoop(text: string): number | null {
   const len = text.length;
@@ -50,9 +65,16 @@ function detectBrowserRepetitiveLoop(text: string): number | null {
 /**
  * Controlla lo stato di Ollama (via Tauri Rust o fetch diretto in browser).
  */
-export async function checkOllamaStatus(ollamaUrl: string): Promise<OllamaStatus> {
+export async function checkOllamaStatus(
+  ollamaUrl: string,
+  engineApiKey?: string
+): Promise<OllamaStatus> {
+  const resolvedKey = engineApiKey?.trim() || runtimeEngineApiKey || null;
   if (isTauriRuntime()) {
-    return invoke<OllamaStatus>('check_ollama_status', { ollamaUrl });
+    return invoke<OllamaStatus>('check_ollama_status', {
+      ollamaUrl,
+      engineApiKey: resolvedKey,
+    });
   }
 
   const endpoint = ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
@@ -122,9 +144,16 @@ export async function checkOllamaStatus(ollamaUrl: string): Promise<OllamaStatus
 /**
  * Recupera l'elenco dei modelli installati in Ollama.
  */
-export async function listModels(ollamaUrl: string): Promise<OllamaModel[]> {
+export async function listModels(
+  ollamaUrl: string,
+  engineApiKey?: string
+): Promise<OllamaModel[]> {
+  const resolvedKey = engineApiKey?.trim() || runtimeEngineApiKey || null;
   if (isTauriRuntime()) {
-    return invoke<OllamaModel[]>('list_models', { ollamaUrl });
+    return invoke<OllamaModel[]>('list_models', {
+      ollamaUrl,
+      engineApiKey: resolvedKey,
+    });
   }
 
   const endpoint = ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
@@ -173,6 +202,7 @@ export interface GenerateCodeOptions {
   prompt: string;
   model: string;
   ollamaUrl: string;
+  engineApiKey?: string;
   language?: Language;
   systemOverride?: string;
   temperature?: number;
@@ -188,6 +218,7 @@ export interface ExecuteWorkerTaskOptions {
   prompt: string;
   model: string;
   ollamaUrl: string;
+  engineApiKey?: string;
   language?: Language;
   systemOverride?: string;
   temperature?: number;
@@ -239,6 +270,7 @@ export async function executeWorkerTask(
     prompt,
     model,
     ollamaUrl,
+    engineApiKey,
     language = 'it',
     systemOverride,
     temperature = 0.2,
@@ -267,6 +299,7 @@ export async function executeWorkerTask(
       maxTokens,
       numCtx: resolvedNumCtx,
       images: images && images.length > 0 ? images : null,
+      engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
     });
   }
 
@@ -461,6 +494,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     prompt,
     model,
     ollamaUrl,
+    engineApiKey,
     language = 'it',
     systemOverride,
     temperature = 0.2,
@@ -483,6 +517,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       numCtx: numCtx ?? null,
       emitStream,
       images: images && images.length > 0 ? images : null,
+      engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
     });
   }
 
@@ -1268,6 +1303,61 @@ export async function buildProjectContext(): Promise<import('../types').ProjectC
   return invoke<import('../types').ProjectContextPayload>('build_project_context');
 }
 
+export async function indexProjectRag(
+  force = false,
+  ollamaUrl?: string
+): Promise<RagIndexStatus | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<RagIndexStatus>('index_project_rag', { force, ollamaUrl });
+}
+
+export async function queryProjectRag(params: {
+  query: string;
+  ollamaUrl?: string;
+  topK?: number;
+  excludePaths?: string[];
+}): Promise<RagSearchResponse> {
+  if (!isTauriRuntime() || !params.query.trim()) {
+    return {
+      hits: [],
+      totalChars: 0,
+      usedSemantic: false,
+      embeddingModel: null,
+    };
+  }
+  return invoke<RagSearchResponse>('query_project_rag', {
+    query: params.query,
+    ollamaUrl: params.ollamaUrl,
+    topK: params.topK ?? 6,
+    excludePaths: params.excludePaths ?? [],
+  });
+}
+
+export async function getRagStatus(ollamaUrl?: string): Promise<RagIndexStatus | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<RagIndexStatus>('get_rag_status', { ollamaUrl });
+}
+
+export async function clearProjectRag(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('clear_project_rag');
+}
+
+export async function subscribeRagIndexProgress(
+  onProgress: (progress: RagIndexProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<RagIndexProgress>('rag-index-progress', (event) => {
+    onProgress(event.payload);
+  });
+}
+
 export async function searchProjectFiles(
   queries: string[],
   maxResults = 12
@@ -1359,6 +1449,168 @@ export async function subscribeTauriEvents(handlers: {
     for (const unlisten of unlisteners) {
       unlisten();
     }
+  };
+}
+
+export interface WorkerTrainingResult {
+  jobId: string;
+  chunks: string[];
+  archiveBytes: number;
+  samplesCount: number;
+  finalLoss?: number | null;
+}
+
+export async function checkTrainerEnvironment(): Promise<TrainerEnvironmentStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      pythonFound: false,
+      pythonVersion: '',
+      pythonExecutable: 'python3',
+      venvActive: false,
+      torchAvailable: false,
+      cudaAvailable: false,
+      mpsAvailable: false,
+      bitsandbytesAvailable: false,
+      peftAvailable: false,
+      transformersAvailable: false,
+      trlAvailable: false,
+      datasetsAvailable: false,
+      gpuVramGb: 0,
+      readyForLora: false,
+      readyForQlora: false,
+      trainingBackends: [],
+    };
+  }
+  return invoke<TrainerEnvironmentStatus>('check_trainer_environment');
+}
+
+export async function installTrainerDependencies(): Promise<TrainerEnvironmentStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error('Setup ambiente Python disponibile solo su app Desktop.');
+  }
+  return invoke<TrainerEnvironmentStatus>('install_trainer_dependencies');
+}
+
+export async function getProjectDatasetStats(): Promise<DatasetStats> {
+  if (!isTauriRuntime()) {
+    return {
+      totalExamples: 0,
+      datasetPath: '.syndai/training-dataset.jsonl',
+      lastUpdatedMs: 0,
+      samplePreviews: [],
+    };
+  }
+  return invoke<DatasetStats>('get_project_dataset_stats');
+}
+
+export async function appendDatasetExamples(
+  examples: DatasetExampleInput[]
+): Promise<DatasetStats> {
+  if (!isTauriRuntime() || examples.length === 0) {
+    return getProjectDatasetStats();
+  }
+  return invoke<DatasetStats>('append_dataset_examples', { examples });
+}
+
+export async function exportProjectDataset(): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Export dataset disponibile solo su app Desktop.');
+  }
+  return invoke<string>('export_project_dataset');
+}
+
+export async function runLocalLoraTraining(
+  config: TrainingJobConfig
+): Promise<TrainingLocalResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Training LoRA locale disponibile solo su app Desktop.');
+  }
+  return invoke<TrainingLocalResult>('run_local_lora_training', { config });
+}
+
+export async function executeWorkerTrainingJob(params: {
+  jobId: string;
+  baseModelHf: string;
+  method: string;
+  epochs: number;
+  loraRank: number;
+  learningRate: number;
+  maxSeqLen: number;
+  datasetJsonl: string;
+  hfToken?: string;
+  dryRun?: boolean;
+}): Promise<WorkerTrainingResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('Worker training remoto disponibile solo su app Desktop.');
+  }
+  return invoke<WorkerTrainingResult>('execute_worker_training_job', params);
+}
+
+export async function cancelTrainingJob(jobId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('cancel_training_job', { jobId });
+}
+
+export async function saveRemoteLoraAdapter(params: {
+  adapterName: string;
+  chunksB64: string[];
+  baseModelHf?: string;
+  method?: string;
+}): Promise<SavedLoraAdapter> {
+  if (!isTauriRuntime()) {
+    throw new Error('Salvataggio adattatore disponibile solo su app Desktop.');
+  }
+  return invoke<SavedLoraAdapter>('save_remote_lora_adapter', params);
+}
+
+export async function listSavedAdapters(): Promise<SavedLoraAdapter[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<SavedLoraAdapter[]>('list_saved_adapters');
+}
+
+export async function mergeLoraAdapterToOllama(params: {
+  adapterName: string;
+  baseModelHf: string;
+  ollamaModelName: string;
+  hfToken?: string;
+}): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Merge e importazione Ollama disponibile solo su app Desktop.');
+  }
+  return invoke<string>('merge_lora_adapter_to_ollama', params);
+}
+
+export async function subscribeTrainerEvents(handlers: {
+  onProgress?: (ev: TrainingProgressEvent) => void;
+  onLog?: (ev: { jobId?: string; level?: string; message?: string }) => void;
+  onWorkerProgress?: (ev: TrainingProgressEvent) => void;
+  onWorkerLog?: (ev: { jobId?: string; level?: string; message?: string }) => void;
+}): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const listeners: Array<Promise<UnlistenFn>> = [];
+  if (handlers.onProgress) {
+    const fn = handlers.onProgress;
+    listeners.push(listen<TrainingProgressEvent>('trainer-progress', (e) => fn(e.payload)));
+  }
+  if (handlers.onLog) {
+    const fn = handlers.onLog;
+    listeners.push(listen<{ jobId?: string; level?: string; message?: string }>('trainer-log', (e) => fn(e.payload)));
+  }
+  if (handlers.onWorkerProgress) {
+    const fn = handlers.onWorkerProgress;
+    listeners.push(listen<TrainingProgressEvent>('worker-training-progress', (e) => fn(e.payload)));
+  }
+  if (handlers.onWorkerLog) {
+    const fn = handlers.onWorkerLog;
+    listeners.push(listen<{ jobId?: string; level?: string; message?: string }>('worker-training-log', (e) => fn(e.payload)));
+  }
+  const unsubs = await Promise.all(listeners);
+  return () => {
+    for (const u of unsubs) u();
   };
 }
 

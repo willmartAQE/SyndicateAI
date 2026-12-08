@@ -159,6 +159,7 @@ export interface TranslationDict {
     settlementNetwork: string;
     verifiedIdentityBadge: string;
     workerE2eBadge: string;
+    gpuTrainBadge: string;
     privacyTitle: string;
     privacyBody: string;
     leaderboardTitle: string;
@@ -176,6 +177,7 @@ export interface TranslationDict {
     subtitle: string;
     tabGeneral: string;
     tabProfile: string;
+    tabTraining: string;
     tabTutorial: string;
     sharingTitle: string;
     sharingDesc: (rate: number, tier: NodeTier) => string;
@@ -191,6 +193,8 @@ export interface TranslationDict {
     nodeNamePlaceholder: string;
     serverUrlLabel: string;
     ollamaUrlLabel: string;
+    engineApiKeyLabel: string;
+    engineApiKeyPlaceholder: string;
     defaultModelLabel: string;
     tieringRulesTitle: string;
     tierS: string;
@@ -291,6 +295,12 @@ export interface TranslationDict {
     rollbackTooltip: string;
     emptyExplorerTitle: string;
     emptyExplorerDesc: string;
+    ragChunksLabel: string;
+    ragSemanticBadge: string;
+    ragBm25Badge: string;
+    ragReindexTooltip: string;
+    ragIndexingLabel: string;
+    ragInstallEmbedBtn: string;
     editorEmptyProjectTitle: string;
     editorEmptyProjectDesc: string;
     editorSelectFileTitle: string;
@@ -548,6 +558,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       settlementNetwork: 'Rete',
       verifiedIdentityBadge: 'Identità ECDSA verificata',
       workerE2eBadge: 'Canale E2E cifrato attivo',
+      gpuTrainBadge: 'Nodo GPU pronto per fine-tuning LoRA/QLoRA E2E',
       privacyTitle: 'Zero Dati Personali',
       privacyBody:
         'Syndicate AI non legge né registra dati personali, IP, hostname o cronologia. In modalità Locale i prompt restano sul tuo PC; in Rete/Swarm sono cifrati End-to-End (ECDH P-256 + AES-256-GCM) tra te e il worker: il coordinatore vede solo ciphertext.',
@@ -571,6 +582,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Configura lingua, condivisione risorse, server SYND e Ollama',
       tabGeneral: 'Generale',
       tabProfile: 'Profilo',
+      tabTraining: 'Fine-Tuning LoRA',
       tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
       sharingDesc: (rate, tier) =>
@@ -587,7 +599,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       nodeNameLabel: 'Alias Anonimo Nodo',
       nodeNamePlaceholder: 'Es. SYND-Alpha-01',
       serverUrlLabel: 'URL Server di Coordinamento SYND',
-      ollamaUrlLabel: 'Endpoint Ollama Locale',
+      ollamaUrlLabel: 'Endpoint Engine Locale (Ollama / vLLM)',
+      engineApiKeyLabel: 'API Key Endpoint OpenAI / vLLM (opzionale)',
+      engineApiKeyPlaceholder: 'sk-... (lascia vuoto per Ollama locale)',
       defaultModelLabel: 'Modello Predefinito',
       tieringRulesTitle: 'Regole Tiering MVP:',
       tierS: 'Tier S: RAM >= 64GB o VRAM >= 24GB (+0.20/min)',
@@ -747,6 +761,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       emptyExplorerTitle: 'Nessuna cartella aperta',
       emptyExplorerDesc:
         'Seleziona una cartella progetto per scansionare i file, creare checkpoint Git e far lavorare Syndicate AI direttamente sul codice.',
+      ragChunksLabel: 'chunk',
+      ragSemanticBadge: 'Semantico',
+      ragBm25Badge: 'BM25',
+      ragReindexTooltip: 'Re-indicizza RAG locale',
+      ragIndexingLabel: 'Indicizzazione RAG...',
+      ragInstallEmbedBtn: '+ nomic-embed-text',
       editorEmptyProjectTitle: 'Syndicate AI Agent Mode (Filesystem Sandbox)',
       editorEmptyProjectDesc:
         'Apri una cartella progetto a sinistra. L’AI analizzerà la struttura, chiederà conferma prima di modificare i file, mostrerà il Diff Monaco rosso/verde ed eseguirà test nel terminale.',
@@ -1006,6 +1026,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       settlementNetwork: 'Network',
       verifiedIdentityBadge: 'Verified ECDSA identity',
       workerE2eBadge: 'E2E encrypted channel ready',
+      gpuTrainBadge: 'GPU node ready for E2E LoRA/QLoRA fine-tuning',
       privacyTitle: 'Zero Personal Data',
       privacyBody:
         'Syndicate AI never collects or stores personal data, IPs, hostnames, or chat history. Local mode stays 100% on-device; Network/Swarm prompts are End-to-End encrypted (ECDH P-256 + AES-256-GCM) so the coordinator only relays ciphertext.',
@@ -1029,6 +1050,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: 'Configure language, resource sharing, SYND server, and Ollama',
       tabGeneral: 'General',
       tabProfile: 'Profile',
+      tabTraining: 'LoRA Fine-Tuning',
       tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
       sharingDesc: (rate, tier) =>
@@ -1045,7 +1067,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       nodeNameLabel: 'Anonymous Node Alias',
       nodeNamePlaceholder: 'e.g. SYND-Alpha-01',
       serverUrlLabel: 'SYND Coordination Server URL',
-      ollamaUrlLabel: 'Local Ollama Endpoint',
+      ollamaUrlLabel: 'Local Engine Endpoint (Ollama / vLLM)',
+      engineApiKeyLabel: 'OpenAI / vLLM API Key (optional)',
+      engineApiKeyPlaceholder: 'sk-... (leave empty for local Ollama)',
       defaultModelLabel: 'Default Model',
       tieringRulesTitle: 'MVP Tiering Rules:',
       tierS: 'Tier S: RAM >= 64GB or VRAM >= 24GB (+0.20/min)',
@@ -1205,6 +1229,12 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       emptyExplorerTitle: 'No project folder opened',
       emptyExplorerDesc:
         'Select a project folder to inspect files, create automatic Git checkpoints, and let Syndicate AI edit code & run tests safely.',
+      ragChunksLabel: 'chunks',
+      ragSemanticBadge: 'Semantic',
+      ragBm25Badge: 'BM25',
+      ragReindexTooltip: 'Re-index local RAG',
+      ragIndexingLabel: 'Indexing RAG...',
+      ragInstallEmbedBtn: '+ nomic-embed-text',
       editorEmptyProjectTitle: 'Syndicate AI Agent Mode (Sandboxed Filesystem)',
       editorEmptyProjectDesc:
         'Open a project folder on the left. The AI will inspect the codebase, ask confirmation before editing files, show live Monaco red/green diffs, and run tests in the terminal.',
