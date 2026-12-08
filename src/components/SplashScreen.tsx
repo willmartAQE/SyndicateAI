@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
@@ -40,17 +40,19 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const language = useAppStore((s) => s.language);
   const t = TRANSLATIONS[language].splash;
   const [isFadingOut, setIsFadingOut] = useState(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     const fadeDelay = Math.max(0, durationMs - 450);
     const fadeTimer = window.setTimeout(() => setIsFadingOut(true), fadeDelay);
-    const doneTimer = window.setTimeout(onComplete, durationMs);
+    const doneTimer = window.setTimeout(() => onCompleteRef.current(), durationMs);
 
     return () => {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);
     };
-  }, [durationMs, onComplete]);
+  }, [durationMs]);
 
   return (
     <div

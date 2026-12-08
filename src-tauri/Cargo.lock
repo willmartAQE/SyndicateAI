@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "synd-ai"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "futures-util",
  "reqwest 0.12.28",

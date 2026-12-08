@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bug,
@@ -66,6 +66,7 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
+  const handleSplashComplete = useCallback(() => setShowSplash(false), []);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const [debugErrorCount, setDebugErrorCount] = useState(0);
@@ -304,7 +305,7 @@ export const App: React.FC = () => {
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       {/* Splash Screen iniziale con logo Syndicate AI centrato per ~5 secondi */}
       {showSplash && (
-        <SplashScreen durationMs={5000} onComplete={() => setShowSplash(false)} />
+        <SplashScreen durationMs={5000} onComplete={handleSplashComplete} />
       )}
 
       {/* Barra superiore dell'applicazione */}
