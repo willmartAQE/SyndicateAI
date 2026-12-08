@@ -1963,6 +1963,42 @@ fn get_hardware_specs() -> Result<HardwareSpecs, String> {
     Ok(collect_hardware_specs())
 }
 
+fn should_emit_heartbeat_network_error(consecutive_failures: u8) -> bool {
+    consecutive_failures >= 3 && (consecutive_failures == 3 || (consecutive_failures - 3) % 6 == 0)
+}
+
+async fn send_heartbeat_request(
+    client: &reqwest::Client,
+    hb_url: &str,
+    node_id: &str,
+    token: Option<&str>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let build = |close_conn: bool| {
+        let mut req = client
+            .post(hb_url)
+            .timeout(Duration::from_secs(8))
+            .json(&serde_json::json!({
+                "nodeId": node_id,
+                "sharing": true
+            }));
+        if let Some(tok) = token {
+            req = req.header("X-Synd-Token", tok);
+        }
+        if close_conn {
+            req = req.header("Connection", "close");
+        }
+        req
+    };
+
+    match build(false).send().await {
+        Ok(resp) => Ok(resp),
+        Err(_) => {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            build(true).send().await
+        }
+    }
+}
+
 /// Registra il nodo sul server di coordinamento e avvia il loop di heartbeat ogni 5 secondi.
 #[tauri::command]
 async fn start_sharing_mode(
@@ -2114,6 +2150,7 @@ async fn start_sharing_mode(
         // Consuma il primo tick immediato dato che abbiamo gia' inviato il ping iniziale
         interval.tick().await;
         let mut consecutive_401: u8 = 0;
+        let mut consecutive_network_errors: u8 = 0;
 
         loop {
             interval.tick().await;
@@ -2126,19 +2163,10 @@ async fn start_sharing_mode(
 
             let hb_url = format!("{}/heartbeat", server_clone);
             let current_tok = auth_token_ref.lock().ok().and_then(|g| g.clone());
-            let mut hb_req = client
-                .post(&hb_url)
-                .timeout(Duration::from_secs(4))
-                .json(&serde_json::json!({
-                    "nodeId": node_id_clone,
-                    "sharing": true
-                }));
-            if let Some(ref tok) = current_tok {
-                hb_req = hb_req.header("X-Synd-Token", tok);
-            }
-            match hb_req.send().await {
+            match send_heartbeat_request(&client, &hb_url, &node_id_clone, current_tok.as_deref()).await {
                 Ok(resp) if resp.status().is_success() => {
                     consecutive_401 = 0;
+                    consecutive_network_errors = 0;
                     if let Ok(parsed) = resp.json::<ServerHeartbeatResponse>().await {
                         let _ = app_handle.emit(
                             "synd-heartbeat",
@@ -2169,6 +2197,7 @@ async fn start_sharing_mode(
                     }
                 }
                 Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                    consecutive_network_errors = 0;
                     consecutive_401 = consecutive_401.saturating_add(1);
                     let _ = app_handle.emit("synd-auth-expired", "401");
                     if consecutive_401 >= 2 {
@@ -2186,16 +2215,20 @@ async fn start_sharing_mode(
                 }
                 Ok(resp) => {
                     consecutive_401 = 0;
+                    consecutive_network_errors = 0;
                     let _ = app_handle.emit(
                         "synd-error",
                         format!("Heartbeat rifiutato dal server (HTTP {}).", resp.status()),
                     );
                 }
                 Err(_) => {
-                    let _ = app_handle.emit(
-                        "synd-error",
-                        "Server di coordinamento momentaneamente non raggiungibile.".to_string(),
-                    );
+                    consecutive_network_errors = consecutive_network_errors.saturating_add(1);
+                    if should_emit_heartbeat_network_error(consecutive_network_errors) {
+                        let _ = app_handle.emit(
+                            "synd-error",
+                            "Server di coordinamento momentaneamente non raggiungibile.".to_string(),
+                        );
+                    }
                 }
             }
         }
@@ -3939,6 +3972,9 @@ fn main() {
 
     let app_state = AppState {
         http_client: reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(15))
             .build()
             .expect("Impossibile inizializzare il client HTTP reqwest"),
         is_sharing: Arc::new(AtomicBool::new(false)),
@@ -4338,6 +4374,16 @@ bad line without vram, NaN
             Some((String::new(), true))
         );
         assert_eq!(extract_openai_sse_delta(": keepalive").unwrap(), None);
+    }
+
+    #[test]
+    fn suppresses_transient_heartbeat_network_errors_until_consecutive_threshold() {
+        assert!(!should_emit_heartbeat_network_error(1));
+        assert!(!should_emit_heartbeat_network_error(2));
+        assert!(should_emit_heartbeat_network_error(3));
+        assert!(!should_emit_heartbeat_network_error(4));
+        assert!(!should_emit_heartbeat_network_error(8));
+        assert!(should_emit_heartbeat_network_error(9));
     }
 }
 
