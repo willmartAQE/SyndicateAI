@@ -58,6 +58,7 @@ import {
   createGitCheckpoint,
   createProjectDirectory,
   deleteProjectFile,
+  ensureOllamaRunning,
   exportProjectDataset,
   fetchLeaderboardFromServer,
   generateCode,
@@ -1022,7 +1023,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
 
     try {
-      const status = await checkOllamaStatus(ollamaUrl);
+      let status = await checkOllamaStatus(ollamaUrl);
+      if (!status.running) {
+        const now = Date.now();
+        const prevAutoStart =
+          typeof globalThis !== 'undefined'
+            ? Number((globalThis as Record<string, unknown>).__syndLastOllamaAutoStartAt || 0)
+            : 0;
+        if (now - prevAutoStart >= 60_000) {
+          if (typeof globalThis !== 'undefined') {
+            (globalThis as Record<string, unknown>).__syndLastOllamaAutoStartAt = now;
+          }
+          status = await ensureOllamaRunning(ollamaUrl).catch(() => status);
+        }
+      }
       if (status.running) {
         const availableModels = await listModels(ollamaUrl).catch(() => []);
         if (silent) {
@@ -4039,12 +4053,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : 6144;
       const execMaxCtx =
         shouldUseP2PExec && !hasProTierWorker
-          ? 6144
+          ? 12288
           : !shouldUseP2PExec && isLocalCpuOnly
             ? 6144
             : 16384;
       const localSafeCtx = isLocalCpuOnly ? 6144 : 12288;
       const localSafeTokens = isLocalCpuOnly ? 3072 : 4096;
+
+      const trimPromptToFitCtx = (
+        rawPrompt: string,
+        sysPrompt: string,
+        targetCtx: number
+      ): string => {
+        const maxPromptChars = Math.max(3000, Math.floor(targetCtx * 2.3) - sysPrompt.length);
+        if (rawPrompt.length <= maxPromptChars) {
+          return rawPrompt;
+        }
+        const headBudget = Math.floor(maxPromptChars * 0.6);
+        const tailBudget = Math.max(1200, maxPromptChars - headBudget - 120);
+        return `${rawPrompt.slice(0, headBudget)}\n\n... [contesto intermedio compresso per rientrare nella finestra di contesto ${targetCtx} token] ...\n\n${rawPrompt.slice(-tailBudget)}`;
+      };
 
       const runExecutionModel = async (params: {
         sessionTag: string;
@@ -4055,12 +4083,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }): Promise<string> => {
         if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
           const requestedP2pCtx = Math.min(params.numCtx, execMaxCtx);
+          const fittedPrompt = trimPromptToFitCtx(
+            params.promptText,
+            systemPrompt,
+            requestedP2pCtx
+          );
           try {
             const remoteRes = await dispatchRemoteWithRetry({
               sessionId: `agent-${params.sessionTag}-${Date.now()}`,
               requesterNodeId: nodeId,
               authToken,
-              prompt: params.promptText,
+              prompt: fittedPrompt,
               model: selectedModel,
               language,
               systemOverride: systemPrompt,
@@ -4079,25 +4112,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const errMsg =
               remoteExecErr instanceof Error ? remoteExecErr.message : String(remoteExecErr ?? '');
             const isCancelled = /annullat|cancel|abort/i.test(errMsg);
+            const isContextLenErr = /context length|longer than the context/i.test(errMsg);
             if (!isCancelled) {
-              const compactCtx = requestedP2pCtx > 4096 ? 4096 : 3072;
+              const retryCtx = isContextLenErr
+                ? Math.min(16384, Math.max(requestedP2pCtx + 2048, 8192))
+                : requestedP2pCtx > 4096
+                  ? 4096
+                  : 3072;
+              const retryPromptBudgetCtx = isContextLenErr
+                ? Math.min(requestedP2pCtx, 4096)
+                : retryCtx;
+              const retryPrompt = trimPromptToFitCtx(
+                params.promptText,
+                systemPrompt,
+                retryPromptBudgetCtx
+              );
               const compactMaxTokens = Math.min(
                 execMaxTokens,
-                requestedP2pCtx > 4096 ? 3072 : 2560
+                retryCtx >= 8192 ? 4096 : retryCtx > 4096 ? 3072 : 2560
               );
-              await new Promise((resolve) => setTimeout(resolve, 1500));
+              await new Promise((resolve) => setTimeout(resolve, isContextLenErr ? 300 : 1500));
               try {
                 const compactRes = await dispatchRemoteWithRetry({
                   sessionId: `agent-${params.sessionTag}-compact-${Date.now()}`,
                   requesterNodeId: nodeId,
                   authToken,
-                  prompt: params.promptText,
+                  prompt: retryPrompt,
                   model: selectedModel,
                   language,
                   systemOverride: systemPrompt,
                   temperature: 0.1,
                   maxTokens: compactMaxTokens,
-                  numCtx: compactCtx,
+                  numCtx: retryCtx,
                   phase: params.phase,
                   hasAlternativeWorker: eligibleWorkers.length > 1,
                   modelStrategy: 'best-fit',
@@ -4116,15 +4162,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 get().hardwareSpecs,
                 selectedModel
               );
+              const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
               return generateCode({
-                prompt: params.promptText,
+                prompt: trimPromptToFitCtx(params.promptText, systemPrompt, targetLocalCtx),
                 model: execModel,
                 ollamaUrl,
                 language,
                 systemOverride: systemPrompt,
                 temperature: 0.1,
                 maxTokens: localSafeTokens,
-                numCtx: Math.min(params.numCtx, localSafeCtx),
+                numCtx: targetLocalCtx,
                 emitStream: params.emitStream,
               });
             }
@@ -4136,15 +4183,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           get().hardwareSpecs,
           selectedModel
         );
+        const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
         return generateCode({
-          prompt: params.promptText,
+          prompt: trimPromptToFitCtx(params.promptText, systemPrompt, targetLocalCtx),
           model: execModel,
           ollamaUrl,
           language,
           systemOverride: systemPrompt,
           temperature: 0.1,
           maxTokens: localSafeTokens,
-          numCtx: Math.min(params.numCtx, localSafeCtx),
+          numCtx: targetLocalCtx,
           emitStream: params.emitStream,
         });
       };

@@ -118,7 +118,7 @@ function pickPromptExamplePaths(
   if (isDocTask) {
     return {
       isDocTask: true,
-      examplePath: 'outline.md',
+      examplePath: 'chapters/01_intro.md',
       readExamplePath: 'outline.md',
       mkdirExamplePath: 'chapters',
       cmdExample: 'python3 -m py_compile build_pdf.py',
@@ -157,7 +157,10 @@ export function compressPromptContextForRag(context: ProjectContextPayload): str
     for (const mf of context.mainFiles.slice(0, 4)) {
       const cap = Math.min(1200, Math.max(0, 4000 - used));
       if (cap < 200) break;
-      const body = mf.content.length > cap ? `${mf.content.slice(0, cap)}\n... [truncated]` : mf.content;
+      const body =
+        mf.content.length > cap
+          ? `${mf.content.slice(0, cap).replace(/[\uD800-\uDBFF]$/, '')}\n... [truncated]`
+          : mf.content;
       picked.push(`--- ${mf.path} ---\n${body}`);
       used += body.length;
     }
@@ -215,13 +218,15 @@ export function buildAgentPlanPrompt(
       ? [
           '',
           '=== DOCUMENT / BOOK MODE GUIDANCE ===',
-          'This is a book/manual/document authoring task. Unless the user explicitly asked for HTML/web, plan Markdown files (e.g. `outline.md`, `chapters/01_...md`, etc.) and Python scripts (`build_pdf.py`) if PDF export is requested — NEVER plan or edit `.html` or `.css` files (ignore any leftover `.html` placeholder file on disk)!',
+          'This is a book/manual/document authoring task. Unless the user explicitly asked for HTML/web, plan Markdown chapter files (e.g. `chapters/01_...md`) and Python scripts (`build_pdf.py`) if PDF export is requested — NEVER plan or edit `.html` or `.css` files (ignore any leftover `.html` placeholder file on disk)!',
+          'CRITICAL: Treat `outline.md`, `README.md`, and any existing index/spec/guide file as READ-ONLY references! NEVER include `outline.md` (or any other reference file) in "files" to modify unless the user EXPLICITLY asks to edit/add/update the outline itself.',
         ]
       : []),
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — FAST STRICT JSON ONLY) ===',
     `Output ONLY ONE valid \`\`\`json ... \`\`\` block (NO intro text, NO markdown headings, NO prose outside JSON, NO code yet).`,
     `Set "explanation" in ${replyLang} to ONE short sentence stating ONLY what will be changed (do NOT describe implementation details).`,
+    'Include in "files" ONLY the minimal target file(s) that strictly need to be created or modified for this request — NEVER list read-only reference files.',
     'NEVER put ".git" or duplicate entries in "files", and NEVER put "git add"/"git commit" in "commands". Only valid JSON matching this schema:',
     '```json',
     '{',

@@ -63,6 +63,33 @@ function detectBrowserRepetitiveLoop(text: string): number | null {
 }
 
 /**
+ * Rimuove eventuali UTF-16 lone surrogates (es. emoji troncate a meta' da `.slice()`)
+ * che in JSON producono `\ud83d` isolati rifiutati da `serde_json` lato Rust con
+ * "unexpected end of hex escape".
+ */
+export function sanitizeUtf16ForJson(text: string): string {
+  if (!text || !/[\uD800-\uDFFF]/.test(text)) {
+    return text;
+  }
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i += 1;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // lone low surrogate: salta
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+/**
  * Controlla lo stato di Ollama (via Tauri Rust o fetch diretto in browser).
  */
 export async function checkOllamaStatus(
@@ -139,6 +166,24 @@ export async function checkOllamaStatus(
       error: 'Ollama non rilevato in locale. Assicurati che sia installato e avviato.',
     };
   }
+}
+
+/**
+ * Avvia automaticamente `ollama serve` in background (solo in runtime Tauri e su endpoint locale)
+ * se il demone non risponde, attendendo fino a ~8s che diventi operativo.
+ */
+export async function ensureOllamaRunning(
+  ollamaUrl: string,
+  engineApiKey?: string
+): Promise<OllamaStatus> {
+  const resolvedKey = engineApiKey?.trim() || runtimeEngineApiKey || null;
+  if (isTauriRuntime()) {
+    return invoke<OllamaStatus>('ensure_ollama_running', {
+      ollamaUrl,
+      engineApiKey: resolvedKey,
+    });
+  }
+  return checkOllamaStatus(ollamaUrl, engineApiKey);
 }
 
 /**
@@ -290,11 +335,11 @@ export async function executeWorkerTask(
   if (isTauriRuntime()) {
     return invoke<WorkerJobResult>('execute_worker_task', {
       jobId,
-      prompt,
+      prompt: sanitizeUtf16ForJson(prompt),
       model,
       ollamaUrl,
       language,
-      systemOverride,
+      systemOverride: systemOverride ? sanitizeUtf16ForJson(systemOverride) : systemOverride,
       temperature,
       maxTokens,
       numCtx: resolvedNumCtx,
@@ -507,11 +552,11 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
 
   if (isTauriRuntime()) {
     return invoke<string>('generate_code', {
-      prompt,
+      prompt: sanitizeUtf16ForJson(prompt),
       model,
       ollamaUrl,
       language,
-      systemOverride,
+      systemOverride: systemOverride ? sanitizeUtf16ForJson(systemOverride) : systemOverride,
       temperature,
       maxTokens,
       numCtx: numCtx ?? null,

@@ -1148,6 +1148,80 @@ async fn check_ollama_status(
     })
 }
 
+fn is_local_engine_endpoint(endpoint: &str) -> bool {
+    let lower = endpoint.trim().to_ascii_lowercase();
+    lower.starts_with("http://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("https://127.0.0.1")
+}
+
+fn spawn_local_ollama_serve() -> bool {
+    let mut candidates: Vec<String> = vec!["ollama".to_string()];
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push("/usr/local/bin/ollama".to_string());
+        candidates.push("/opt/homebrew/bin/ollama".to_string());
+        candidates.push("/Applications/Ollama.app/Contents/Resources/ollama".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        candidates.push("/usr/local/bin/ollama".to_string());
+        candidates.push("/usr/bin/ollama".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            candidates.push(format!("{}\\Programs\\Ollama\\ollama.exe", local_app_data));
+        }
+    }
+
+    for bin in candidates {
+        if let Ok(_child) = silent_command(&bin)
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Avvia automaticamente `ollama serve` in background se l'endpoint e' locale e non risponde,
+/// attendendo fino a ~8 secondi che il demone diventi operativo (workerReady=true).
+#[tauri::command]
+async fn ensure_ollama_running(
+    state: State<'_, AppState>,
+    ollama_url: Option<String>,
+    engine_api_key: Option<String>,
+) -> Result<OllamaStatus, String> {
+    let initial = check_ollama_status(state.clone(), ollama_url.clone(), engine_api_key.clone()).await?;
+    if initial.running || !is_local_engine_endpoint(&initial.endpoint) {
+        return Ok(initial);
+    }
+
+    if !spawn_local_ollama_serve() {
+        return Ok(initial);
+    }
+
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(status) =
+            check_ollama_status(state.clone(), ollama_url.clone(), engine_api_key.clone()).await
+        {
+            if status.running {
+                return Ok(status);
+            }
+        }
+    }
+
+    check_ollama_status(state, ollama_url, engine_api_key).await
+}
+
 /// Elenca i modelli disponibili su Ollama (/api/tags) oppure su backend OpenAI (/v1/models).
 #[tauri::command]
 async fn list_models(
@@ -1832,13 +1906,20 @@ async fn execute_worker_task(
         let status = initial_response.status();
         let err_body = initial_response.text().await.unwrap_or_default();
         let lower_err = err_body.to_ascii_lowercase();
+        let is_context_length_err =
+            lower_err.contains("context length") || lower_err.contains("longer than the context");
         let can_recover_oom_or_think = status.as_u16() == 500
             || lower_err.contains("think")
             || lower_err.contains("memory")
             || lower_err.contains("cuda")
             || lower_err.contains("alloc");
-        if can_recover_oom_or_think {
-            let safe_ctx = resolved_worker_ctx.min(4096);
+        if is_context_length_err || can_recover_oom_or_think {
+            let safe_ctx = if is_context_length_err {
+                let est_tokens = ((prompt.len() + system_prompt.len()) / 2) as u32 + 2048;
+                est_tokens.clamp(resolved_worker_ctx.saturating_add(2048), 24576)
+            } else {
+                resolved_worker_ctx.min(4096)
+            };
             let safe_body = build_ollama_generate_body_with_opts(
                 &target_model,
                 &prompt,
@@ -4085,6 +4166,7 @@ fn main() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             check_ollama_status,
+            ensure_ollama_running,
             list_models,
             generate_code,
             cancel_generation,

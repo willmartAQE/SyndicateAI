@@ -23,6 +23,7 @@ import {
   cancelTrainingJob,
   cancelWorkerJob,
   executeWorkerTask,
+  sanitizeUtf16ForJson,
   executeWorkerTrainingJob,
   subscribeTrainerEvents,
   WorkerJobChunkPayload,
@@ -646,10 +647,14 @@ class SyndNetworkClient {
 
     const useE2e = isE2eCryptoAvailable();
     const e2eKeyPair = useE2e ? await generateEphemeralE2eKeyPair() : undefined;
+    const cleanPrompt = sanitizeUtf16ForJson(options.prompt);
+    const cleanSystemOverride = options.systemOverride
+      ? sanitizeUtf16ForJson(options.systemOverride)
+      : options.systemOverride;
     const sealedPayload: SealedTaskPayload = {
-      prompt: options.prompt,
+      prompt: cleanPrompt,
       language: options.language,
-      systemOverride: options.systemOverride,
+      systemOverride: cleanSystemOverride,
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       numCtx: options.numCtx,
