@@ -405,10 +405,20 @@ fn estimate_model_layer_footprint(model_name: &str) -> (u32, f64) {
 
 /// Calcola dinamicamente quanti layer caricare in GPU:
 /// `num_gpu = (VRAM_libera_GB - 1.0_GB_sicurezza) / dimensione_layer_GB`
+#[allow(dead_code)]
 fn compute_optimal_num_gpu(
     free_vram_gb: f64,
     model_name: &str,
     gpu_name: Option<&str>,
+) -> Option<u32> {
+    compute_optimal_num_gpu_for_ctx(free_vram_gb, model_name, gpu_name, 4096)
+}
+
+fn compute_optimal_num_gpu_for_ctx(
+    free_vram_gb: f64,
+    model_name: &str,
+    gpu_name: Option<&str>,
+    num_ctx: u32,
 ) -> Option<u32> {
     if gpu_name.is_none() || !free_vram_gb.is_finite() || free_vram_gb <= 0.0 {
         return None;
@@ -417,7 +427,14 @@ fn compute_optimal_num_gpu(
     if layer_gb <= 0.0 {
         return None;
     }
-    let usable_gb = (free_vram_gb - 1.0).max(0.0);
+    let reserve_gb = if num_ctx >= 12288 {
+        2.25
+    } else if num_ctx >= 6144 {
+        1.75
+    } else {
+        1.0
+    };
+    let usable_gb = (free_vram_gb - reserve_gb).max(0.0);
     let computed = (usable_gb / layer_gb).floor() as u32;
     Some(computed.min(total_layers))
 }
@@ -458,7 +475,7 @@ fn detect_live_free_vram_gb(ram_gb: f64) -> (Option<String>, f64) {
     (gpu_name, total_vram_gb)
 }
 
-fn build_ollama_generate_body(
+fn build_ollama_generate_body_with_opts(
     target_model: &str,
     prompt: &str,
     system_prompt: &str,
@@ -466,11 +483,17 @@ fn build_ollama_generate_body(
     max_tokens: u32,
     num_ctx: u32,
     images: Option<&[String]>,
+    include_num_gpu: bool,
+    disable_thinking: bool,
 ) -> serde_json::Value {
     let ram_gb = system_ram_gb();
     let keep_alive = recommended_ollama_keep_alive(ram_gb);
-    let (gpu_name, free_vram_gb) = detect_live_free_vram_gb(ram_gb);
-    let num_gpu = compute_optimal_num_gpu(free_vram_gb, target_model, gpu_name.as_deref());
+    let num_gpu = if include_num_gpu {
+        let (gpu_name, free_vram_gb) = detect_live_free_vram_gb(ram_gb);
+        compute_optimal_num_gpu_for_ctx(free_vram_gb, target_model, gpu_name.as_deref(), num_ctx)
+    } else {
+        None
+    };
 
     let repeat_penalty = if temperature <= 0.15 { 1.02 } else { 1.05 };
     let mut options = serde_json::json!({
@@ -490,10 +513,14 @@ fn build_ollama_generate_body(
         "prompt": prompt,
         "system": system_prompt,
         "stream": true,
-        "think": false,
         "keep_alive": keep_alive,
         "options": options
     });
+    if disable_thinking {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("think".to_string(), serde_json::json!(false));
+        }
+    }
 
     if let (Some(imgs), Some(body_obj)) = (images, body.as_object_mut()) {
         if !imgs.is_empty() {
@@ -502,6 +529,31 @@ fn build_ollama_generate_body(
     }
 
     body
+}
+
+fn build_ollama_generate_body(
+    target_model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    temperature: f64,
+    max_tokens: u32,
+    num_ctx: u32,
+    images: Option<&[String]>,
+) -> serde_json::Value {
+    // Lascia allo scheduler nativo di Ollama la gestione di num_gpu/VRAM:
+    // forzare num_gpu da `nvidia-smi memory.free` mentre il modello e' gia' in VRAM
+    // causa falsi cali di memoria libera e reload/OOM tra richieste consecutive (Fase 1 -> Fase 2).
+    build_ollama_generate_body_with_opts(
+        target_model,
+        prompt,
+        system_prompt,
+        temperature,
+        max_tokens,
+        num_ctx,
+        images,
+        false,
+        true,
+    )
 }
 
 /// Ritorna true solo se il testo contiene codice o testo utile fuori da semplici recinzioni ``` vuote.
@@ -1764,7 +1816,7 @@ async fn execute_worker_task(
         )
     };
 
-    let response = apply_optional_bearer(
+    let initial_response = apply_optional_bearer(
         state.http_client.post(&url).json(&body),
         if backend == "openai" {
             engine_api_key.as_deref()
@@ -1774,13 +1826,53 @@ async fn execute_worker_task(
     )
     .send()
     .await
-    .map_err(|_| "Engine locale del worker non raggiungibile.".to_string())?;
+    .map_err(|e| format!("Engine locale del worker non raggiungibile: {}", e))?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let err_body = response.text().await.unwrap_or_default();
+    let response = if !initial_response.status().is_success() && backend == "ollama" {
+        let status = initial_response.status();
+        let err_body = initial_response.text().await.unwrap_or_default();
+        let lower_err = err_body.to_ascii_lowercase();
+        let can_recover_oom_or_think = status.as_u16() == 500
+            || lower_err.contains("think")
+            || lower_err.contains("memory")
+            || lower_err.contains("cuda")
+            || lower_err.contains("alloc");
+        if can_recover_oom_or_think {
+            let safe_ctx = resolved_worker_ctx.min(4096);
+            let safe_body = build_ollama_generate_body_with_opts(
+                &target_model,
+                &prompt,
+                &system_prompt,
+                resolved_temp,
+                resolved_max_tokens.min(4096),
+                safe_ctx,
+                images.as_deref(),
+                false,
+                !lower_err.contains("think"),
+            );
+            let retry_resp = state
+                .http_client
+                .post(&url)
+                .json(&safe_body)
+                .send()
+                .await
+                .map_err(|e| format!("Engine locale del worker non raggiungibile (retry): {}", e))?;
+            if !retry_resp.status().is_success() {
+                let r_status = retry_resp.status();
+                let r_body = retry_resp.text().await.unwrap_or_default();
+                return Err(friendly_ollama_http_error(r_status, &r_body, &target_model, true));
+            }
+            retry_resp
+        } else {
+            return Err(friendly_ollama_http_error(status, &err_body, &target_model, true));
+        }
+    } else if !initial_response.status().is_success() {
+        let status = initial_response.status();
+        let err_body = initial_response.text().await.unwrap_or_default();
         return Err(friendly_ollama_http_error(status, &err_body, &target_model, true));
-    }
+    } else {
+        initial_response
+    };
 
     let mut stream = response.bytes_stream();
     let mut line_buffer = String::new();
@@ -4384,6 +4476,11 @@ bad line without vram, NaN
         assert!(!should_emit_heartbeat_network_error(4));
         assert!(!should_emit_heartbeat_network_error(8));
         assert!(should_emit_heartbeat_network_error(9));
+
+        // Verifica margine KV cache crescente su contesti lunghi
+        let layers_4k = compute_optimal_num_gpu_for_ctx(6.0, "qwen2.5-coder:7b", Some("RTX 5060"), 4096).unwrap();
+        let layers_16k = compute_optimal_num_gpu_for_ctx(6.0, "qwen2.5-coder:7b", Some("RTX 5060"), 16384).unwrap();
+        assert!(layers_16k < layers_4k);
     }
 }
 

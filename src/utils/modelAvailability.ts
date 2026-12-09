@@ -499,13 +499,17 @@ export function selectAgentP2pRoute(params: {
     return { routeViaP2P: true, eligibleWorkers: candidateWorkers };
   }
 
-  if (isLargeProject) {
-    const localSelf = leaderboard.find((w) => w.nodeId === requesterNodeId);
-    const localSpeed = localSelf
-      ? getEffectiveWorkerSpeed(localSelf)
-      : Math.max(0.5, localTflops * 6);
+  const localSelf = leaderboard.find((w) => w.nodeId === requesterNodeId);
+  const localSpeed = localSelf
+    ? getEffectiveWorkerSpeed(localSelf)
+    : Math.max(0.5, localTflops * 6);
+  const isSlowLocalNode = localSpeed < 8 || localTflops < 1.5;
+
+  if (isLargeProject || isSlowLocalNode) {
     const minOffloadTflops = Math.max(localTflops * 1.5, 1.5);
-    const minOffloadSpeed = Math.max(localSpeed * 1.5, 10);
+    const minOffloadSpeed = isSlowLocalNode
+      ? Math.max(localSpeed * 2.5, 12)
+      : Math.max(localSpeed * 1.5, 10);
     const fasterTierWorkers = candidateWorkers.filter(
       (w) =>
         (w.tier === 'S' ||

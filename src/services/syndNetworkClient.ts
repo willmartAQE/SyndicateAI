@@ -29,6 +29,12 @@ import {
 } from './tauriBridge';
 import { hasUsableCodeOrText } from '../utils/codeExtractor';
 
+function formatWorkerError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  return fallback;
+}
+
 export class TrainingCancelledError extends Error {
   constructor(message = 'Training remoto annullato.') {
     super(message);
@@ -1808,7 +1814,7 @@ class SyndNetworkClient {
       this.sendJson({
         type: 'worker-task-error',
         jobId,
-        error: err instanceof Error ? err.message : 'Errore esecuzione worker Ollama.',
+        error: formatWorkerError(err, 'Errore esecuzione worker Ollama.'),
       });
     } finally {
       window.clearInterval(workerHeartbeatTimer);
@@ -1996,7 +2002,7 @@ class SyndNetworkClient {
       this.sendJson({
         type: 'worker-training-error',
         jobId,
-        error: err instanceof Error ? err.message : 'Errore handshake E2E training.',
+        error: formatWorkerError(err, 'Errore handshake E2E training.'),
       });
     }
   }
@@ -2097,7 +2103,7 @@ class SyndNetworkClient {
         this.sendJson({
           type: 'worker-training-error',
           jobId,
-          error: err instanceof Error ? err.message : 'Errore training remoto sul worker.',
+          error: formatWorkerError(err, 'Errore training remoto sul worker.'),
         });
       }
     } finally {

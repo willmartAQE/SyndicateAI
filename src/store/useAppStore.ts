@@ -3928,8 +3928,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           .map((p) => ({ path: p, action: 'reference', summary: '' })),
       ];
 
+      const MAX_REFERENCE_FILE_CHARS = 1800;
+      const MAX_TOTAL_REFERENCE_CHARS = 6000;
+      let totalReferenceChars = 0;
+
       const originalContents = new Map<string, { existed: boolean; content: string }>();
-      const targetFiles = await Promise.all(
+      const rawTargetFiles = await Promise.all(
         allTargetDescriptors.map(async (f) => {
           if (f.action === 'create') {
             originalContents.set(f.path, { existed: false, content: '' });
@@ -3949,6 +3953,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         })
       );
+
+      const targetFiles = rawTargetFiles.reduce<
+        Array<{ path: string; action: string; currentContent?: string }>
+      >((acc, f) => {
+        if (f.action !== 'reference') {
+          acc.push(f);
+          return acc;
+        }
+        if (totalReferenceChars >= MAX_TOTAL_REFERENCE_CHARS || !f.currentContent) {
+          return acc;
+        }
+        const remaining = MAX_TOTAL_REFERENCE_CHARS - totalReferenceChars;
+        const limit = Math.min(MAX_REFERENCE_FILE_CHARS, remaining);
+        const clipped =
+          f.currentContent.length > limit
+            ? `${f.currentContent.slice(0, limit)}\n... [estratto di riferimento troncato]`
+            : f.currentContent;
+        totalReferenceChars += clipped.length;
+        acc.push({ ...f, currentContent: clipped });
+        return acc;
+      }, []);
 
       const planSummaryText = [
         plan.explanation,
@@ -3998,6 +4023,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       };
 
+      const hwSpecs = get().hardwareSpecs;
+      const isLocalCpuOnly =
+        !hwSpecs ||
+        (hwSpecs.gpuVramGb <= 2 &&
+          !(hwSpecs.os === 'macos' && hwSpecs.cpuModel.toLowerCase().includes('apple')));
+      const hasProTierWorker = eligibleWorkers.some(
+        (w) => w.tier === 'S' || w.tier === 'A'
+      );
+      const execMaxTokens =
+        shouldUseP2PExec && !hasProTierWorker
+          ? 4096
+          : !shouldUseP2PExec && isLocalCpuOnly
+            ? 3072
+            : 6144;
+      const execMaxCtx =
+        shouldUseP2PExec && !hasProTierWorker
+          ? 6144
+          : !shouldUseP2PExec && isLocalCpuOnly
+            ? 6144
+            : 16384;
+      const localSafeCtx = isLocalCpuOnly ? 6144 : 12288;
+      const localSafeTokens = isLocalCpuOnly ? 3072 : 4096;
+
       const runExecutionModel = async (params: {
         sessionTag: string;
         promptText: string;
@@ -4006,6 +4054,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         emitStream: boolean;
       }): Promise<string> => {
         if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
+          const requestedP2pCtx = Math.min(params.numCtx, execMaxCtx);
           try {
             const remoteRes = await dispatchRemoteWithRetry({
               sessionId: `agent-${params.sessionTag}-${Date.now()}`,
@@ -4016,8 +4065,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: systemPrompt,
               temperature: 0.1,
-              maxTokens: 6144,
-              numCtx: params.numCtx,
+              maxTokens: execMaxTokens,
+              numCtx: requestedP2pCtx,
               phase: params.phase,
               hasAlternativeWorker: eligibleWorkers.length > 1,
               modelStrategy: 'best-fit',
@@ -4027,6 +4076,40 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
             return remoteRes.fullResponse;
           } catch (remoteExecErr) {
+            const errMsg =
+              remoteExecErr instanceof Error ? remoteExecErr.message : String(remoteExecErr ?? '');
+            const isCancelled = /annullat|cancel|abort/i.test(errMsg);
+            if (!isCancelled) {
+              const compactCtx = requestedP2pCtx > 4096 ? 4096 : 3072;
+              const compactMaxTokens = Math.min(
+                execMaxTokens,
+                requestedP2pCtx > 4096 ? 3072 : 2560
+              );
+              await new Promise((resolve) => setTimeout(resolve, 1500));
+              try {
+                const compactRes = await dispatchRemoteWithRetry({
+                  sessionId: `agent-${params.sessionTag}-compact-${Date.now()}`,
+                  requesterNodeId: nodeId,
+                  authToken,
+                  prompt: params.promptText,
+                  model: selectedModel,
+                  language,
+                  systemOverride: systemPrompt,
+                  temperature: 0.1,
+                  maxTokens: compactMaxTokens,
+                  numCtx: compactCtx,
+                  phase: params.phase,
+                  hasAlternativeWorker: eligibleWorkers.length > 1,
+                  modelStrategy: 'best-fit',
+                  emitStream: params.emitStream,
+                  onChunk: params.emitStream ? (token) => get().appendStreamToken(token) : undefined,
+                });
+                totalCreditsCost += compactRes.settlement?.creditsTransferred || 0;
+                return compactRes.fullResponse;
+              } catch {
+                // Prosegue verso fallback locale o errore originale
+              }
+            }
             if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
               const execModel = resolveLocalBestFitModel(
                 models,
@@ -4040,8 +4123,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 language,
                 systemOverride: systemPrompt,
                 temperature: 0.1,
-                maxTokens: 6144,
-                numCtx: params.numCtx,
+                maxTokens: localSafeTokens,
+                numCtx: Math.min(params.numCtx, localSafeCtx),
                 emitStream: params.emitStream,
               });
             }
@@ -4060,8 +4143,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           language,
           systemOverride: systemPrompt,
           temperature: 0.1,
-          maxTokens: 6144,
-          numCtx: params.numCtx,
+          maxTokens: localSafeTokens,
+          numCtx: Math.min(params.numCtx, localSafeCtx),
           emitStream: params.emitStream,
         });
       };
@@ -4102,7 +4185,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
 
         const adaptiveExecCtx = Math.min(
-          16384,
+          execMaxCtx,
           Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
         );
 

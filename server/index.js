@@ -766,6 +766,15 @@ function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = '
   }
 
   const fitsSafe = usableModels.filter((m) => extractModelParamB(m) <= maxSafeParams);
+  if (
+    fitsSafe.length === 0 &&
+    Number(row?.ram_gb || 0) > 0 &&
+    Number(row?.ram_gb || 0) < 10 &&
+    Number(row?.gpu_vram_gb || 0) < 6 &&
+    usableModels.every((m) => extractModelParamB(m) > 4.5)
+  ) {
+    return null;
+  }
   const pool = fitsSafe.length > 0 ? fitsSafe : usableModels;
 
   const ranked = [...pool].sort((a, b) => {
