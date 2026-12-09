@@ -12,6 +12,7 @@ import {
   ChatMessage,
   CodeBlock,
   CommandOutputResult,
+  ContextIndexBadgeInfo,
   DatasetExampleInput,
   DatasetStats,
   DeepLoopLevel,
@@ -57,6 +58,8 @@ import {
   checkTrainerEnvironment,
   createGitCheckpoint,
   createProjectDirectory,
+  ctxSearch,
+  ctxStats,
   deleteProjectFile,
   ensureOllamaRunning,
   exportProjectDataset,
@@ -109,9 +112,11 @@ import {
   formatRecentAgentHistoryForPrompt,
 } from '../utils/agentPrompt';
 import {
+  applySurgicalEdits,
   parseAgentPlanResponse,
   parseAgentToolActions,
   sanitizeAgentCommands,
+  SurgicalEditBlock,
   validateFrontendProjectIntegrity,
 } from '../utils/agentActions';
 import {
@@ -162,7 +167,7 @@ const STORAGE_KEYS = {
   selectedModel: 'synd_ai_selected_model',
   language: 'synd_ai_language',
   theme: 'synd_ai_theme',
-  deepLoopLevel: 'synd_ai_deep_loop',
+  deepLoopLevel: 'synd_ai_audit_mode',
   routingMode: 'synd_ai_routing_mode',
   sharingEnabled: 'synd_ai_sharing_enabled',
   authToken: 'synd_ai_auth_token',
@@ -659,9 +664,9 @@ export function applyThemeToDocument(theme: ThemeMode) {
 }
 
 function readInitialDeepLoop(): DeepLoopLevel {
-  const saved = readStorage(STORAGE_KEYS.deepLoopLevel, 'eco');
+  const saved = readStorage(STORAGE_KEYS.deepLoopLevel, 'off');
   if (saved === 'off' || saved === 'eco' || saved === 'max') return saved;
-  return 'eco';
+  return 'off';
 }
 
 function readInitialRoutingMode(): RoutingMode {
@@ -3545,6 +3550,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           agentStatusText: `Running \`${rest}\`...`,
         });
         const cmdRes = await get().runAgentTerminalCommand(rest);
+        const cmdIdxInfo: ContextIndexBadgeInfo | undefined =
+          cmdRes?.compressed && (cmdRes.indexedChunks || 0) > 0
+            ? {
+                totalBytes: cmdRes.totalBytes || 0,
+                shownBytes: cmdRes.shownBytes || 0,
+                indexedChunks: cmdRes.indexedChunks || 0,
+                source: cmdRes.command,
+              }
+            : undefined;
         set((state) => ({
           agentIsBusy: false,
           agentStatusText: null,
@@ -3557,8 +3571,60 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? `✅ Command \`${rest}\` exited cleanly (0) in ${cmdRes.durationMs} ms.`
                 : `❌ Command \`${rest}\` failed (exit ${cmdRes?.exitCode ?? 1}).`,
               commandResult: cmdRes || undefined,
+              contextIndexInfo: cmdIdxInfo,
               timestamp: Date.now(),
               isError: !cmdRes?.success,
+            },
+          ],
+        }));
+        return;
+      }
+
+      if (cmd === '/ctx-search' || cmd === '/ctx') {
+        const cleanQuery = rest.replace(/^["']|["']$/g, '').trim();
+        if (!cleanQuery) {
+          const stats = await ctxStats().catch(() => null);
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-ctxstats-${Date.now()}`,
+                role: 'assistant',
+                content: stats
+                  ? language === 'en'
+                    ? `📦 **Context Index**\n- Indexed source bytes: **${(stats.totalIndexedBytes / 1024).toFixed(1)} KB** (${stats.entryCount} entries, ${stats.chunkCount} chunks)\n- Index disk size: **${(stats.indexDiskBytes / 1024).toFixed(1)} KB**\n- Usage: \`/ctx-search <query>\``
+                    : `📦 **Context Index**\n- Dati indicizzati: **${(stats.totalIndexedBytes / 1024).toFixed(1)} KB** (${stats.entryCount} sorgenti, ${stats.chunkCount} chunk)\n- Dimensione su disco: **${(stats.indexDiskBytes / 1024).toFixed(1)} KB**\n- Uso: \`/ctx-search <query>\``
+                  : language === 'en'
+                    ? 'Usage: `/ctx-search <query>`'
+                    : 'Uso: `/ctx-search <query>`',
+                timestamp: Date.now(),
+              },
+            ],
+          }));
+          return;
+        }
+        const hits = await ctxSearch({ query: cleanQuery, scope: 'project', limit: 5 }).catch(
+          () => []
+        );
+        const body =
+          hits.length > 0
+            ? hits
+                .map(
+                  (h, i) =>
+                    `### ${i + 1}. \`${h.source}\` (L${h.startLine}-${h.endLine}, score ${h.score})\n\`\`\`text\n${h.snippet}\n\`\`\``
+                )
+                .join('\n\n')
+            : language === 'en'
+              ? `No matches found in Context Index for "${cleanQuery}".`
+              : `Nessun risultato trovato nel Context Index per "${cleanQuery}".`;
+        set((state) => ({
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-ctxsearch-${Date.now()}`,
+              role: 'assistant',
+              content: `🔍 **Context Search:** \`${cleanQuery}\`\n\n${body}`,
+              timestamp: Date.now(),
             },
           ],
         }));
@@ -4021,6 +4087,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const readFilePaths = new Set<string>();
       const fetchedUrls = new Set<string>();
       const searchedQueries = new Set<string>();
+      const searchedCtxQueries = new Set<string>();
+      let latestContextIndexBadge: ContextIndexBadgeInfo | undefined;
       const pendingStatus: AgentPendingChange['status'] =
         agentPermissionMode === 'full-auto' ? 'accepted' : 'pending';
 
@@ -4035,6 +4103,80 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         } else {
           targetFiles.push({ path: relPath, action, currentContent: nextContent });
         }
+      };
+
+      const commitWriteToProject = async (
+        filePath: string,
+        nextContent: string,
+        pendingMap: Record<string, AgentPendingChange>,
+        touchedPathsOut?: string[]
+      ): Promise<boolean> => {
+        let orig = originalContents.get(filePath);
+        if (!orig) {
+          try {
+            const existing = await readProjectFile(filePath);
+            orig = { existed: true, content: existing.content };
+          } catch {
+            orig = { existed: false, content: '' };
+          }
+          originalContents.set(filePath, orig);
+        }
+        const prevRunContent = previousAttemptFileContents.get(filePath);
+        if (prevRunContent === nextContent) {
+          writtenFilesThisPlan.add(filePath);
+          return false;
+        }
+        previousAttemptFileContents.set(filePath, nextContent);
+        const writeRes = await writeProjectFile(filePath, nextContent);
+        upsertTargetFileContent(
+          writeRes.relativePath,
+          nextContent,
+          orig.existed ? 'modify' : 'create'
+        );
+        writtenFilesThisPlan.add(writeRes.relativePath);
+        if (!orig.existed || orig.content !== nextContent) {
+          if (touchedPathsOut) {
+            touchedPathsOut.push(writeRes.relativePath);
+          }
+          pendingMap[writeRes.relativePath] = {
+            path: writeRes.relativePath,
+            action: orig.existed ? 'modify' : 'create',
+            status: pendingStatus,
+            originalContent: orig.content,
+            proposedContent: nextContent,
+          };
+        }
+        return true;
+      };
+
+      const resolveSurgicalPatchContent = async (
+        filePath: string,
+        edits: SurgicalEditBlock[]
+      ): Promise<{ ok: boolean; nextContent: string; error?: string }> => {
+        let baseContent = previousAttemptFileContents.get(filePath);
+        if (baseContent === undefined) {
+          const loaded = await readProjectFile(filePath).catch(() => null);
+          if (!loaded) {
+            return {
+              ok: false,
+              nextContent: '',
+              error: `Cannot apply <<<SYND_EDIT>>> on non-existent file "${filePath}". Use <<<SYND_WRITE>>> instead.`,
+            };
+          }
+          baseContent = loaded.content;
+          if (!originalContents.has(filePath)) {
+            originalContents.set(filePath, { existed: true, content: loaded.content });
+          }
+        }
+        const patchRes = applySurgicalEdits(baseContent, edits);
+        if (patchRes.matchedCount === 0 || (!patchRes.ok && patchRes.unmatchedSearches.length > 0)) {
+          return {
+            ok: false,
+            nextContent: patchRes.nextContent,
+            error: `Surgical <<<SYND_EDIT>>> in "${filePath}" failed (${patchRes.matchedCount} matched). Unmatched SEARCH block: ${patchRes.unmatchedSearches[0] || ''}. Output either exact SEARCH lines or a full <<<SYND_WRITE>>>.`,
+          };
+        }
+        return { ok: true, nextContent: patchRes.nextContent };
       };
 
       const hwSpecs = get().hardwareSpecs;
@@ -4266,20 +4408,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               continue;
             }
             readFilePaths.add(readKey);
-            investigatedInPass = true;
             set({
               agentStatusText: `Reading \`${action.path}\`...`,
             });
             try {
               const readRes = await readProjectFile(action.path);
-              upsertTargetFileContent(readRes.relativePath, readRes.content, 'reference');
-              investigationNotesList.push(
-                `--- READ PROJECT FILE: ${readRes.relativePath} ---\n${readRes.content.slice(0, 6000)}`
+              const alreadyInPrompt = targetFiles.some(
+                (t) =>
+                  t.path === readRes.relativePath &&
+                  typeof t.currentContent === 'string' &&
+                  t.currentContent.length > 0 &&
+                  !t.currentContent.includes('... [estratto di riferimento troncato]')
               );
+              upsertTargetFileContent(readRes.relativePath, readRes.content, 'reference');
+              const readPayload = readRes.compressedSummary || readRes.content.slice(0, 6000);
+              if (readRes.compressed && (readRes.indexedChunks || 0) > 0) {
+                latestContextIndexBadge = {
+                  totalBytes: readRes.sizeBytes,
+                  shownBytes: readPayload.length,
+                  indexedChunks: readRes.indexedChunks || 0,
+                  source: readRes.relativePath,
+                };
+              }
+              investigationNotesList.push(
+                `--- READ PROJECT FILE: ${readRes.relativePath} ---\n${readPayload}`
+              );
+              if (!alreadyInPrompt) {
+                investigatedInPass = true;
+              }
             } catch (readErr) {
               investigationNotesList.push(
                 `--- READ PROJECT FILE: ${action.path} ---\nError: ${extractErrorMessage(readErr, 'File not found')}`
               );
+              investigatedInPass = true;
             }
           } else if (action.type === 'fetch_url') {
             const urlKey = action.url.trim();
@@ -4328,43 +4489,76 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 `Search query "${action.query}" returned no external results.`
               );
             }
+          } else if (action.type === 'ctx_search') {
+            const pendingQ = action.queries.filter((q) => {
+              const key = q.trim().toLowerCase();
+              if (!key || searchedCtxQueries.has(key)) return false;
+              searchedCtxQueries.add(key);
+              return true;
+            });
+            if (pendingQ.length === 0) {
+              continue;
+            }
+            investigatedInPass = true;
+            set({
+              agentStatusText:
+                language === 'en'
+                  ? `Searching context index (${pendingQ.join(', ')})...`
+                  : `Ricerca Context Index (${pendingQ.join(', ')})...`,
+            });
+            const hitBatches = await Promise.all(
+              pendingQ.map((q) =>
+                ctxSearch({ query: q, scope: 'project', limit: 4 })
+                  .then((hits) => ({ q, hits }))
+                  .catch(() => ({ q, hits: [] }))
+              )
+            );
+            for (const { q, hits } of hitBatches) {
+              if (hits.length > 0) {
+                const formatted = hits
+                  .map(
+                    (h) =>
+                      `[${h.source} L${h.startLine}-${h.endLine} (${h.chunkId})]\n${h.snippet}`
+                  )
+                  .join('\n\n');
+                investigationNotesList.push(
+                  `--- CONTEXT INDEX SEARCH "${q}" ---\n${formatted}`
+                );
+              } else {
+                investigationNotesList.push(
+                  `Context Index search "${q}" returned no matches.`
+                );
+              }
+            }
           } else if (action.type === 'create_directory') {
             await createProjectDirectory(action.path);
           } else if (action.type === 'write_file') {
-            let orig = originalContents.get(action.path);
-            if (!orig) {
-              try {
-                const existing = await readProjectFile(action.path);
-                orig = { existed: true, content: existing.content };
-              } catch {
-                orig = { existed: false, content: '' };
-              }
-              originalContents.set(action.path, orig);
-            }
-            const prevRunContent = previousAttemptFileContents.get(action.path);
-            const didChangeThisAttempt = prevRunContent !== action.content;
-            if (didChangeThisAttempt) {
-              attemptChangedContent = true;
-              previousAttemptFileContents.set(action.path, action.content);
-              const writeRes = await writeProjectFile(action.path, action.content);
-              upsertTargetFileContent(
-                writeRes.relativePath,
+            if (
+              await commitWriteToProject(
+                action.path,
                 action.content,
-                orig.existed ? 'modify' : 'create'
-              );
-              writtenFilesThisPlan.add(writeRes.relativePath);
-              if (!orig.existed || orig.content !== action.content) {
-                passTouchedPaths.push(writeRes.relativePath);
-                nextPendingMap[writeRes.relativePath] = {
-                  path: writeRes.relativePath,
-                  action: orig.existed ? 'modify' : 'create',
-                  status: pendingStatus,
-                  originalContent: orig.content,
-                  proposedContent: action.content,
-                };
+                nextPendingMap,
+                passTouchedPaths
+              )
+            ) {
+              attemptChangedContent = true;
+            }
+          } else if (action.type === 'edit_file') {
+            const patchRes = await resolveSurgicalPatchContent(action.path, action.edits);
+            if (patchRes.ok) {
+              if (
+                await commitWriteToProject(
+                  action.path,
+                  patchRes.nextContent,
+                  nextPendingMap,
+                  passTouchedPaths
+                )
+              ) {
+                attemptChangedContent = true;
               }
             } else {
-              writtenFilesThisPlan.add(action.path);
+              lastCommandFailed = true;
+              previousError = patchRes.error;
             }
           } else if (action.type === 'delete_file') {
             let orig = originalContents.get(action.path);
@@ -4394,11 +4588,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         // Recovery mirato per file: se il modello ha saltato file pianificati o non ha emesso delimitatori validi,
         // esegue una generazione dedicata per ogni singolo file mancante (molto piu' affidabile sui modelli 3B-14B).
-        if (!investigatedInPass) {
+        if (!investigatedInPass || attempt >= 2) {
           const missingPlanned = plannedWriteTargets.filter(
             (pf) => !writtenFilesThisPlan.has(pf.path)
           );
-          if (missingPlanned.length > 0 && attempt <= 1) {
+          if (missingPlanned.length > 0 && (attempt <= 1 || writtenFilesThisPlan.size === 0)) {
             for (const pf of missingPlanned.slice(0, 5)) {
               set({
                 agentStreamingText: '',
@@ -4435,44 +4629,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
               if (singleRaw) {
                 const parsedSingle = parseAgentToolActions(singleRaw, [pf.path]);
-                const writeAct = parsedSingle.actions.find(
-                  (a): a is Extract<typeof a, { type: 'write_file' }> =>
-                    a.type === 'write_file'
+                const fileAct = parsedSingle.actions.find(
+                  (a): a is Extract<typeof a, { type: 'write_file' | 'edit_file' }> =>
+                    a.type === 'edit_file' || a.type === 'write_file'
                 );
-                if (writeAct) {
-                  let orig = originalContents.get(writeAct.path);
-                  if (!orig) {
-                    try {
-                      const existing = await readProjectFile(writeAct.path);
-                      orig = { existed: true, content: existing.content };
-                    } catch {
-                      orig = { existed: false, content: '' };
-                    }
-                    originalContents.set(writeAct.path, orig);
-                  }
-                  const prevRunSingle = previousAttemptFileContents.get(writeAct.path);
-                  if (prevRunSingle !== writeAct.content) {
+                if (fileAct?.type === 'write_file') {
+                  if (
+                    await commitWriteToProject(
+                      fileAct.path,
+                      fileAct.content,
+                      nextPendingMap,
+                      passTouchedPaths
+                    )
+                  ) {
                     attemptChangedContent = true;
-                    previousAttemptFileContents.set(writeAct.path, writeAct.content);
-                    const writeRes = await writeProjectFile(writeAct.path, writeAct.content);
-                    upsertTargetFileContent(
-                      writeRes.relativePath,
-                      writeAct.content,
-                      orig.existed ? 'modify' : 'create'
-                    );
-                    writtenFilesThisPlan.add(writeRes.relativePath);
-                    if (!orig.existed || orig.content !== writeAct.content) {
-                      passTouchedPaths.push(writeRes.relativePath);
-                      nextPendingMap[writeRes.relativePath] = {
-                        path: writeRes.relativePath,
-                        action: orig.existed ? 'modify' : 'create',
-                        status: pendingStatus,
-                        originalContent: orig.content,
-                        proposedContent: writeAct.content,
-                      };
-                    }
-                  } else {
-                    writtenFilesThisPlan.add(writeAct.path);
+                  }
+                } else if (fileAct?.type === 'edit_file') {
+                  const patchRes = await resolveSurgicalPatchContent(fileAct.path, fileAct.edits);
+                  if (
+                    patchRes.ok &&
+                    (await commitWriteToProject(
+                      fileAct.path,
+                      patchRes.nextContent,
+                      nextPendingMap,
+                      passTouchedPaths
+                    ))
+                  ) {
+                    attemptChangedContent = true;
                   }
                 }
               }
@@ -4614,10 +4797,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const res = await get().runAgentTerminalCommand(cmd);
             if (res) {
               executedCommands.push(res);
+              if (res.compressed && (res.indexedChunks || 0) > 0) {
+                latestContextIndexBadge = {
+                  totalBytes: res.totalBytes || 0,
+                  shownBytes: res.shownBytes || 0,
+                  indexedChunks: res.indexedChunks || 0,
+                  source: res.command,
+                };
+              }
               if (!res.success) {
                 lastCommandFailed = true;
-                previousError = `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
+                previousError = res.compressedSummary
+                  ? `Command \`${cmd}\` failed (exit ${res.exitCode}):\n${res.compressedSummary}`
+                  : `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
                 break;
+              } else if (res.compressedSummary) {
+                investigationNotesList.push(
+                  `--- TERMINAL OUTPUT (${cmd}, exit 0) ---\n${res.compressedSummary}`
+                );
               }
             }
           }
@@ -4753,25 +4950,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             let auditWrote = false;
             for (const act of auditActions) {
               if (act.type === 'write_file') {
-                let orig = originalContents.get(act.path);
-                if (!orig) {
-                  try {
-                    const existing = await readProjectFile(act.path);
-                    orig = { existed: true, content: existing.content };
-                  } catch {
-                    orig = { existed: false, content: '' };
-                  }
-                  originalContents.set(act.path, orig);
-                }
-                const wRes = await writeProjectFile(act.path, act.content);
+                await commitWriteToProject(act.path, act.content, nextPendingMap);
                 auditWrote = true;
-                nextPendingMap[wRes.relativePath] = {
-                  path: wRes.relativePath,
-                  action: orig.existed ? 'modify' : 'create',
-                  status: pendingStatus,
-                  originalContent: orig.content,
-                  proposedContent: act.content,
-                };
+              } else if (act.type === 'edit_file') {
+                const patchRes = await resolveSurgicalPatchContent(act.path, act.edits);
+                if (patchRes.ok) {
+                  await commitWriteToProject(act.path, patchRes.nextContent, nextPendingMap);
+                  auditWrote = true;
+                }
               }
             }
             if (auditWrote) {
@@ -4784,11 +4970,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 await get().selectAgentFile(tp);
               }
               await runParallelCpuValidation(updatedPaths).catch(() => null);
-              for (const act of auditActions) {
-                if (act.type === 'write_file') {
-                  upsertTargetFileContent(act.path, act.content);
-                }
-              }
             }
           }
         }
@@ -4802,7 +4983,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const zeroEffectFailure =
         writtenList.length === 0 &&
         executedCommands.length === 0 &&
-        plannedWriteTargets.length > 0;
+        plan.files.length > 0;
 
       updatePlanState({
         status: zeroEffectFailure ? 'error' : 'completed',
@@ -4834,6 +5015,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               totalCreditsCost > 0 ? ` • -${totalCreditsCost.toFixed(4)} SYND` : ''
             }`,
             commandResult: executedCommands[executedCommands.length - 1],
+            contextIndexInfo: latestContextIndexBadge,
             timestamp: Date.now(),
             isError: lastCommandFailed || zeroEffectFailure,
           },

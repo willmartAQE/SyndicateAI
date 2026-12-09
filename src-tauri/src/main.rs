@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
+mod context_index;
 mod external_links;
 mod rag;
 mod trainer;
@@ -4207,6 +4208,10 @@ fn main() {
             rag::query_project_rag,
             rag::get_rag_status,
             rag::clear_project_rag,
+            context_index::ctx_search,
+            context_index::ctx_stats,
+            context_index::ctx_clear,
+            context_index::ctx_index_text,
             trainer::check_trainer_environment,
             trainer::install_trainer_dependencies,
             trainer::get_project_dataset_stats,

@@ -115,6 +115,63 @@ pub struct ExternalLinkContent {
     pub truncated: bool,
     pub ok: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub total_bytes: usize,
+    #[serde(default)]
+    pub indexed_chunks: usize,
+}
+
+fn ok_link(
+    url: impl Into<String>,
+    resolved_url: impl Into<String>,
+    kind: impl Into<String>,
+    title: impl Into<String>,
+    raw_content: &str,
+) -> ExternalLinkContent {
+    let clean = raw_content.trim();
+    let total_bytes = clean.len();
+    let (content, truncated) = truncate_chars(clean, MAX_CONTENT_CHARS);
+    ExternalLinkContent {
+        url: url.into(),
+        resolved_url: resolved_url.into(),
+        kind: kind.into(),
+        title: title.into(),
+        content,
+        truncated,
+        ok: true,
+        error: None,
+        total_bytes,
+        indexed_chunks: 0,
+    }
+}
+
+fn apply_context_indexing_to_links(
+    root: Option<&std::path::Path>,
+    mut items: Vec<ExternalLinkContent>,
+) -> Vec<ExternalLinkContent> {
+    for item in &mut items {
+        if !item.ok || item.content.is_empty() {
+            continue;
+        }
+        let raw_len = item.content.len().max(item.total_bytes);
+        item.total_bytes = raw_len;
+        if item.content.len() >= crate::context_index::DEFAULT_COMPRESSION_THRESHOLD_BYTES {
+            let comp = crate::context_index::compress_and_index_output(
+                root,
+                &item.content,
+                &item.url,
+                "external-web",
+                &item.kind,
+                crate::context_index::DEFAULT_COMPRESSION_THRESHOLD_BYTES,
+            );
+            item.indexed_chunks = comp.indexed_chunks;
+            if comp.compressed && item.content.len() > 8192 {
+                item.content = comp.summary;
+                item.truncated = true;
+            }
+        }
+    }
+    items
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,17 +488,13 @@ async fn fetch_github_target(
         GitHubTarget::Blob { owner, repo, tail } => {
             let raw_url = format!("https://raw.githubusercontent.com/{}/{}/{}", owner, repo, tail);
             let raw_text = fetch_raw_text(client, &raw_url).await?;
-            let (content, truncated) = truncate_chars(raw_text.trim(), MAX_CONTENT_CHARS);
-            Ok(ExternalLinkContent {
-                url: original_url.to_string(),
-                resolved_url: raw_url,
-                kind: "github-file".to_string(),
-                title: format!("{}/{} — {}", owner, repo, tail),
-                content,
-                truncated,
-                ok: true,
-                error: None,
-            })
+            Ok(ok_link(
+                original_url,
+                raw_url,
+                "github-file",
+                format!("{}/{} — {}", owner, repo, tail),
+                &raw_text,
+            ))
         }
 
         GitHubTarget::Gist { gist_id } => {
@@ -463,17 +516,13 @@ async fn fetch_github_target(
                     parts.push(format!("--- File: {} ---\n{}", fname, body));
                 }
             }
-            let (content, truncated) = truncate_chars(&parts.join("\n\n"), MAX_CONTENT_CHARS);
-            Ok(ExternalLinkContent {
-                url: original_url.to_string(),
-                resolved_url: api_url,
-                kind: "github-gist".to_string(),
-                title: format!("GitHub Gist {}", gist_id),
-                content,
-                truncated,
-                ok: true,
-                error: None,
-            })
+            Ok(ok_link(
+                original_url,
+                api_url,
+                "github-gist",
+                format!("GitHub Gist {}", gist_id),
+                &parts.join("\n\n"),
+            ))
         }
 
         GitHubTarget::IssueOrPr {
@@ -500,17 +549,13 @@ async fn fetch_github_target(
                 .unwrap_or("")
                 .trim();
             let combined = format!("Title: {} [{}]\n\n{}", issue_title, state, body);
-            let (content, truncated) = truncate_chars(&combined, MAX_CONTENT_CHARS);
-            Ok(ExternalLinkContent {
-                url: original_url.to_string(),
-                resolved_url: api_url,
-                kind: "github-issue".to_string(),
-                title: format!("{}/{} #{}: {}", owner, repo, number, issue_title),
-                content,
-                truncated,
-                ok: true,
-                error: None,
-            })
+            Ok(ok_link(
+                original_url,
+                api_url,
+                "github-issue",
+                format!("{}/{} #{}: {}", owner, repo, number, issue_title),
+                &combined,
+            ))
         }
 
         GitHubTarget::Tree {
@@ -572,22 +617,18 @@ async fn fetch_github_target(
                 }
             }
 
-            let (content, truncated) = truncate_chars(&sections.join("\n\n"), MAX_CONTENT_CHARS);
-            Ok(ExternalLinkContent {
-                url: original_url.to_string(),
-                resolved_url: api_url,
-                kind: "github-tree".to_string(),
-                title: format!(
+            Ok(ok_link(
+                original_url,
+                api_url,
+                "github-tree",
+                format!(
                     "{}/{} ({})",
                     owner,
                     repo,
                     if sub_path.is_empty() { &branch } else { &sub_path }
                 ),
-                content,
-                truncated,
-                ok: true,
-                error: None,
-            })
+                &sections.join("\n\n"),
+            ))
         }
 
         GitHubTarget::Repo { owner, repo } => {
@@ -767,17 +808,13 @@ async fn fetch_github_target(
                 ));
             }
 
-            let (content, truncated) = truncate_chars(&sections.join("\n\n"), MAX_CONTENT_CHARS);
-            Ok(ExternalLinkContent {
-                url: original_url.to_string(),
-                resolved_url: repo_api,
-                kind: "github-repo".to_string(),
+            Ok(ok_link(
+                original_url,
+                repo_api,
+                "github-repo",
                 title,
-                content,
-                truncated,
-                ok: true,
-                error: None,
-            })
+                &sections.join("\n\n"),
+            ))
         }
     }
 }
@@ -1073,17 +1110,13 @@ async fn fetch_generic_url(client: &Client, url: &Url) -> Result<ExternalLinkCon
             .ok()
             .and_then(|v| serde_json::to_string_pretty(&v).ok())
             .unwrap_or(body);
-        let (content, truncated) = truncate_chars(formatted.trim(), MAX_CONTENT_CHARS);
-        return Ok(ExternalLinkContent {
-            url: url_str,
-            resolved_url: final_url,
-            kind: "json".to_string(),
-            title: url.host_str().unwrap_or("JSON API").to_string(),
-            content,
-            truncated,
-            ok: true,
-            error: None,
-        });
+        return Ok(ok_link(
+            url_str,
+            final_url,
+            "json",
+            url.host_str().unwrap_or("JSON API"),
+            &formatted,
+        ));
     }
 
     let looks_like_html = content_type.contains("text/html")
@@ -1093,21 +1126,12 @@ async fn fetch_generic_url(client: &Client, url: &Url) -> Result<ExternalLinkCon
 
     if looks_like_html {
         let (title, extracted) = extract_readable_html(&body);
-        let (content, truncated) = truncate_chars(extracted.trim(), MAX_CONTENT_CHARS);
-        return Ok(ExternalLinkContent {
-            url: url_str,
-            resolved_url: final_url,
-            kind: "webpage".to_string(),
-            title: if title.is_empty() {
-                url.host_str().unwrap_or("Webpage").to_string()
-            } else {
-                title
-            },
-            content,
-            truncated,
-            ok: true,
-            error: None,
-        });
+        let page_title = if title.is_empty() {
+            url.host_str().unwrap_or("Webpage").to_string()
+        } else {
+            title
+        };
+        return Ok(ok_link(url_str, final_url, "webpage", page_title, &extracted));
     }
 
     let kind = if url.path().to_ascii_lowercase().ends_with(".md")
@@ -1117,17 +1141,13 @@ async fn fetch_generic_url(client: &Client, url: &Url) -> Result<ExternalLinkCon
     } else {
         "text"
     };
-    let (content, truncated) = truncate_chars(body.trim(), MAX_CONTENT_CHARS);
-    Ok(ExternalLinkContent {
-        url: url_str,
-        resolved_url: final_url,
-        kind: kind.to_string(),
-        title: url.path_segments().and_then(|s| s.last()).filter(|s| !s.is_empty()).unwrap_or_else(|| url.host_str().unwrap_or("Document")).to_string(),
-        content,
-        truncated,
-        ok: true,
-        error: None,
-    })
+    let doc_title = url
+        .path_segments()
+        .and_then(|s| s.last())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| url.host_str().unwrap_or("Document"))
+        .to_string();
+    Ok(ok_link(url_str, final_url, kind, doc_title, &body))
 }
 
 async fn fetch_single_external_link(client: &Client, raw_url: &str) -> ExternalLinkContent {
@@ -1143,6 +1163,8 @@ async fn fetch_single_external_link(client: &Client, raw_url: &str) -> ExternalL
                 truncated: false,
                 ok: false,
                 error: Some(err),
+                total_bytes: 0,
+                indexed_chunks: 0,
             };
         }
     };
@@ -1187,13 +1209,19 @@ async fn fetch_single_external_link(client: &Client, raw_url: &str) -> ExternalL
             truncated: false,
             ok: false,
             error: Some(err),
+            total_bytes: 0,
+            indexed_chunks: 0,
         },
     }
 }
 
-/// Legge in parallelo fino a 4 link esterni (GitHub repo/blob/tree/gist/issue, JSON, Markdown o HTML).
+/// Legge in parallelo fino a 4 link esterni (GitHub repo/blob/tree/gist/issue, JSON, Markdown o HTML),
+/// indicizzando automaticamente nel Context Index i contenuti lunghi (>= 6 KB).
 #[tauri::command]
-pub async fn fetch_external_links(urls: Vec<String>) -> Result<Vec<ExternalLinkContent>, String> {
+pub async fn fetch_external_links(
+    state: tauri::State<'_, crate::AppState>,
+    urls: Vec<String>,
+) -> Result<Vec<ExternalLinkContent>, String> {
     let mut unique_urls = Vec::new();
     for raw in urls {
         let trimmed = raw.trim().to_string();
@@ -1210,11 +1238,12 @@ pub async fn fetch_external_links(urls: Vec<String>) -> Result<Vec<ExternalLinkC
     }
 
     let client = get_shared_http_client()?;
-
     let futures = unique_urls
         .iter()
         .map(|u| fetch_single_external_link(&client, u));
-    Ok(join_all(futures).await)
+    let items = join_all(futures).await;
+    let root = crate::agent::get_active_project_root(&state).ok();
+    Ok(apply_context_indexing_to_links(root.as_deref(), items))
 }
 
 pub fn extract_search_result_urls_from_ddg_html(html: &str) -> Vec<String> {
@@ -1300,6 +1329,7 @@ fn build_external_http_client() -> Result<Client, String> {
 /// Cerca documentazione API, librerie o repository GitHub pubblici e legge automaticamente i contenuti migliori.
 #[tauri::command]
 pub async fn search_external_context(
+    state: tauri::State<'_, crate::AppState>,
     queries: Vec<String>,
     include_github: Option<bool>,
 ) -> Result<Vec<ExternalLinkContent>, String> {
@@ -1372,7 +1402,9 @@ pub async fn search_external_context(
         .iter()
         .take(MAX_EXTERNAL_URLS)
         .map(|u| fetch_single_external_link(&client, u));
-    Ok(join_all(futures).await)
+    let items = join_all(futures).await;
+    let root = crate::agent::get_active_project_root(&state).ok();
+    Ok(apply_context_indexing_to_links(root.as_deref(), items))
 }
 
 #[cfg(test)]
@@ -1488,6 +1520,8 @@ mod tests {
             truncated: false,
             ok: true,
             error: None,
+            total_bytes: 5,
+            indexed_chunks: 0,
         };
         let err_item = ExternalLinkContent {
             ok: false,

@@ -275,6 +275,9 @@ export function formatExternalLinksContextBlock(
       `[Link ${idx + 1}] (${item.kind}) ${item.title}`,
       `URL: ${item.url}`,
       item.resolvedUrl !== item.url ? `Resolved: ${item.resolvedUrl}` : null,
+      item.indexedChunks && item.indexedChunks > 0
+        ? `Indexed: ${Math.max(1, Math.round((item.totalBytes || item.content.length) / 1024))} KB in ${item.indexedChunks} chunks (queryable via <<<SYND_CTX_SEARCH query="..." />>>)`
+        : null,
       item.content,
     ]
       .filter(Boolean)

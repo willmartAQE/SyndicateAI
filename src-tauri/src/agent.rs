@@ -181,6 +181,12 @@ pub struct ProjectFileContent {
     pub content: String,
     pub size_bytes: u64,
     pub line_count: usize,
+    #[serde(default)]
+    pub compressed: bool,
+    #[serde(default)]
+    pub indexed_chunks: usize,
+    #[serde(default)]
+    pub compressed_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +234,16 @@ pub struct CommandOutputResult {
     pub success: bool,
     pub duration_ms: u64,
     pub timestamp: u64,
+    #[serde(default)]
+    pub compressed: bool,
+    #[serde(default)]
+    pub total_bytes: usize,
+    #[serde(default)]
+    pub shown_bytes: usize,
+    #[serde(default)]
+    pub indexed_chunks: usize,
+    #[serde(default)]
+    pub compressed_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -923,6 +939,14 @@ pub fn read_file(state: State<'_, AppState>, path: String) -> Result<ProjectFile
     let content = String::from_utf8(bytes)
         .map_err(|_| format!("'{}' non è codificato in UTF-8 valido.", rel))?;
     let line_count = content.lines().count();
+    let compressed_meta = crate::context_index::compress_and_index_output(
+        Some(&project_root),
+        &content,
+        &rel,
+        "agent-read",
+        "file",
+        crate::context_index::DEFAULT_COMPRESSION_THRESHOLD_BYTES,
+    );
 
     Ok(ProjectFileContent {
         path: resolved.to_string_lossy().to_string(),
@@ -930,6 +954,13 @@ pub fn read_file(state: State<'_, AppState>, path: String) -> Result<ProjectFile
         content,
         size_bytes: meta.len(),
         line_count,
+        compressed: compressed_meta.compressed,
+        indexed_chunks: compressed_meta.indexed_chunks,
+        compressed_summary: if compressed_meta.compressed {
+            Some(compressed_meta.summary)
+        } else {
+            None
+        },
     })
 }
 
@@ -1224,15 +1255,41 @@ pub async fn run_terminal_command(
             .map_err(|e| format!("Errore lettura output '{}': {}", program, e))?;
 
         let exit_code = output.status.code().unwrap_or(-1);
+        let stdout_str = truncate_utf8(output.stdout);
+        let stderr_str = truncate_utf8(output.stderr);
+        let combined = if stderr_str.trim().is_empty() {
+            stdout_str.clone()
+        } else if stdout_str.trim().is_empty() {
+            format!("STDERR:\n{}", stderr_str)
+        } else {
+            format!("STDOUT:\n{}\n\nSTDERR:\n{}", stdout_str, stderr_str)
+        };
+        let comp = crate::context_index::compress_and_index_output(
+            Some(&work_path),
+            &combined,
+            &cmd_str,
+            "agent-terminal",
+            "terminal",
+            crate::context_index::DEFAULT_COMPRESSION_THRESHOLD_BYTES,
+        );
         Ok(CommandOutputResult {
             command: cmd_str,
             working_dir: work_dir_str,
-            stdout: truncate_utf8(output.stdout),
-            stderr: truncate_utf8(output.stderr),
+            stdout: stdout_str,
+            stderr: stderr_str,
             exit_code,
             success: output.status.success(),
             duration_ms: started.elapsed().as_millis() as u64,
             timestamp: current_epoch_ms(),
+            compressed: comp.compressed,
+            total_bytes: comp.total_bytes,
+            shown_bytes: comp.shown_bytes,
+            indexed_chunks: comp.indexed_chunks,
+            compressed_summary: if comp.compressed {
+                Some(comp.summary)
+            } else {
+                None
+            },
         })
     })
     .await

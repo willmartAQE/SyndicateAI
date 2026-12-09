@@ -1392,6 +1392,52 @@ export async function clearProjectRag(): Promise<void> {
   await invoke('clear_project_rag');
 }
 
+export async function ctxSearch(params: {
+  query: string;
+  scope?: 'project' | 'session' | 'all';
+  sessionId?: string;
+  limit?: number;
+}): Promise<import('../types').ContextSearchHit[]> {
+  if (!isTauriRuntime() || !params.query.trim()) {
+    return [];
+  }
+  return invoke<import('../types').ContextSearchHit[]>('ctx_search', {
+    query: params.query,
+    scope: params.scope ?? 'project',
+    sessionId: params.sessionId,
+    limit: params.limit ?? 6,
+  });
+}
+
+export async function ctxStats(): Promise<import('../types').ContextStats | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<import('../types').ContextStats>('ctx_stats');
+}
+
+export async function ctxClear(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('ctx_clear');
+}
+
+export async function ctxIndexText(params: {
+  content: string;
+  source: string;
+  sessionId?: string;
+  category?: string;
+  thresholdBytes?: number;
+}): Promise<import('../types').CompressedOutput | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<import('../types').CompressedOutput>('ctx_index_text', {
+    content: params.content,
+    source: params.source,
+    sessionId: params.sessionId,
+    category: params.category,
+    thresholdBytes: params.thresholdBytes,
+  });
+}
+
 export async function subscribeRagIndexProgress(
   onProgress: (progress: RagIndexProgress) => void
 ): Promise<UnlistenFn> {

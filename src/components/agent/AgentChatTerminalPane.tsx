@@ -12,9 +12,11 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Package,
   Paperclip,
   Play,
   Repeat,
+  Search,
   Send,
   Shield,
   Sparkles,
@@ -26,9 +28,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
-import { isTauriRuntime } from '../../services/tauriBridge';
+import { ctxClear, ctxSearch, ctxStats, isTauriRuntime } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
-import { ChatAttachment, DeepLoopLevel, RoutingMode } from '../../types';
+import {
+  ChatAttachment,
+  ContextSearchHit,
+  ContextStats,
+  DeepLoopLevel,
+  RoutingMode,
+} from '../../types';
 import {
   isVisionCapableModel,
   readChatAttachments,
@@ -161,6 +169,42 @@ export const AgentChatTerminalPane: React.FC = () => {
   const [attachWarnings, setAttachWarnings] = useState<string[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [ctxModalOpen, setCtxModalOpen] = useState(false);
+  const [ctxQueryInput, setCtxQueryInput] = useState('');
+  const [ctxSearchResults, setCtxSearchResults] = useState<ContextSearchHit[]>([]);
+  const [ctxStatsInfo, setCtxStatsInfo] = useState<ContextStats | null>(null);
+  const [ctxSearching, setCtxSearching] = useState(false);
+
+  const openCtxSearchModal = async (initialQuery = '') => {
+    setCtxModalOpen(true);
+    setCtxQueryInput(initialQuery);
+    const stats = await ctxStats().catch(() => null);
+    setCtxStatsInfo(stats);
+    if (initialQuery.trim()) {
+      setCtxSearching(true);
+      const hits = await ctxSearch({ query: initialQuery.trim(), scope: 'project', limit: 6 }).catch(
+        () => []
+      );
+      setCtxSearchResults(hits);
+      setCtxSearching(false);
+    } else {
+      setCtxSearchResults([]);
+    }
+  };
+
+  const runCtxModalSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const q = ctxQueryInput.trim();
+    if (!q) return;
+    setCtxSearching(true);
+    const [hits, stats] = await Promise.all([
+      ctxSearch({ query: q, scope: 'project', limit: 6 }).catch(() => []),
+      ctxStats().catch(() => null),
+    ]);
+    setCtxSearchResults(hits);
+    setCtxStatsInfo(stats);
+    setCtxSearching(false);
+  };
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -419,10 +463,10 @@ export const AgentChatTerminalPane: React.FC = () => {
     { value: 'swarm', label: tc.routingSwarm },
   ];
 
-  const loopLevels: Array<{ value: DeepLoopLevel; label: string }> = [
-    { value: 'off', label: tc.deepLoopOff },
-    { value: 'eco', label: tc.deepLoopEco },
-    { value: 'max', label: tc.deepLoopMax },
+  const isAuditEnabled = deepLoopLevel !== 'off';
+  const auditOptions: Array<{ value: DeepLoopLevel; active: boolean; label: string }> = [
+    { value: 'off', active: !isAuditEnabled, label: tc.deepLoopOff },
+    { value: 'eco', active: isAuditEnabled, label: tc.deepLoopEco },
   ];
 
   const readyWorkerCount = leaderboard.filter(
@@ -560,25 +604,24 @@ export const AgentChatTerminalPane: React.FC = () => {
 
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="inline-flex items-center gap-1" title={tc.deepLoopTooltip}>
-            <Repeat className="h-3 w-3 text-violet-400" />
+            <Repeat className={`h-3 w-3 ${isAuditEnabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <span className="text-[10px] text-slate-400">{tc.deepLoopLabel}</span>
             <div className="inline-flex rounded border border-slate-800 bg-slate-900 p-0.5 text-[10px]">
-              {loopLevels.map((lvl) => (
+              {auditOptions.map((opt) => (
                 <button
-                  key={lvl.value}
+                  key={opt.value}
                   type="button"
                   disabled={isBusy}
-                  onClick={() => setDeepLoopLevel(lvl.value)}
+                  onClick={() => setDeepLoopLevel(opt.value)}
                   className={`rounded px-1.5 py-0.5 font-semibold ${
-                    deepLoopLevel === lvl.value
-                      ? lvl.value === 'off'
+                    opt.active
+                      ? opt.value === 'off'
                         ? 'bg-slate-700 text-white'
-                        : lvl.value === 'eco'
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-violet-500 text-white'
+                        : 'bg-emerald-500 text-slate-950'
                       : 'text-slate-400 hover:text-slate-200'
                   } disabled:opacity-50`}
                 >
-                  {lvl.label}
+                  {opt.label}
                 </button>
               ))}
             </div>
@@ -839,7 +882,7 @@ export const AgentChatTerminalPane: React.FC = () => {
                 <p className="font-semibold text-cyan-300">{t.agentWelcomeTitle}</p>
                 <p className="mt-1 text-slate-400">{t.agentWelcomeBody}</p>
                 <div className="mt-2 flex flex-wrap gap-1">
-                  {['/context', '/run npm test', '/undo'].map((sc) => (
+                  {['/context', '/run npm test', '/ctx-search error', '/undo'].map((sc) => (
                     <button
                       key={sc}
                       type="button"
@@ -884,6 +927,25 @@ export const AgentChatTerminalPane: React.FC = () => {
                 <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
                   {renderInlineMarkdown(msg.content)}
                 </div>
+
+                {msg.contextIndexInfo && msg.contextIndexInfo.indexedChunks > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] text-cyan-200">
+                    <span className="inline-flex items-center gap-1.5 font-mono">
+                      <Package className="h-3 w-3 shrink-0 text-cyan-300" />
+                      {language === 'en'
+                        ? `Indexed ${(msg.contextIndexInfo.totalBytes / 1024).toFixed(1)} KB (${msg.contextIndexInfo.indexedChunks} chunks), showing ${msg.contextIndexInfo.shownBytes} B`
+                        : `Indicizzati ${(msg.contextIndexInfo.totalBytes / 1024).toFixed(1)} KB (${msg.contextIndexInfo.indexedChunks} chunk), mostrati ${msg.contextIndexInfo.shownBytes} B`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void openCtxSearchModal()}
+                      className="inline-flex items-center gap-1 rounded border border-cyan-400/50 bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                    >
+                      <Search className="h-2.5 w-2.5" />
+                      {language === 'en' ? 'Search index' : 'Cerca indice'}
+                    </button>
+                  </div>
+                )}
 
                 {msg.plan && (
                   <div className="mt-2 rounded border border-slate-800 bg-slate-900/90 p-2">
@@ -1207,6 +1269,120 @@ export const AgentChatTerminalPane: React.FC = () => {
           </div>
         </div>
       </form>
+
+      {ctxModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          onClick={() => setCtxModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-cyan-500/35 bg-slate-900 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Package className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-xs font-semibold text-slate-100">
+                  {language === 'en' ? 'Local Context Index Search' : 'Ricerca Context Index Locale'}
+                </h3>
+                {ctxStatsInfo && (
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                    {(ctxStatsInfo.totalIndexedBytes / 1024).toFixed(1)} KB •{' '}
+                    {ctxStatsInfo.chunkCount} chunks
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {ctxStatsInfo && ctxStatsInfo.chunkCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void ctxClear().then(async () => {
+                        setCtxSearchResults([]);
+                        setCtxStatsInfo(await ctxStats().catch(() => null));
+                      });
+                    }}
+                    title={language === 'en' ? 'Clear context index' : 'Svuota indice'}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCtxModalOpen(false)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => void runCtxModalSearch(e)}
+              className="flex items-center gap-2 border-b border-slate-800 px-3.5 py-2.5"
+            >
+              <input
+                type="text"
+                value={ctxQueryInput}
+                onChange={(e) => setCtxQueryInput(e.target.value)}
+                placeholder={
+                  language === 'en'
+                    ? 'Search logs, stacktraces, long files, fetched docs...'
+                    : 'Cerca in log, errori test, file lunghi o docs...'
+                }
+                autoFocus
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+              />
+              <button
+                type="submit"
+                disabled={ctxSearching || !ctxQueryInput.trim()}
+                className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-45"
+              >
+                {ctxSearching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
+                <span>{language === 'en' ? 'Search' : 'Cerca'}</span>
+              </button>
+            </form>
+
+            <div className="min-h-[160px] flex-1 space-y-2 overflow-y-auto p-3.5">
+              {ctxSearchResults.length === 0 ? (
+                <p className="text-center text-xs text-slate-400">
+                  {ctxSearching
+                    ? language === 'en'
+                      ? 'Searching...'
+                      : 'Ricerca in corso...'
+                    : language === 'en'
+                      ? 'Type keywords above (or run /ctx-search in chat) to query compressed outputs.'
+                      : 'Inserisci parole chiave sopra (o usa /ctx-search in chat) per interrogare gli output compressi.'}
+                </p>
+              ) : (
+                ctxSearchResults.map((hit) => (
+                  <div
+                    key={hit.chunkId}
+                    className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 text-[11px]"
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                      <span className="truncate font-mono font-semibold text-cyan-300">
+                        {hit.source} (L{hit.startLine}-{hit.endLine})
+                      </span>
+                      <span className="shrink-0 font-mono text-slate-400">
+                        score {hit.score}
+                      </span>
+                    </div>
+                    <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-200">
+                      {hit.snippet}
+                    </pre>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

@@ -19,9 +19,21 @@ export function formatRecentAgentHistoryForPrompt(
   );
   if (relevant.length === 0) return '';
 
+  const olderUserRules = relevant
+    .slice(0, Math.max(0, relevant.length - maxMessages))
+    .filter(
+      (m) =>
+        m.role === 'user' &&
+        /\b(?:almeno|sempre|mai|non\s+deve|obbligator|strictly|always|never|at\s+least|must|outline\.md)\b/i.test(
+          m.content
+        )
+    )
+    .slice(-2)
+    .map((m) => `[Standing Constraint]: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 180)}`);
+
   const recent = relevant.slice(-maxMessages);
-  const lines: string[] = [];
-  let total = 0;
+  const lines: string[] = [...olderUserRules];
+  let total = lines.reduce((acc, l) => acc + l.length, 0);
 
   for (const msg of recent) {
     const roleLabel = msg.role === 'user' ? 'User' : 'Assistant';
@@ -334,36 +346,29 @@ export function buildAgentExecutionPrompt(params: {
     '- Preserve existing working features unless asked to remove them, and ALWAYS write complete file contents (never ellipses `...` placeholders or partial stubs).',
     '',
     '=== TOOL OUTPUT PROTOCOL ===',
-    'Output tool blocks using these exact delimiters (NO prose before tool blocks):',
-    '',
-    'Read another existing project file (if missing above):',
-    `<<<SYND_READ path="${readExamplePath}" />>>`,
-    '',
-    isDocTask
-      ? 'Search the web for up-to-date concepts, structure, facts, or references on the topic:'
-      : 'Search web API docs, library references, or GitHub repos if needed:',
-    isDocTask
-      ? '<<<SYND_SEARCH query="<concise topic search keywords>" />>>'
-      : '<<<SYND_SEARCH query="<api or library search keywords>" />>>',
-    '',
-    isDocTask
-      ? 'Fetch a public reference article or guide URL:'
-      : 'Fetch a public docs page, GitHub file, or live GET JSON API URL (to verify real response keys!):',
-    '<<<SYND_FETCH url="https://<public-url>" />>>',
-    '',
-    'Create or overwrite a file (ALWAYS provide COMPLETE file content):',
+    'Emit ONLY the tool block(s) you need right now using these exact delimiters (NEVER copy or echo the bullet labels below):',
+    '- Surgical patch an EXISTING file (STRONGLY PREFERRED when fixing/updating part of an existing file — output ONLY changed lines to save time & credits):',
+    `<<<SYND_EDIT path="${resolvedExamplePath}">>>`,
+    '<<<SEARCH>>>',
+    '...exact existing lines to replace (include 2-3 surrounding lines)...',
+    '<<<REPLACE>>>',
+    '...new replacement lines...',
+    '<<<END_SYND_EDIT>>>',
+    '- Write/create a NEW file or perform a full rewrite (>60% changed — provide COMPLETE file content):',
     `<<<SYND_WRITE path="${resolvedExamplePath}">>>`,
     '...complete file content...',
     '<<<END_SYND_WRITE>>>',
+    `- Read a missing file (ONLY if NOT already shown above): <<<SYND_READ path="${readExamplePath}" />>>`,
+    isDocTask
+      ? '- Search web (if needed): <<<SYND_SEARCH query="<concise topic keywords>" />>>'
+      : '- Search web docs (if needed): <<<SYND_SEARCH query="<api or library keywords>" />>>',
+    '- Search indexed large logs/docs/files (if an output above was compressed/indexed, supports `q1|q2` batch): <<<SYND_CTX_SEARCH query="<keywords>" />>>',
+    '- Fetch public URL (if needed): <<<SYND_FETCH url="https://<public-url>" />>>',
+    `- Create directory (if needed): <<<SYND_MKDIR path="${mkdirExamplePath}" />>>`,
+    '- Delete file (ONLY if user/plan explicitly asks to delete): <<<SYND_DELETE path="obsolete.tmp" />>>',
+    `- Run finite command (if needed, NO commas/&&): <<<SYND_CMD>>>${cmdExample}<<<END_SYND_CMD>>>`,
     '',
-    'Delete a file or create a directory:',
-    '<<<SYND_DELETE path="obsolete.tmp" />>>',
-    `<<<SYND_MKDIR path="${mkdirExamplePath}" />>>`,
-    '',
-    'Run a finite check/build/test command (ONE command per block, NO commas, NO &&, NO git add/commit, NO foreground servers):',
-    `<<<SYND_CMD>>>${cmdExample}<<<END_SYND_CMD>>>`,
-    '',
-    `After all tool blocks, add ONLY 1 short sentence in ${replyLang} listing what was done.`
+    `After all tool blocks, add ONLY 1 short sentence in ${replyLang} summarizing what was done.`
   );
 
   return parts.join('\n');
@@ -406,7 +411,7 @@ export function buildAgentDeepReviewPrompt(params: {
           '2. Runtime & API correctness: Are ALL DOM IDs present in HTML, variables declared, API endpoints & query params real (never guessed `/v1/`), JSON fields parsed cleanly, and error/loading states rendered in UI?',
         ]),
     `3. If EVERYTHING is complete, rich, and bug-free, reply ONLY with \`LGTM_VERIFIED\` followed by 1 concise sentence in ${replyLang}.`,
-    '4. Otherwise, IMMEDIATELY emit corrected COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks (and NEVER use `relative/path/to/...`).',
+    '4. Otherwise, IMMEDIATELY emit surgical `<<<SYND_EDIT path="...">>><<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>` patches for localized fixes, or COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks only if >60% of a file must change.',
   ].join('\n');
 }
 
@@ -459,10 +464,17 @@ export function buildAgentSingleFilePrompt(params: {
     parts.push('', '=== INVESTIGATED WEB / DOCUMENTATION CONTEXT ===', investigationNotes);
   }
 
+  const preferSurgicalPatch =
+    fileAction === 'modify' &&
+    typeof currentContent === 'string' &&
+    currentContent.length > 350;
+
   parts.push(
     '',
     'CRITICAL OUTPUT RULE:',
-    `Start IMMEDIATELY with \`<<<SYND_WRITE path="${filePath}">>>\` on the first line (NO markdown code fence inside or outside it, NO intro prose), output the COMPLETE working \`${filePath}\` content, and finish with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
+    preferSurgicalPatch
+      ? `If changing only a portion of \`${filePath}\`, PREFER \`<<<SYND_EDIT path="${filePath}">>>\` with exact \`<<<SEARCH>>>\` ... \`<<<REPLACE>>>\` ... \`<<<END_SYND_EDIT>>>\` blocks to avoid rewriting unchanged lines. Otherwise start with \`<<<SYND_WRITE path="${filePath}">>>\` and end with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
+      : `Start IMMEDIATELY with \`<<<SYND_WRITE path="${filePath}">>>\` on the first line (NO markdown code fence inside or outside it, NO intro prose), output the COMPLETE working \`${filePath}\` content, and finish with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
   );
 
   return parts.join('\n');

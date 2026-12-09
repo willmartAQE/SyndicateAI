@@ -1,10 +1,17 @@
 import { AgentPlannedFileChange } from '../types';
 
+export interface SurgicalEditBlock {
+  search: string;
+  replace: string;
+}
+
 export type ParsedAgentToolAction =
   | { type: 'read_file'; path: string }
   | { type: 'fetch_url'; url: string }
   | { type: 'search_external'; query: string }
+  | { type: 'ctx_search'; queries: string[] }
   | { type: 'write_file'; path: string; content: string }
+  | { type: 'edit_file'; path: string; edits: SurgicalEditBlock[] }
   | { type: 'delete_file'; path: string }
   | { type: 'create_directory'; path: string }
   | { type: 'run_command'; command: string };
@@ -350,37 +357,47 @@ export function extractStreamingWritePreview(rawText: string): StreamingWritePre
 export function extractStreamingOperations(rawText: string): string[] {
   if (!rawText) return [];
   const ops: string[] = [];
-  for (const m of rawText.matchAll(/<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `read: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const u = m[1].trim();
     const label = `fetch: ${u}`;
     if (u && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const q = m[1].trim();
     const label = `search: ${q}`;
     if (q && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+    const q = m[1].trim();
+    const label = `ctx: ${q}`;
+    if (q && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `write: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
+    const p = m[1].trim().replace(/^\.\//, '');
+    const label = `edit: ${p}`;
+    if (p && !ops.includes(label)) ops.push(label);
+  }
+  for (const m of rawText.matchAll(/<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `delete: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>>>/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `mkdir: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_CMD>>>\s*([^\n<]+)/g)) {
+  for (const m of rawText.matchAll(/<<<SYND_CMD>{1,3}\s*([^\n<]+)/gi)) {
     const cmd = m[1].trim();
     const label = `cmd: ${cmd}`;
     if (cmd && !ops.includes(label)) ops.push(label);
@@ -389,7 +406,7 @@ export function extractStreamingOperations(rawText: string): string[] {
 }
 
 const SYND_TOOL_DELIMITER_RE =
-  /<<<(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
+  /<<<(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_CTX_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_EDIT|END_SYND_EDIT|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
 
 const SHELL_FENCE_LANGS = new Set([
   'bash',
@@ -459,8 +476,121 @@ function guessPlannedPathByLang(
   return extMatch || candidates[0] || '';
 }
 
+function parseSurgicalEditBlocks(rawBody: string): SurgicalEditBlock[] {
+  const edits: SurgicalEditBlock[] = [];
+  const blockRe =
+    /<<<SEARCH>{1,3}\r?\n?([\s\S]*?)\r?\n?<<<REPLACE>{1,3}\r?\n?([\s\S]*?)(?=\r?\n?<<<SEARCH>{1,3}|$)/gi;
+  for (const m of rawBody.matchAll(blockRe)) {
+    const search = unwrapOuterMarkdownFence(m[1]).replace(/\r\n/g, '\n');
+    const replace = unwrapOuterMarkdownFence(m[2]).replace(/\r\n/g, '\n');
+    if (search.trim().length > 0) {
+      edits.push({ search, replace });
+    }
+  }
+  if (edits.length === 0) {
+    const legacyRe =
+      /<<<<<<<\s*SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n>>>>>>>\s*REPLACE/g;
+    for (const m of rawBody.matchAll(legacyRe)) {
+      const search = m[1].replace(/\r\n/g, '\n');
+      const replace = m[2].replace(/\r\n/g, '\n');
+      if (search.trim().length > 0) {
+        edits.push({ search, replace });
+      }
+    }
+  }
+  return edits;
+}
+
 /**
- * Estrae tutte le azioni tool (write_file, delete_file, create_directory, run_command)
+ * Applica patch chirurgiche `search -> replace` su un file esistente:
+ * tenta prima il match esatto, poi il fallback tollerante su indentazione/spazi di fine riga.
+ */
+export function applySurgicalEdits(
+  originalContent: string,
+  edits: SurgicalEditBlock[]
+): {
+  ok: boolean;
+  nextContent: string;
+  matchedCount: number;
+  unmatchedSearches: string[];
+} {
+  let content = originalContent.replace(/\r\n/g, '\n');
+  let matchedCount = 0;
+  const unmatchedSearches: string[] = [];
+
+  for (const edit of edits) {
+    const search = edit.search.replace(/\r\n/g, '\n');
+    const replace = edit.replace.replace(/\r\n/g, '\n');
+    if (!search.trim()) continue;
+
+    const exactIdx = content.indexOf(search);
+    if (exactIdx !== -1) {
+      content =
+        content.slice(0, exactIdx) + replace + content.slice(exactIdx + search.length);
+      matchedCount += 1;
+      continue;
+    }
+
+    // Fallback tollerante per riga (ignora differenze di spazi bianchi/indentazione ai bordi)
+    const contentLines = content.split('\n');
+    const searchLines = search.split('\n');
+    while (searchLines.length > 0 && searchLines[0].trim() === '') searchLines.shift();
+    while (searchLines.length > 0 && searchLines[searchLines.length - 1].trim() === '') {
+      searchLines.pop();
+    }
+
+    let foundStart = -1;
+    let foundEnd = -1;
+    if (searchLines.length > 0) {
+      for (let start = 0; start < contentLines.length; start += 1) {
+        if (contentLines[start].trim() !== searchLines[0].trim()) continue;
+        let ci = start;
+        let si = 0;
+        let allMatch = true;
+        while (si < searchLines.length) {
+          if (ci >= contentLines.length) {
+            allMatch = false;
+            break;
+          }
+          if (contentLines[ci].trim() === '' && searchLines[si].trim() !== '') {
+            ci += 1;
+            continue;
+          }
+          if (contentLines[ci].trim() !== searchLines[si].trim()) {
+            allMatch = false;
+            break;
+          }
+          ci += 1;
+          si += 1;
+        }
+        if (allMatch) {
+          foundStart = start;
+          foundEnd = ci;
+          break;
+        }
+      }
+    }
+
+    if (foundStart !== -1 && foundEnd > foundStart) {
+      const replaceLines = replace.split('\n');
+      contentLines.splice(foundStart, foundEnd - foundStart, ...replaceLines);
+      content = contentLines.join('\n');
+      matchedCount += 1;
+    } else {
+      unmatchedSearches.push(search.slice(0, 140));
+    }
+  }
+
+  return {
+    ok: matchedCount > 0 && unmatchedSearches.length === 0,
+    nextContent: content,
+    matchedCount,
+    unmatchedSearches,
+  };
+}
+
+/**
+ * Estrae tutte le azioni tool (write_file, edit_file, delete_file, create_directory, run_command)
  * dalla risposta Fase 2 dell'Agente, includendo parsing resiliente e fallback su blocchi markdown.
  */
 export function parseAgentToolActions(
@@ -469,8 +599,8 @@ export function parseAgentToolActions(
 ): { actions: ParsedAgentToolAction[]; summaryText: string } {
   const actions: ParsedAgentToolAction[] = [];
 
-  // 0. Investigation tools: <<<SYND_READ>>>, <<<SYND_FETCH>>>, <<<SYND_SEARCH>>>
-  const readRegex = /<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
+  // 0. Investigation tools: <<<SYND_READ>>>, <<<SYND_FETCH>>>, <<<SYND_SEARCH>>> (tollerante su >>/>>> e case)
+  const readRegex = /<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(readRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
     if (filePath && isValidAgentPlanPath(filePath)) {
@@ -478,7 +608,7 @@ export function parseAgentToolActions(
     }
   }
 
-  const fetchRegex = /<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>>>/g;
+  const fetchRegex = /<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(fetchRegex)) {
     const url = match[1].trim();
     if (/^https?:\/\//i.test(url)) {
@@ -486,7 +616,7 @@ export function parseAgentToolActions(
     }
   }
 
-  const searchRegex = /<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>>>/g;
+  const searchRegex = /<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(searchRegex)) {
     const query = match[1].trim();
     if (query.length >= 2) {
@@ -494,12 +624,25 @@ export function parseAgentToolActions(
     }
   }
 
+  const ctxSearchRegex = /<<<SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  for (const match of rawText.matchAll(ctxSearchRegex)) {
+    const rawQ = match[1].trim();
+    const queries = rawQ
+      .split('|')
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .slice(0, 4);
+    if (queries.length > 0) {
+      actions.push({ type: 'ctx_search', queries });
+    }
+  }
+
   // 1. Delimitatori espliciti <<<SYND_WRITE path="...">>> con tolleranza su chiusure imperfette o adiacenti
-  const openWriteRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?/g;
+  const openWriteRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
   const closeWriteMarkerRe =
     /(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)/i;
   const nextToolMarkerRe =
-    /<<<SYND_(?:WRITE|DELETE|MKDIR|CMD|READ|FETCH|SEARCH)\b/;
+    /<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b/i;
 
   const writeMatches = Array.from(rawText.matchAll(openWriteRegex));
   for (let i = 0; i < writeMatches.length; i += 1) {
@@ -538,10 +681,39 @@ export function parseAgentToolActions(
   }
 
   const writeRegex =
-    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<<<SYND_(?:WRITE|DELETE|MKDIR|CMD|READ|FETCH|SEARCH)\b)|$)/gi;
+    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
 
-  // 2. <<<SYND_DELETE path="..." />>>
-  const deleteRegex = /<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
+  // 1b. Patch chirurgiche <<<SYND_EDIT path="...">>><<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>
+  const openEditRegex = /<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
+  const closeEditMarkerRe =
+    /(?:<<<?END_SYND_EDIT>{1,3}|<<<\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)/i;
+  const editMatches = Array.from(rawText.matchAll(openEditRegex));
+  for (const match of editMatches) {
+    if (typeof match.index !== 'number') continue;
+    const filePath = match[1].trim().replace(/^\.\//, '');
+    const bodyStart = match.index + match[0].length;
+    const rest = rawText.slice(bodyStart);
+    const closeMatch = rest.match(closeEditMarkerRe);
+    const nextToolMatch = rest.match(nextToolMarkerRe);
+    let endOffset = rest.length;
+    if (closeMatch && typeof closeMatch.index === 'number') {
+      endOffset = Math.min(endOffset, closeMatch.index);
+    }
+    if (nextToolMatch && typeof nextToolMatch.index === 'number') {
+      endOffset = Math.min(endOffset, nextToolMatch.index);
+    }
+    const rawBody = rest.slice(0, endOffset);
+    const edits = parseSurgicalEditBlocks(rawBody);
+    if (filePath && edits.length > 0 && isValidAgentPlanPath(filePath)) {
+      actions.push({ type: 'edit_file', path: filePath, edits });
+    }
+  }
+
+  const editRegex =
+    /<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_EDIT>{1,3}|<<<\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)|(?=<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
+
+  // 2. <<<SYND_DELETE path="..." />>> (tollerante su />> e />>>)
+  const deleteRegex = /<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(deleteRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
     if (filePath && isValidAgentPlanPath(filePath)) {
@@ -550,7 +722,7 @@ export function parseAgentToolActions(
   }
 
   // 3. <<<SYND_MKDIR path="..." />>>
-  const mkdirRegex = /<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>>>/g;
+  const mkdirRegex = /<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(mkdirRegex)) {
     const dirPath = match[1].trim().replace(/^\.\//, '');
     if (dirPath && isValidAgentPlanPath(dirPath)) {
@@ -559,7 +731,7 @@ export function parseAgentToolActions(
   }
 
   // 4. <<<SYND_CMD>>>...<<<END_SYND_CMD>>>
-  const cmdRegex = /<<<SYND_CMD>>>\s*([\s\S]*?)\s*<<<END_SYND_CMD>>>/g;
+  const cmdRegex = /<<<SYND_CMD>{1,3}\s*([\s\S]*?)\s*(?:<<<?END_SYND_CMD>{1,3}|<\/SYND_CMD>)/gi;
   for (const match of rawText.matchAll(cmdRegex)) {
     for (const cmd of sanitizeAgentCommands([match[1]])) {
       actions.push({ type: 'run_command', command: cmd });
@@ -567,7 +739,7 @@ export function parseAgentToolActions(
   }
 
   // 5. Fallback: se il modello ha usato ```lang path/to/file.ext, intestazione sopra il blocco o commento nella prima riga
-  if (!actions.some((a) => a.type === 'write_file')) {
+  if (!actions.some((a) => a.type === 'write_file' || a.type === 'edit_file')) {
     const fenceRegex = /```([a-zA-Z0-9_+-]*)(?:[ \t]+([^\n`]+))?\r?\n([\s\S]*?)```/g;
     const usedFallbackPaths = new Set<string>();
     for (const match of rawText.matchAll(fenceRegex)) {
@@ -619,15 +791,23 @@ export function parseAgentToolActions(
     }
   }
 
-  // Rimuove i blocchi tool grezzi dal testo riassuntivo da mostrare in chat
+  // Rimuove i blocchi tool grezzi ed eventuali intestazioni di protocollo copiate dal prompt
   const summaryText = rawText
+    .replace(
+      /(?:^|\n)#{0,6}\s*(?:Read another existing project file[^:\n]*:|Delete a file or create a directory:|Create or overwrite a file[^:\n]*:|Surgical patch an EXISTING file[^:\n]*:|Write\/create a NEW file[^:\n]*:|Search (?:the web|web API docs)[^:\n]*:|Fetch a public[^:\n]*:|Run a finite[^:\n]*:)\s*/gi,
+      '\n'
+    )
     .replace(readRegex, (_, p) => `\n🔎 \`read_file(${p})\``)
     .replace(fetchRegex, (_, u) => `\n🌐 \`fetch_url(${u})\``)
     .replace(searchRegex, (_, q) => `\n🔍 \`search_external(${q})\``)
+    .replace(ctxSearchRegex, (_, q) => `\n📚 \`ctx_search(${q})\``)
     .replace(writeRegex, (_, p) => `\n✅ \`write_file(${p})\``)
+    .replace(editRegex, (_, p) => `\n✂️ \`edit_file(${p})\``)
     .replace(deleteRegex, (_, p) => `\n🗑️ \`delete_file(${p})\``)
     .replace(mkdirRegex, (_, p) => `\n📁 \`create_directory(${p})\``)
     .replace(cmdRegex, (_, c) => `\n💻 \`run_command(${c})\``)
+    .replace(/<<<\/?(?:END_)?(?:SYND_[A-Z_]+|SEARCH|REPLACE)(?:\s+[^>\n]*)?\/?>{0,3}/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 
   return { actions, summaryText: summaryText || rawText.trim() };

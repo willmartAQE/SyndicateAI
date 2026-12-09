@@ -333,6 +333,9 @@ export interface ProjectFileContent {
   content: string;
   sizeBytes: number;
   lineCount: number;
+  compressed?: boolean;
+  indexedChunks?: number;
+  compressedSummary?: string | null;
 }
 
 export interface FileWriteResult {
@@ -370,6 +373,50 @@ export interface CommandOutputResult {
   success: boolean;
   durationMs: number;
   timestamp: number;
+  compressed?: boolean;
+  totalBytes?: number;
+  shownBytes?: number;
+  indexedChunks?: number;
+  compressedSummary?: string | null;
+}
+
+export interface CompressedOutput {
+  compressed: boolean;
+  summary: string;
+  pointer: string;
+  totalBytes: number;
+  shownBytes: number;
+  indexedChunks: number;
+  source: string;
+  sessionId: string;
+  indexed: boolean;
+}
+
+export interface ContextSearchHit {
+  chunkId: string;
+  source: string;
+  sessionId: string;
+  category: string;
+  startLine: number;
+  endLine: number;
+  snippet: string;
+  score: number;
+}
+
+export interface ContextStats {
+  totalIndexedBytes: number;
+  chunkCount: number;
+  entryCount: number;
+  indexDiskBytes: number;
+  indexPath: string;
+  sources: string[];
+}
+
+export interface ContextIndexBadgeInfo {
+  totalBytes: number;
+  shownBytes: number;
+  indexedChunks: number;
+  source: string;
 }
 
 export interface MainFileSnippet {
@@ -450,6 +497,7 @@ export interface AgentChatMessage {
   model?: string;
   plan?: AgentActionPlan;
   commandResult?: CommandOutputResult;
+  contextIndexInfo?: ContextIndexBadgeInfo;
   isError?: boolean;
 }
 
@@ -462,6 +510,8 @@ export interface ExternalLinkContent {
   truncated: boolean;
   ok: boolean;
   error?: string | null;
+  totalBytes?: number;
+  indexedChunks?: number;
 }
 
 export interface ActiveNetworkJob {
