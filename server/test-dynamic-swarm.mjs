@@ -209,7 +209,14 @@ async function main() {
 
     await delay(150);
 
-    // Test 1: Best-Fit Model + Dynamic Queue (4 weighted subtasks across 2 fast GPUs; 0GB straggler excluded)
+    const initialLeaderboard = await (await fetch(`${BASE_URL}/leaderboard`)).json();
+    const initialFastNode = initialLeaderboard.leaderboard.find((n) => n.nodeId === regFastGpu.nodeId);
+    const initialSecondNode = initialLeaderboard.leaderboard.find((n) => n.nodeId === regSecondGpu.nodeId);
+    const getEffectiveSpeed = (node) =>
+      node.measuredTokPerSec || Math.max(0.5, node.estimatedTflops * 6);
+    const farmerSpeed = (getEffectiveSpeed(initialFastNode) + getEffectiveSpeed(initialSecondNode)) / 2;
+
+    // Test 1: only workers at least as fast as the farmer get Swarm work, including queued tasks.
     wsReq.ws.send(JSON.stringify({
       type: 'swarm-request',
       swarmId: 'dyn-swarm-1',
@@ -218,7 +225,7 @@ async function main() {
       model: 'qwen2.5-coder:7b',
       modelStrategy: 'best-fit',
       dynamicQueue: true,
-      maxTflopsGap: 8,
+      farmerSpeed,
       subtasks: [
         { subtaskId: 'mt-light', label: 'Tests', prompt: 'light task', weight: 'light' },
         { subtaskId: 'mt-heavy-1', label: 'Core Engine', prompt: 'heavy task 1', weight: 'heavy' },
@@ -230,11 +237,9 @@ async function main() {
     const assigned1 = await wsReq.waitFor(
       (m) => m.type === 'swarm-assigned' && m.swarmId === 'dyn-swarm-1'
     );
-    assert.equal(assigned1.assignments.length, 2, 'Dynamic queue dispatches 1 task per fast worker initially');
-    assert.equal(assigned1.assignments[0].workerNodeId, regFastGpu.nodeId, 'Fastest worker gets first slot');
+    assert.equal(assigned1.assignments.length, 1, 'Only the worker above the farmer speed threshold gets an initial task');
+    assert.equal(assigned1.assignments[0].workerNodeId, regFastGpu.nodeId);
     assert.equal(assigned1.assignments[0].model, 'qwen3.5:4b', '8GB GPU selects qwen3.5:4b Best-Fit instead of 12b offload');
-    assert.equal(assigned1.assignments[1].workerNodeId, regSecondGpu.nodeId);
-    assert.equal(assigned1.assignments[1].model, 'qwen2.5-coder:7b', 'Exact 7b fits in 8GB VRAM on W2');
     // Verify heavy weights were ordered first
     assert.ok(
       assigned1.assignments[0].subtaskId.startsWith('mt-heavy'),
@@ -245,6 +250,7 @@ async function main() {
       (m) => m.type === 'swarm-complete' && m.swarmId === 'dyn-swarm-1'
     );
     assert.equal(complete1.results.length, 4, 'All 4 queued subtasks completed via dynamic work-stealing');
+    assert.equal(secondModels.length, 0, 'Worker below farmer speed must not receive initial or queued Swarm work');
     assert.equal(slowModels.length, 0, 'Slow 0GB CPU straggler must NOT be assigned parallel Swarm work');
     assert.ok(
       fastModels.length >= 3,
@@ -262,7 +268,6 @@ async function main() {
       secondWorkerTasksRun: secondModels.length,
       slowStragglerTasksRun: slowModels.length,
       fastBestFitModel: assigned1.assignments[0].model,
-      secondBestFitModel: assigned1.assignments[1].model,
       fastTokPerSec: fastNode.measuredTokPerSec,
       secondTokPerSec: secondNode.measuredTokPerSec,
     });
@@ -274,4 +279,3 @@ async function main() {
 }
 
 await main();
-

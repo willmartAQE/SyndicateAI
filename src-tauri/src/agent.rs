@@ -1565,6 +1565,305 @@ fn run_quick_validator(
     }
 }
 
+/// Diagnostica in Rust puro eventuali parentesi `(`, `{`, `[`, commenti o stringhe/template non chiusi
+/// indicando la riga esatta di apertura (fondamentale su `Unexpected end of input` di `node --check` e come fallback offline).
+pub(crate) fn diagnose_js_balance_issues(content: &str) -> Option<String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Normal,
+        SingleQuote,
+        DoubleQuote,
+        Template,
+        LineComment,
+        BlockComment,
+    }
+
+    let bytes = content.as_bytes();
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut template_expr_depths: Vec<usize> = Vec::new();
+    let mut state = State::Normal;
+    let mut state_start_line = 1usize;
+    let mut line = 1usize;
+    let mut i = 0usize;
+    let mut escaped = false;
+    let mut errors: Vec<String> = Vec::new();
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        let next = bytes.get(i + 1).copied();
+
+        if b == b'\n' {
+            line += 1;
+            if state == State::LineComment {
+                state = State::Normal;
+            }
+            escaped = false;
+            i += 1;
+            continue;
+        }
+
+        match state {
+            State::LineComment => {
+                i += 1;
+                continue;
+            }
+            State::BlockComment => {
+                if b == b'*' && next == Some(b'/') {
+                    state = State::Normal;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            State::SingleQuote => {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'\'' {
+                    state = State::Normal;
+                }
+                i += 1;
+                continue;
+            }
+            State::DoubleQuote => {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    state = State::Normal;
+                }
+                i += 1;
+                continue;
+            }
+            State::Template => {
+                if escaped {
+                    escaped = false;
+                    i += 1;
+                    continue;
+                }
+                if b == b'\\' {
+                    escaped = true;
+                    i += 1;
+                    continue;
+                }
+                if b == b'$' && next == Some(b'{') {
+                    template_expr_depths.push(stack.len());
+                    stack.push(('{', line));
+                    state = State::Normal;
+                    i += 2;
+                    continue;
+                }
+                if b == b'`' {
+                    state = State::Normal;
+                }
+                i += 1;
+                continue;
+            }
+            State::Normal => {}
+        }
+
+        if b == b'/' && next == Some(b'/') {
+            state = State::LineComment;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && next == Some(b'*') {
+            state = State::BlockComment;
+            state_start_line = line;
+            i += 2;
+            continue;
+        }
+        if b == b'\'' {
+            state = State::SingleQuote;
+            state_start_line = line;
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            state = State::DoubleQuote;
+            state_start_line = line;
+            i += 1;
+            continue;
+        }
+        if b == b'`' {
+            state = State::Template;
+            state_start_line = line;
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'(' | b'{' | b'[' => {
+                stack.push((b as char, line));
+            }
+            b')' | b'}' | b']' => {
+                let expected = match b {
+                    b')' => '(',
+                    b'}' => '{',
+                    _ => '[',
+                };
+                match stack.last().copied() {
+                    Some((open_ch, _open_line)) if open_ch == expected => {
+                        stack.pop();
+                        if b == b'}' && template_expr_depths.last().copied() == Some(stack.len()) {
+                            template_expr_depths.pop();
+                            state = State::Template;
+                        }
+                    }
+                    Some((open_ch, open_line)) => {
+                        errors.push(format!(
+                            "Parentesi/graffa errata '{}' alla riga {} (era aperta '{}' alla riga {})",
+                            b as char, line, open_ch, open_line
+                        ));
+                        break;
+                    }
+                    None => {
+                        errors.push(format!(
+                            "Chiusura '{}' inattesa alla riga {} senza apertura corrispondente",
+                            b as char, line
+                        ));
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    match state {
+        State::Template => errors.push(format!(
+            "Template literal (`) aperto alla riga {} e mai chiuso",
+            state_start_line
+        )),
+        State::BlockComment => errors.push(format!(
+            "Commento /* aperto alla riga {} e mai chiuso",
+            state_start_line
+        )),
+        State::SingleQuote | State::DoubleQuote => errors.push(format!(
+            "Stringa aperta alla riga {} e mai chiusa",
+            state_start_line
+        )),
+        _ => {}
+    }
+
+    if !stack.is_empty() {
+        let preview: Vec<String> = stack
+            .iter()
+            .rev()
+            .take(5)
+            .map(|(ch, ln)| format!("'{}' (riga {})", ch, ln))
+            .collect();
+        errors.push(format!("Blocchi aperti e non chiusi a fine file: {}", preview.join(", ")));
+    }
+
+    if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join(" | "))
+    }
+}
+
+/// Estrae i blocchi `<script>...</script>` inline (escludendo script esterni `src=` e blocchi JSON)
+/// restituendo `(riga_di_inizio_1_based, contenuto_js)` per la validazione sintattica HTML.
+pub(crate) fn extract_inline_html_scripts(html: &str) -> Vec<(usize, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut scripts = Vec::new();
+    let mut cursor = 0usize;
+
+    while let Some(rel_open) = lower[cursor..].find("<script") {
+        let tag_start = cursor + rel_open;
+        let after_tag_name = tag_start + 7;
+        let next_ch = lower.as_bytes().get(after_tag_name).copied();
+        if let Some(ch) = next_ch {
+            if !matches!(ch, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+                cursor = after_tag_name;
+                continue;
+            }
+        }
+        let Some(rel_tag_end) = lower[tag_start..].find('>') else {
+            break;
+        };
+        let open_end = tag_start + rel_tag_end + 1;
+        let open_tag_slice = &lower[tag_start..open_end];
+        if open_tag_slice.ends_with("/>") {
+            cursor = open_end;
+            continue;
+        }
+        let Some(rel_close) = lower[open_end..].find("</script") else {
+            // <script> mai chiuso: verifica comunque tutto il resto del file
+            let start_line = 1 + html[..open_end].bytes().filter(|&b| b == b'\n').count();
+            let body = html[open_end..].to_string();
+            if !body.trim().is_empty() {
+                scripts.push((start_line, body));
+            }
+            break;
+        };
+        let close_start = open_end + rel_close;
+        let is_external_src = open_tag_slice.contains("src=");
+        let is_non_js_type = open_tag_slice.contains("application/json")
+            || open_tag_slice.contains("application/ld+json")
+            || open_tag_slice.contains("text/template");
+        if !is_external_src && !is_non_js_type {
+            let body = html[open_end..close_start].to_string();
+            if !body.trim().is_empty() {
+                let start_line = 1 + html[..open_end].bytes().filter(|&b| b == b'\n').count();
+                scripts.push((start_line, body));
+            }
+        }
+        cursor = close_start + 9;
+    }
+
+    scripts
+}
+
+fn validate_js_string_snippet(
+    project_root: &Path,
+    rel_file: &str,
+    content: &str,
+    line_offset: usize,
+) -> Option<CpuValidationIssue> {
+    let diag = diagnose_js_balance_issues(content);
+    let temp_name = format!(
+        "synd_html_script_chk_{}_{}.js",
+        std::process::id(),
+        current_epoch_ms()
+    );
+    let temp_path = std::env::temp_dir().join(temp_name);
+    let write_ok = fs::write(&temp_path, content).is_ok();
+    let node_res = if write_ok {
+        let abs_str = temp_path.to_string_lossy().to_string();
+        let res = run_quick_validator("node", &["--check", &abs_str], project_root);
+        let _ = fs::remove_file(&temp_path);
+        res
+    } else {
+        None
+    };
+
+    match node_res {
+        Some(Err(msg)) => {
+            let full_msg = match diag {
+                Some(d) => format!("Inline <script> da riga {}: {}\nDettaglio delimitatori: {}", line_offset, msg, d),
+                None => format!("Inline <script> da riga {}: {}", line_offset, msg),
+            };
+            Some(CpuValidationIssue {
+                file: rel_file.to_string(),
+                tool: "html-script-check".to_string(),
+                message: full_msg,
+            })
+        }
+        None => diag.map(|d| CpuValidationIssue {
+            file: rel_file.to_string(),
+            tool: "html-script-balance".to_string(),
+            message: format!("Inline <script> da riga {}: {}", line_offset, d),
+        }),
+        Some(Ok(())) => None,
+    }
+}
+
 pub(crate) fn validate_project_files_parallel(
     project_root: &Path,
     relative_paths: &[String],
@@ -1666,15 +1965,53 @@ pub(crate) fn validate_project_files_parallel(
                         }
                     },
                     "js" | "mjs" | "cjs" => {
-                        if let Some(Err(msg)) =
-                            run_quick_validator("node", &["--check", &abs_str], project_root)
-                        {
-                            if let Ok(mut guard) = issues_lock.lock() {
-                                guard.push(CpuValidationIssue {
-                                    file: rel.clone(),
-                                    tool: "node --check".to_string(),
-                                    message: msg,
-                                });
+                        let diag = fs::read_to_string(abs)
+                            .ok()
+                            .and_then(|c| diagnose_js_balance_issues(&c));
+                        match run_quick_validator("node", &["--check", &abs_str], project_root) {
+                            Some(Err(msg)) => {
+                                let full_msg = match diag {
+                                    Some(d) => format!("{}\nDettaglio delimitatori: {}", msg, d),
+                                    None => msg,
+                                };
+                                if let Ok(mut guard) = issues_lock.lock() {
+                                    guard.push(CpuValidationIssue {
+                                        file: rel.clone(),
+                                        tool: "node --check".to_string(),
+                                        message: full_msg,
+                                    });
+                                }
+                            }
+                            None => {
+                                if let Some(d) = diag {
+                                    if let Ok(mut guard) = issues_lock.lock() {
+                                        guard.push(CpuValidationIssue {
+                                            file: rel.clone(),
+                                            tool: "js-balance-check".to_string(),
+                                            message: d,
+                                        });
+                                    }
+                                }
+                            }
+                            Some(Ok(())) => {}
+                        }
+                    }
+                    "html" | "htm" => {
+                        if let Ok(html_content) = fs::read_to_string(abs) {
+                            for (start_line, script_body) in
+                                extract_inline_html_scripts(&html_content)
+                            {
+                                if let Some(issue) = validate_js_string_snippet(
+                                    project_root,
+                                    rel,
+                                    &script_body,
+                                    start_line,
+                                ) {
+                                    if let Ok(mut guard) = issues_lock.lock() {
+                                        guard.push(issue);
+                                    }
+                                    break;
+                                }
                             }
                         }
                     }
@@ -2018,6 +2355,64 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "src/nasdaq.ts");
         assert_eq!(hits[0].line_number, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn diagnoses_unclosed_js_braces_parens_and_ignores_valid_templates() {
+        let valid_js = r#"
+(function () {
+  const msg = `hello ${escapeHtml("world")} {not_a_brace}`;
+  function ok() { return [1, 2]; }
+  ok();
+})();
+"#;
+        assert_eq!(diagnose_js_balance_issues(valid_js), None);
+
+        let broken_js = "(function () {\n  try {\n    const x = `ok`;\n  // missing close";
+        let diag = diagnose_js_balance_issues(broken_js).expect("should detect unclosed blocks");
+        assert!(diag.contains("'{' (riga 2)"));
+        assert!(diag.contains("'(' (riga 1)"));
+    }
+
+    #[test]
+    fn validates_inline_script_inside_html_files() {
+        let tmp = std::env::temp_dir().join(format!("synd_html_val_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::create_dir_all(&tmp);
+
+        let broken_html = r#"<!doctype html>
+<html>
+<body>
+<script>
+  function send() {
+    renderMessage('assistant', 'Mi dispiace, c'è stato un errore.');
+  }
+</script>
+</body>
+</html>"#;
+        let _ = fs::write(tmp.join("broken.html"), broken_html);
+
+        let valid_html = r#"<!doctype html>
+<html>
+<body>
+<script src="/widget.js" defer></script>
+<script>
+  function send() {
+    renderMessage('assistant', "Mi dispiace, c'è stato un errore.");
+  }
+</script>
+</body>
+</html>"#;
+        let _ = fs::write(tmp.join("valid.html"), valid_html);
+
+        let res_broken = validate_project_files_parallel(&tmp, &["broken.html".to_string()]);
+        assert!(!res_broken.success);
+        assert!(!res_broken.issues.is_empty());
+
+        let res_ok = validate_project_files_parallel(&tmp, &["valid.html".to_string()]);
+        assert!(res_ok.success, "expected valid HTML to pass: {:?}", res_ok.issues);
 
         let _ = fs::remove_dir_all(&tmp);
     }

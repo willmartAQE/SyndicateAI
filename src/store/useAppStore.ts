@@ -1414,11 +1414,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           selectedModel
         );
 
-        const fastRemoteWorkers = filterFastSwarmWorkers(readyRemoteWorkers);
-        const fastRemoteWorkerCount = fastRemoteWorkers.length;
-        const bestFastRemoteSpeed = fastRemoteWorkers[0]
-          ? getEffectiveWorkerSpeed(fastRemoteWorkers[0])
-          : 0;
         const selfEntry = nodeId
           ? leaderboard.find((entry) => entry.nodeId === nodeId)
           : undefined;
@@ -1430,20 +1425,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ? Math.max(0.5, rawLocalSpeed * 0.5)
           : rawLocalSpeed;
 
-        const localCompetitiveForSwarm =
-          canRunLocalOllama &&
-          (remoteWorkerCount === 0 ||
-            bestFastRemoteSpeed === 0 ||
-            localEffectiveSpeed >= Math.max(3.0, bestFastRemoteSpeed / 25));
-
-        const viableFastRemoteCount = canRunLocalOllama
-          ? fastRemoteWorkers.filter(
-              (w) => getEffectiveWorkerSpeed(w) >= Math.max(3.0, localEffectiveSpeed * 0.85)
-            ).length
-          : fastRemoteWorkerCount;
+        const fastRemoteWorkers = readyRemoteWorkers
+          .filter((worker) => getEffectiveWorkerSpeed(worker) >= localEffectiveSpeed)
+          .sort((a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a));
+        const fastRemoteWorkerCount = fastRemoteWorkers.length;
+        const bestFastRemoteSpeed = fastRemoteWorkers[0]
+          ? getEffectiveWorkerSpeed(fastRemoteWorkers[0])
+          : 0;
+        const localCompetitiveForSwarm = canRunLocalOllama;
+        const viableFastRemoteCount = fastRemoteWorkerCount;
 
         const preferFastRemotePlanner =
-          remoteWorkerCount > 0 &&
+          fastRemoteWorkerCount > 0 &&
           Boolean(nodeId) &&
           (!canRunLocalOllama || bestFastRemoteSpeed >= Math.max(localEffectiveSpeed * 2.2, 12));
 
@@ -1451,18 +1444,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           fastRemoteWorkerCount + (localCompetitiveForSwarm ? 1 : 0);
 
         const targetMicrotasks =
-          hasImages || isTrivialPrompt(trimmed)
+          hasImages || isTrivialPrompt(trimmed) || totalFastCapacity < 2
             ? 1
-            : totalFastCapacity >= 2
-            ? Math.min(
-                Math.max(2, totalFastCapacity + (fastRemoteWorkerCount >= 2 ? 1 : 0)),
-                deepLoopLevel === 'max' ? 5 : 4
-              )
-            : remoteWorkerCount > 0
-              ? 1
-              : deepLoopLevel === 'max'
-                ? 3
-                : 2;
+            : Math.min(totalFastCapacity, deepLoopLevel === 'max' ? 5 : 4);
 
         // Fast-path atomico: evita scomposizione Foreman + Swarm + Sintesi per singoli task o singolo nodo GPU veloce
         if (targetMicrotasks === 1 && remoteWorkerCount > 0 && nodeId) {
@@ -1478,34 +1462,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
 
           let directText = '';
-          const shouldRunAtomicLocalInstead =
-            canRunLocalOllama &&
-            bestFastRemoteSpeed > 0 &&
-            localEffectiveSpeed >= bestFastRemoteSpeed * 1.2;
-
-          if (shouldRunAtomicLocalInstead) {
-            usedLocal = true;
-            const atomicLocalModel =
-              hasImages && localVisionModel ? localVisionModel : localBestFitModel;
-            resolvedModelName = atomicLocalModel;
-            directText = await generateCode({
-              prompt: promptForModel,
-              model: atomicLocalModel,
-              ollamaUrl,
-              language,
-              temperature: 0.2,
-              maxTokens: 1536,
-              numCtx: promptForModel.length > 3500 ? 4096 : 2048,
-              emitStream: true,
-              images: hasImages ? images : undefined,
-              onBrowserChunk: (chunk) => {
-                if (!isTauriRuntime() && chunk.token) {
-                  get().appendStreamToken(chunk.token);
-                }
-              },
-            });
-          } else {
-            try {
+          try {
               const directRes = await dispatchRemoteWithRetry({
                 sessionId,
                 requesterNodeId: nodeId,
@@ -1587,7 +1544,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 }
               },
             });
-          }
           }
 
           const msgId = `ai-${Date.now()}`;
@@ -1814,9 +1770,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             authToken,
             model: swarmModel,
             language,
-            autoTrimToWorkers: false,
+            autoTrimToWorkers: true,
             allowReassign: true,
-            maxTflopsGap: 8,
+            farmerSpeed: localEffectiveSpeed,
             modelStrategy: 'best-fit',
             dynamicQueue: true,
             subtasks: microSubtasks,
@@ -4105,11 +4061,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       };
 
+      let patchErrorThisPass: string | undefined;
+
       const commitWriteToProject = async (
         filePath: string,
         nextContent: string,
         pendingMap: Record<string, AgentPendingChange>,
-        touchedPathsOut?: string[]
+        touchedPathsOut?: string[],
+        options?: { unclosed?: boolean }
       ): Promise<boolean> => {
         let orig = originalContents.get(filePath);
         if (!orig) {
@@ -4120,6 +4079,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             orig = { existed: false, content: '' };
           }
           originalContents.set(filePath, orig);
+        }
+        if (options?.unclosed && orig.existed && orig.content.length > 200) {
+          patchErrorThisPass = `Write for "${filePath}" was truncated before <<<END_SYND_WRITE>>> (${nextContent.length} chars emitted). Use compact <<<SYND_EDIT>>> patches or close <<<END_SYND_WRITE>>> properly so existing code is not truncated.`;
+          return false;
         }
         const prevRunContent = previousAttemptFileContents.get(filePath);
         if (prevRunContent === nextContent) {
@@ -4187,20 +4150,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const hasProTierWorker = eligibleWorkers.some(
         (w) => w.tier === 'S' || w.tier === 'A'
       );
+      const maxTargetChars = Math.max(
+        0,
+        ...targetFiles.map((t) => (typeof t.currentContent === 'string' ? t.currentContent.length : 0))
+      );
+      const scaledFullWriteTokens = Math.min(
+        8192,
+        Math.max(4096, Math.ceil(maxTargetChars / 2.2) + 2500)
+      );
       const execMaxTokens =
-        shouldUseP2PExec && !hasProTierWorker
-          ? 4096
-          : !shouldUseP2PExec && isLocalCpuOnly
-            ? 3072
-            : 6144;
+        shouldUseP2PExec
+          ? scaledFullWriteTokens
+          : isLocalCpuOnly
+            ? Math.min(4096, Math.max(3072, Math.ceil(maxTargetChars / 2.5) + 1500))
+            : Math.min(8192, Math.max(4096, scaledFullWriteTokens));
       const execMaxCtx =
         shouldUseP2PExec && !hasProTierWorker
-          ? 12288
+          ? 16384
           : !shouldUseP2PExec && isLocalCpuOnly
             ? 6144
             : 16384;
-      const localSafeCtx = isLocalCpuOnly ? 6144 : 12288;
-      const localSafeTokens = isLocalCpuOnly ? 3072 : 4096;
+      const localSafeCtx = isLocalCpuOnly ? 6144 : 16384;
+      const localSafeTokens = isLocalCpuOnly ? 3072 : Math.min(8192, scaledFullWriteTokens);
 
       const trimPromptToFitCtx = (
         rawPrompt: string,
@@ -4400,6 +4371,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const passTouchedPaths: string[] = [];
         let investigatedInPass = false;
         let attemptChangedContent = false;
+        patchErrorThisPass = undefined;
 
         for (const action of actions) {
           if (action.type === 'read_file') {
@@ -4538,7 +4510,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 action.path,
                 action.content,
                 nextPendingMap,
-                passTouchedPaths
+                passTouchedPaths,
+                { unclosed: action.unclosed }
               )
             ) {
               attemptChangedContent = true;
@@ -4557,8 +4530,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 attemptChangedContent = true;
               }
             } else {
-              lastCommandFailed = true;
-              previousError = patchRes.error;
+              patchErrorThisPass = patchRes.error;
             }
           } else if (action.type === 'delete_file') {
             let orig = originalContents.get(action.path);
@@ -4613,11 +4585,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   investigationNotesList.length > 0
                     ? investigationNotesList.join('\n\n---\n\n').slice(-10_000)
                     : undefined,
+                previousError,
                 language,
               });
               const singleCtx = Math.min(
-                12288,
-                Math.max(4096, Math.ceil((systemPrompt.length + singlePrompt.length) / 3 / 1024) * 1024 + 3072)
+                16384,
+                Math.max(4096, Math.ceil((systemPrompt.length + singlePrompt.length) / 3 / 1024) * 1024 + execMaxTokens)
               );
               const singleRaw = await runExecutionModel({
                 sessionTag: `single-${attempt}`,
@@ -4639,23 +4612,27 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       fileAct.path,
                       fileAct.content,
                       nextPendingMap,
-                      passTouchedPaths
+                      passTouchedPaths,
+                      { unclosed: fileAct.unclosed }
                     )
                   ) {
                     attemptChangedContent = true;
                   }
                 } else if (fileAct?.type === 'edit_file') {
                   const patchRes = await resolveSurgicalPatchContent(fileAct.path, fileAct.edits);
-                  if (
-                    patchRes.ok &&
-                    (await commitWriteToProject(
-                      fileAct.path,
-                      patchRes.nextContent,
-                      nextPendingMap,
-                      passTouchedPaths
-                    ))
-                  ) {
-                    attemptChangedContent = true;
+                  if (patchRes.ok) {
+                    if (
+                      await commitWriteToProject(
+                        fileAct.path,
+                        patchRes.nextContent,
+                        nextPendingMap,
+                        passTouchedPaths
+                      )
+                    ) {
+                      attemptChangedContent = true;
+                    }
+                  } else {
+                    patchErrorThisPass = patchRes.error;
                   }
                 }
               }
@@ -4712,8 +4689,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           await get().selectAgentFile(touchedPaths[0]);
         }
 
-        lastCommandFailed = false;
-        previousError = undefined;
+        lastCommandFailed = Boolean(patchErrorThisPass);
+        previousError = patchErrorThisPass;
 
         // Validazione parallela su core CPU locali (JSON, Node --check, py_compile, tsc, cargo check)
         if (touchedPaths.length > 0) {
@@ -4986,9 +4963,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         plan.files.length > 0;
 
       updatePlanState({
-        status: zeroEffectFailure ? 'error' : 'completed',
+        status: zeroEffectFailure || lastCommandFailed ? 'error' : 'completed',
         creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
       });
+
+      const validationErrorNote =
+        !zeroEffectFailure && lastCommandFailed && previousError
+          ? language === 'en'
+            ? `\n\n⚠️ **Verification / syntax error remaining:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+            : `\n\n⚠️ **Errore di verifica / sintassi residuo:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+          : '';
 
       const diskSummaryLine =
         writtenList.length > 0
@@ -5011,7 +4995,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             id: `agent-done-${Date.now()}`,
             role: 'assistant',
             model: selectedModel,
-            content: `${finalSummary}${diskSummaryLine}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
+            content: `${finalSummary}${diskSummaryLine}${validationErrorNote}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
               totalCreditsCost > 0 ? ` • -${totalCreditsCost.toFixed(4)} SYND` : ''
             }`,
             commandResult: executedCommands[executedCommands.length - 1],

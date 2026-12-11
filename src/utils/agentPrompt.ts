@@ -323,10 +323,19 @@ export function buildAgentExecutionPrompt(params: {
   }
 
   if (previousError) {
+    const isSyntaxErr =
+      /\b(?:SyntaxError|node --check|tsc|py_compile|json-parse|js-balance-check|Unexpected end of input|Parentesi|Blocchi aperti)\b/i.test(
+        previousError
+      );
     parts.push(
       '',
       '=== VERIFICATION / COMMAND ERROR OUTPUT (MUST DIAGNOSE AND FIX NOW) ===',
-      previousError
+      previousError,
+      ...(isSyntaxErr
+        ? [
+            'SYNTAX REPAIR RULE: The file currently fails syntax validation. Verify EVERY opening `(`, `{`, `[`, and backtick closes cleanly through the end of the file. If multiple blocks or trailing code are broken/missing, output a COMPLETE valid `<<<SYND_WRITE path="...">>>` replacement rather than a tiny end-of-file patch.',
+          ]
+        : [])
     );
   }
 
@@ -427,6 +436,7 @@ export function buildAgentSingleFilePrompt(params: {
   currentContent?: string;
   relatedFiles: Array<{ path: string; currentContent?: string }>;
   investigationNotes?: string;
+  previousError?: string;
   language: Language;
 }): string {
   const {
@@ -437,6 +447,7 @@ export function buildAgentSingleFilePrompt(params: {
     currentContent,
     relatedFiles,
     investigationNotes,
+    previousError,
     language,
   } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
@@ -450,7 +461,7 @@ export function buildAgentSingleFilePrompt(params: {
   const parts = [
     `USER REQUEST: ${userRequest}`,
     '',
-    `YOUR SINGLE TASK NOW: Write ONLY the COMPLETE updated content of \`${filePath}\` (${fileAction}: ${fileSummary || 'implement requested changes'}).`,
+    `YOUR SINGLE TASK NOW: Fix/update \`${filePath}\` (${fileAction}: ${fileSummary || 'implement requested changes'}).`,
     '',
     currentContent !== undefined
       ? `--- CURRENT CONTENT OF ${filePath} ---\n${currentContent}`
@@ -463,6 +474,9 @@ export function buildAgentSingleFilePrompt(params: {
   if (investigationNotes) {
     parts.push('', '=== INVESTIGATED WEB / DOCUMENTATION CONTEXT ===', investigationNotes);
   }
+  if (previousError) {
+    parts.push('', '=== CURRENT SYNTAX / VERIFICATION ERROR TO FIX COMPLETELY ===', previousError);
+  }
 
   const preferSurgicalPatch =
     fileAction === 'modify' &&
@@ -473,7 +487,7 @@ export function buildAgentSingleFilePrompt(params: {
     '',
     'CRITICAL OUTPUT RULE:',
     preferSurgicalPatch
-      ? `If changing only a portion of \`${filePath}\`, PREFER \`<<<SYND_EDIT path="${filePath}">>>\` with exact \`<<<SEARCH>>>\` ... \`<<<REPLACE>>>\` ... \`<<<END_SYND_EDIT>>>\` blocks to avoid rewriting unchanged lines. Otherwise start with \`<<<SYND_WRITE path="${filePath}">>>\` and end with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
+      ? `STRONGLY PREFERRED: Output surgical \`<<<SYND_EDIT path="${filePath}">>>\` blocks (\`<<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>\`) for the exact lines that need fixing so the output never gets truncated. Only output full \`<<<SYND_WRITE path="${filePath}">>>...<<<END_SYND_WRITE>>>\` if the entire file is incomplete/corrupted or rewriting >60% of lines. Finish with 1 short sentence in ${replyLang}.`
       : `Start IMMEDIATELY with \`<<<SYND_WRITE path="${filePath}">>>\` on the first line (NO markdown code fence inside or outside it, NO intro prose), output the COMPLETE working \`${filePath}\` content, and finish with \`<<<END_SYND_WRITE>>>\`, followed by 1 short sentence in ${replyLang}.`
   );
 

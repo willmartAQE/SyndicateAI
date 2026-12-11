@@ -247,6 +247,7 @@ export interface DispatchSwarmTaskOptions {
   autoTrimToWorkers?: boolean;
   allowReassign?: boolean;
   maxTflopsGap?: number;
+  farmerSpeed?: number;
   modelStrategy?: 'exact' | 'best-fit';
   dynamicQueue?: boolean;
   subtasks: SwarmSubtaskInput[];
@@ -791,6 +792,9 @@ class SyndNetworkClient {
         ...(options.allowReassign ? { allowReassign: true } : {}),
         ...(typeof options.maxTflopsGap === 'number' && options.maxTflopsGap > 0
           ? { maxTflopsGap: options.maxTflopsGap }
+          : {}),
+        ...(typeof options.farmerSpeed === 'number' && options.farmerSpeed > 0
+          ? { farmerSpeed: options.farmerSpeed }
           : {}),
         ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
         ...(options.dynamicQueue ? { dynamicQueue: true } : {}),

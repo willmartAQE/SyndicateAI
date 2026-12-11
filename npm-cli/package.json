@@ -1,6 +1,6 @@
 {
   "name": "syndicate-ai",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "Syndicate AI — Free, privacy-first, local & E2E decentralized AI coding Agent IDE, Semantic RAG, Multi-GPU worker & LoRA fine-tuning (Tauri v2 + Rust + Ollama/vLLM)",

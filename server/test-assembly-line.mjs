@@ -361,7 +361,10 @@ async function main() {
     assert.equal(reassignedA.taskHash, taskHashA);
     assert.equal(reassignedA.subtaskId, 'mt-3');
     assert.equal(reassignedA.microtaskHash, `${taskHashA}-3`);
-    assert.equal(reassignedA.workerNodeId, regW4.nodeId, 'Dropped W3 must failover to standby W4');
+    assert.ok(
+      [regW1.nodeId, regW2.nodeId].includes(reassignedA.workerNodeId),
+      'Dropped W3 must fail over to a worker at least as fast as the requester'
+    );
     assert.equal(reassignedA.retryCount, 1);
 
     const completeA = await wsReq.waitFor(
@@ -372,17 +375,19 @@ async function main() {
     assert.equal(completeA.errors.length, 0);
 
     const mt3ResultA = completeA.results.find((r) => r.subtaskId === 'mt-3');
-    assert.equal(mt3ResultA.workerNodeId, regW4.nodeId);
+    assert.equal(mt3ResultA.workerNodeId, reassignedA.workerNodeId);
     assert.equal(mt3ResultA.microtaskHash, `${taskHashA}-3`);
-    assert.ok(mt3ResultA.fullResponse.includes('W4-BACKUP'));
+    assert.ok(['W1', 'W2'].some((worker) => mt3ResultA.fullResponse.includes(worker)));
 
-    // Verify dropped W3 earned 0 extra credits (keeps only 2 SYND starter bonus)
+    // Verify the dropped and too-slow workers earned no extra credits.
     const dbCheckA = new Database(DB_PATH, { readonly: true });
     const w3RowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(regW3.nodeId);
     const w4RowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(regW4.nodeId);
+    const fallbackRowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(reassignedA.workerNodeId);
     dbCheckA.close();
     assert.equal(Number(w3RowA.credits), 2, 'Dropped worker W3 must earn 0 extra credits');
-    assert.ok(Number(w4RowA.credits) > 2, 'Backup worker W4 must earn credits');
+    assert.equal(Number(w4RowA.credits), 2, 'Slower worker W4 must not receive failover work');
+    assert.ok(Number(fallbackRowA.credits) > 2, 'Eligible failover worker must earn credits');
 
     // =========================================================================
     // TEST B: E2E Encrypted Assembly Line + Failover Reassignment
@@ -445,9 +450,12 @@ async function main() {
     );
     assert.equal(reassignedB.e2e, true);
     assert.ok(reassignedB.workerE2ePublicKey, 'Reassigned E2E event must include backup worker ECDH key');
-    assert.equal(reassignedB.workerNodeId, regW4.nodeId);
+    assert.ok(
+      [regW1.nodeId, regW2.nodeId].includes(reassignedB.workerNodeId),
+      'E2E failover must also exclude workers slower than the requester'
+    );
 
-    // Requester re-encrypts ONLY mt-3 for W4's new jobId
+    // Requester re-encrypts ONLY mt-3 for the eligible worker's new jobId.
     const freshMt3Kp = await generateEcdhPair();
     const mt3BackupAes = await deriveAesKey(freshMt3Kp.privateKey, reassignedB.workerE2ePublicKey, reassignedB.jobId);
     jobKeys.set(reassignedB.jobId, mt3BackupAes);
@@ -479,7 +487,13 @@ async function main() {
       const dec = await decryptJson(aesKey, r.jobId, r.encryptedResponse);
       decryptedOutputs.push(dec.fullResponse);
     }
-    assert.ok(decryptedOutputs.some((t) => t.includes('W4-BACKUP') && t.includes('CONFIDENTIAL_SECURITY')));
+    assert.ok(
+      decryptedOutputs.some(
+        (text) =>
+          ['W1', 'W2'].some((worker) => text.includes(worker)) &&
+          text.includes('CONFIDENTIAL_SECURITY')
+      )
+    );
 
     // Verify ZERO plaintext prompts or responses crossed the coordinator wire in Test B
     const testBWire = wireLog.slice(wireLogStartIdx).join('\n');
@@ -515,4 +529,3 @@ async function main() {
 }
 
 await main();
-

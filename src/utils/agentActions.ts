@@ -10,7 +10,7 @@ export type ParsedAgentToolAction =
   | { type: 'fetch_url'; url: string }
   | { type: 'search_external'; query: string }
   | { type: 'ctx_search'; queries: string[] }
-  | { type: 'write_file'; path: string; content: string }
+  | { type: 'write_file'; path: string; content: string; unclosed?: boolean }
   | { type: 'edit_file'; path: string; edits: SurgicalEditBlock[] }
   | { type: 'delete_file'; path: string }
   | { type: 'create_directory'; path: string }
@@ -518,9 +518,33 @@ export function applySurgicalEdits(
   let matchedCount = 0;
   const unmatchedSearches: string[] = [];
 
+  if (
+    content.length > 800 &&
+    edits.some(
+      (e) =>
+        e.search.length > content.length * 0.55 &&
+        e.replace.trim().length < e.search.trim().length * 0.15
+    )
+  ) {
+    return {
+      ok: false,
+      nextContent: originalContent,
+      matchedCount: 0,
+      unmatchedSearches: [
+        'Refused destructive edit that deletes >55% of the file with a short snippet; output complete <<<SYND_WRITE>>> instead.',
+      ],
+    };
+  }
+
   for (const edit of edits) {
-    const search = edit.search.replace(/\r\n/g, '\n');
-    const replace = edit.replace.replace(/\r\n/g, '\n');
+    const rawSearch = edit.search.replace(/\r\n/g, '\n');
+    const search = /^L\d+:\s?/m.test(rawSearch)
+      ? rawSearch.replace(/^L\d+:\s?/gm, '')
+      : rawSearch;
+    const rawReplace = edit.replace.replace(/\r\n/g, '\n');
+    const replace = /^L\d+:\s?/m.test(rawSearch)
+      ? rawReplace.replace(/^L\d+:\s?/gm, '')
+      : rawReplace;
     if (!search.trim()) continue;
 
     const exactIdx = content.indexOf(search);
@@ -664,7 +688,8 @@ export function parseAgentToolActions(
 
     const rawBody = rest.slice(0, endOffset);
     const cleanBody = unwrapOuterMarkdownFence(rawBody);
-    // Se il tag finale mancava del tutto a fine stream, accetta solo codice sostanziale non troncato a pochi char
+    // Se il tag finale mancava del tutto a fine stream, traccia `unclosed: true` cosi' lo store puo' rifiutare
+    // di sovrascrivere un file esistente con un output troncato a meta' (es. limite maxTokens).
     const hadExplicitClose = Boolean(
       closeMatch && typeof closeMatch.index === 'number' && closeMatch.index <= endOffset
     );
@@ -676,7 +701,12 @@ export function parseAgentToolActions(
       isValidAgentPlanPath(filePath) &&
       isValidAgentFileContent(filePath, cleanBody)
     ) {
-      actions.push({ type: 'write_file', path: filePath, content: cleanBody });
+      actions.push({
+        type: 'write_file',
+        path: filePath,
+        content: cleanBody,
+        unclosed: !hadExplicitClose,
+      });
     }
   }
 
@@ -701,6 +731,13 @@ export function parseAgentToolActions(
     }
     if (nextToolMatch && typeof nextToolMatch.index === 'number') {
       endOffset = Math.min(endOffset, nextToolMatch.index);
+    }
+    // Mai applicare una patch troncata senza chiusura esplicita: rischierebbe di tagliare a meta' il file!
+    const hadExplicitClose = Boolean(
+      closeMatch && typeof closeMatch.index === 'number' && closeMatch.index <= endOffset
+    );
+    if (!hadExplicitClose) {
+      continue;
     }
     const rawBody = rest.slice(0, endOffset);
     const edits = parseSurgicalEditBlocks(rawBody);
@@ -847,11 +884,25 @@ export function validateFrontendProjectIntegrity(
         continue;
       }
       const normalized = ref.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
-      if (!pathSet.has(normalized)) {
+      if (
+        !pathSet.has(normalized) &&
+        !pathSet.has(`public/${normalized}`) &&
+        !pathSet.has(`static/${normalized}`) &&
+        !pathSet.has(`dist/${normalized}`)
+      ) {
         issues.push(
           `[${html.path}] Asset locale referenziato non trovato: "${ref}"`
         );
       }
+    }
+    if (
+      html.content.length > 80 &&
+      !/<html[\s>]/i.test(html.content) &&
+      !/<body[\s>]/i.test(html.content)
+    ) {
+      issues.push(
+        `[${html.path}] Struttura HTML incompleta: manca <!DOCTYPE html><html><head>...<body>...</body></html>`
+      );
     }
   }
 

@@ -1023,6 +1023,7 @@ function selectDistinctWorkers({
   autoTrimToWorkers = true,
   requireE2e = false,
   maxTflopsGap = 0,
+  minWorkerSpeed = 0,
   modelStrategy = 'exact',
 }) {
   const candidates = [];
@@ -1079,8 +1080,16 @@ function selectDistinctWorkers({
 
   if (candidates.length === 0) return [];
 
+  const speedEligibleCandidates =
+    minWorkerSpeed > 0
+      ? candidates.filter((candidate) => candidate.effectiveSpeed >= minWorkerSpeed)
+      : candidates;
+  if (speedEligibleCandidates.length === 0) return [];
+
   const pool =
-    maxTflopsGap > 0 ? filterFastWorkerPool(candidates, maxTflopsGap) : candidates;
+    maxTflopsGap > 0
+      ? filterFastWorkerPool(speedEligibleCandidates, maxTflopsGap)
+      : speedEligibleCandidates;
 
   pool.sort(compareRankedWorkers);
 
@@ -1170,6 +1179,10 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
     }
 
     const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+    const effectiveSpeed = getEffectiveNodeSpeed(row, tflops);
+    if (swarm.minWorkerSpeed > 0 && effectiveSpeed < swarm.minWorkerSpeed) {
+      continue;
+    }
     candidates.push({
       worker,
       row,
@@ -1177,7 +1190,7 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
       alreadyInSwarm: activeSwarmWorkerIds.has(worker.nodeId) ? 1 : 0,
       busyCount: worker.busyJobs.size,
       tflops,
-      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
+      effectiveSpeed,
       tierRank: TIER_RANK[row.tier] || 0,
     });
   }
@@ -2625,6 +2638,14 @@ wss.on('connection', (ws) => {
       const autoTrim = msg.autoTrimToWorkers !== false;
       const dynamicQueue = msg.dynamicQueue === true;
       const maxTflopsGap = Number(msg.maxTflopsGap) > 0 ? Number(msg.maxTflopsGap) : 0;
+      const requestedFarmerSpeed = Number(msg.farmerSpeed);
+      const minWorkerSpeed =
+        Number.isFinite(requestedFarmerSpeed) && requestedFarmerSpeed > 0
+          ? Math.min(10000, requestedFarmerSpeed)
+          : getEffectiveNodeSpeed(
+              requester,
+              Number(requester.estimated_tflops) || MIN_NODE_TFLOPS
+            );
       const modelStrategy = msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact';
 
       const weightRank = { heavy: 3, medium: 2, light: 1 };
@@ -2639,6 +2660,7 @@ wss.on('connection', (ws) => {
         autoTrimToWorkers: dynamicQueue ? true : autoTrim,
         requireE2e: isE2e,
         maxTflopsGap,
+        minWorkerSpeed,
         modelStrategy,
       });
 
@@ -2646,8 +2668,10 @@ wss.on('connection', (ws) => {
         sendWsJson(ws, {
           type: 'swarm-error',
           swarmId,
-          code: isE2e ? 'NO_E2E_WORKERS_AVAILABLE' : 'NO_WORKERS_AVAILABLE',
-          error: isE2e
+          code: minWorkerSpeed > 0 ? 'NO_FARMER_SPEED_WORKERS' : isE2e ? 'NO_E2E_WORKERS_AVAILABLE' : 'NO_WORKERS_AVAILABLE',
+          error: minWorkerSpeed > 0
+            ? `Nessun worker compatibile raggiunge la velocità del farmer (${minWorkerSpeed.toFixed(2)} token/s).`
+            : isE2e
             ? `Nessun nodo worker E2E in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`
             : `Nessun nodo worker in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`,
         });
@@ -2669,6 +2693,7 @@ wss.on('connection', (ws) => {
         sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
         requesterWs: ws,
         requesterNodeId,
+        minWorkerSpeed,
         e2e: isE2e,
         jobIds: new Set(),
         subtaskMeta: new Map(),
@@ -3792,4 +3817,3 @@ server.listen(PORT, HOST, () => {
   console.log(`[Syndicate AI Server] WebSocket attivo su ws://${HOST}:${PORT}/ws`);
   console.log(`[Syndicate AI Server] Database SQLite: ${dbPath}`);
 });
-

@@ -2524,9 +2524,95 @@ struct UpdateCheckResult {
     error: Option<String>,
 }
 
+static GUI_SAFE_PATH_ENV: OnceLock<String> = OnceLock::new();
+
+fn build_gui_safe_path_env() -> String {
+    let existing = std::env::var("PATH").unwrap_or_default();
+    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+    let mut dirs: Vec<String> = existing
+        .split(sep)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .collect();
+
+    let mut push_if_dir = |p: PathBuf| {
+        if p.is_dir() {
+            let s = p.to_string_lossy().to_string();
+            if !dirs.contains(&s) {
+                dirs.push(s);
+            }
+        }
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for fixed in [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/Library/Frameworks/Python.framework/Versions/Current/bin",
+        ] {
+            push_if_dir(PathBuf::from(fixed));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let home_path = PathBuf::from(&home);
+            push_if_dir(home_path.join(".cargo").join("bin"));
+            push_if_dir(home_path.join(".local").join("bin"));
+            push_if_dir(home_path.join(".volta").join("bin"));
+            let nvm_dir = home_path.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                let mut versions: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|entry| entry.path().join("bin")))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                if let Some(latest) = versions.pop() {
+                    push_if_dir(latest);
+                }
+            }
+        }
+    }
+
+    dirs.join(sep)
+}
+
+pub(crate) fn gui_safe_path_env() -> &'static str {
+    GUI_SAFE_PATH_ENV.get_or_init(build_gui_safe_path_env).as_str()
+}
+
+fn resolve_command_binary(program: &str, path_env: &str) -> String {
+    if program.contains('/') || program.contains('\\') {
+        return program.to_string();
+    }
+    let sep = if cfg!(target_os = "windows") { ';' } else { ':' };
+    for dir in path_env.split(sep) {
+        if dir.trim().is_empty() {
+            continue;
+        }
+        let candidate = Path::new(dir).join(program);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+        #[cfg(target_os = "windows")]
+        for ext in ["exe", "cmd", "bat"] {
+            let win_cand = Path::new(dir).join(format!("{}.{}", program, ext));
+            if win_cand.is_file() {
+                return win_cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    program.to_string()
+}
+
 pub(crate) fn silent_command(program: &str) -> Command {
+    let path_env = gui_safe_path_env();
+    let resolved = resolve_command_binary(program, path_env);
     #[allow(unused_mut)]
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(resolved);
+    if !path_env.is_empty() {
+        cmd.env("PATH", path_env);
+    }
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
