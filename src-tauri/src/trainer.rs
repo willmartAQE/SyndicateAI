@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command as StdCommand, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -550,6 +550,18 @@ fn venv_python_path(home: &Path) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn pick_macos_trainer_python() -> String {
+    for candidate in ["python3.12", "python3.11", "python3.13"] {
+        if let Ok(output) = StdCommand::new(candidate).arg("--version").output() {
+            if output.status.success() {
+                return candidate.to_string();
+            }
+        }
+    }
+    "python3".to_string()
+}
+
 fn pick_python_executable(home: &Path) -> (String, bool) {
     let venv_py = venv_python_path(home);
     if venv_py.exists() {
@@ -559,7 +571,11 @@ fn pick_python_executable(home: &Path) -> (String, bool) {
     {
         ("python".to_string(), false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        (pick_macos_trainer_python(), false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         ("python3".to_string(), false)
     }
@@ -723,6 +739,28 @@ pub async fn install_trainer_dependencies(app: AppHandle) -> Result<TrainerEnvir
     let venv_dir = home.join("trainer-venv");
     let venv_py = venv_python_path(&home);
 
+    #[cfg(target_os = "macos")]
+    {
+        let incompatible_venv = venv_py.exists()
+            && StdCommand::new(&venv_py)
+                .args(["-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"])
+                .output()
+                .ok()
+                .and_then(|output| {
+                    if output.status.success() {
+                        String::from_utf8(output.stdout).ok()
+                    } else {
+                        None
+                    }
+                })
+                .map(|version| !version.trim().starts_with("3.12") && !version.trim().starts_with("3.11") && !version.trim().starts_with("3.13"))
+                .unwrap_or(true);
+
+        if incompatible_venv {
+            let _ = fs::remove_dir_all(&venv_dir);
+        }
+    }
+
     if !venv_py.exists() {
         let _ = app.emit(
             "trainer-log",
@@ -732,13 +770,15 @@ pub async fn install_trainer_dependencies(app: AppHandle) -> Result<TrainerEnvir
             }),
         );
         #[cfg(windows)]
-        let sys_py = "python";
-        #[cfg(not(windows))]
-        let sys_py = "python3";
+        let sys_py = "python".to_string();
+        #[cfg(target_os = "macos")]
+        let sys_py = pick_macos_trainer_python();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let sys_py = "python3".to_string();
 
         run_command_stream_logs(
             &app,
-            sys_py,
+            &sys_py,
             &[
                 "-m".to_string(),
                 "venv".to_string(),
