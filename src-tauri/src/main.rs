@@ -10,23 +10,306 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hint::black_box;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 #[cfg(not(target_os = "windows"))]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::System;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::process::Command as TokioCommand;
 
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 const DEFAULT_SERVER_URL: &str = "https://synd-ai-wm-01.fly.dev";
 const HEARTBEAT_INTERVAL_SECS: u64 = 5;
 static CACHED_CPU_GFLOPS: OnceLock<f64> = OnceLock::new();
+static OLLAMA_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaInstallProgress {
+    stage: String,
+    completed_bytes: u64,
+    total_bytes: u64,
+    percent: u8,
+}
+
+fn emit_ollama_install_progress(
+    app: &AppHandle,
+    stage: &str,
+    completed_bytes: u64,
+    total_bytes: u64,
+) {
+    let percent = if total_bytes > 0 {
+        ((completed_bytes.min(total_bytes) as f64 / total_bytes as f64) * 100.0).round() as u8
+    } else {
+        0
+    };
+    let _ = app.emit(
+        "ollama-install-progress",
+        OllamaInstallProgress {
+            stage: stage.to_string(),
+            completed_bytes,
+            total_bytes,
+            percent,
+        },
+    );
+}
+
+async fn download_ollama_installer(
+    app: &AppHandle,
+    url: &str,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    use tokio::io::AsyncWriteExt;
+
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("Impossibile individuare la cache per Ollama: {}", e))?;
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| format!("Impossibile creare la cache per Ollama: {}", e))?;
+    let file_path = cache_dir.join(file_name);
+    let response = match reqwest::get(url).await {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&file_path).await;
+            return Err(format!("Download installer Ollama fallito: {}", error));
+        }
+    };
+    if !response.status().is_success() {
+        let _ = tokio::fs::remove_file(&file_path).await;
+        return Err(format!(
+            "Download installer Ollama fallito (HTTP {}).",
+            response.status()
+        ));
+    }
+
+    let total_bytes = response.content_length().unwrap_or(0);
+    let mut stream = response.bytes_stream();
+    let mut file = tokio::fs::File::create(&file_path)
+        .await
+        .map_err(|e| format!("Impossibile creare il file installer Ollama: {}", e))?;
+    let mut completed_bytes = 0_u64;
+    let mut last_update = Instant::now();
+
+    emit_ollama_install_progress(app, "download", 0, total_bytes);
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&file_path).await;
+                return Err(format!("Download installer Ollama interrotto: {}", error));
+            }
+        };
+        if let Err(error) = file.write_all(&chunk).await {
+            let _ = tokio::fs::remove_file(&file_path).await;
+            return Err(format!("Scrittura installer Ollama fallita: {}", error));
+        }
+        completed_bytes += chunk.len() as u64;
+        if last_update.elapsed() >= Duration::from_millis(300) {
+            emit_ollama_install_progress(app, "download", completed_bytes, total_bytes);
+            last_update = Instant::now();
+        }
+    }
+    if let Err(error) = file.flush().await {
+        let _ = tokio::fs::remove_file(&file_path).await;
+        return Err(format!(
+            "Finalizzazione download Ollama fallita: {}",
+            error
+        ));
+    }
+    emit_ollama_install_progress(app, "download", completed_bytes, total_bytes);
+    Ok(file_path)
+}
+
+async fn install_ollama_platform(app: &AppHandle) -> Result<(), String> {
+    if ollama_binary_candidates().iter().any(|binary| {
+        silent_command(binary)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }) {
+        emit_ollama_install_progress(app, "start", 0, 0);
+        if spawn_local_ollama_serve() {
+            return Ok(());
+        }
+        return Err(
+            "Ollama è già installato ma non è stato possibile avviare `ollama serve`.".to_string(),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "Impossibile determinare la cartella utente macOS.".to_string())?;
+        let applications = home.join("Applications");
+        let target_app = applications.join("Ollama.app");
+        if target_app.exists() {
+            return Err(format!(
+                "Ollama.app esiste già in {} ma non è raggiungibile. Verifica l'installazione e riavvia l'app.",
+                target_app.display()
+            ));
+        }
+        let archive = download_ollama_installer(
+            app,
+            "https://ollama.com/download/Ollama-darwin.zip",
+            "Ollama-darwin.zip",
+        )
+        .await?;
+        tokio::fs::create_dir_all(&applications)
+            .await
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&archive);
+                format!("Impossibile creare la cartella Applicazioni utente: {}", e)
+            })?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let unpack_dir = std::env::temp_dir().join(format!("syndai-ollama-{}", nonce));
+        tokio::fs::create_dir(&unpack_dir)
+            .await
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&archive);
+                format!("Impossibile preparare l'estrazione di Ollama: {}", e)
+            })?;
+
+        emit_ollama_install_progress(app, "extract", 0, 0);
+        let unpack_result = TokioCommand::new("ditto")
+            .args(["-x", "-k", "--rsrc"])
+            .arg(&archive)
+            .arg(&unpack_dir)
+            .status()
+            .await;
+        if !matches!(unpack_result, Ok(status) if status.success()) {
+            let _ = tokio::fs::remove_dir_all(&unpack_dir).await;
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err("Estrazione dell'archivio ufficiale Ollama non riuscita.".to_string());
+        }
+
+        let extracted_app = unpack_dir.join("Ollama.app");
+        if !extracted_app.is_dir() {
+            let _ = tokio::fs::remove_dir_all(&unpack_dir).await;
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err("L'archivio ufficiale Ollama non contiene Ollama.app.".to_string());
+        }
+        let copy_result = TokioCommand::new("ditto")
+            .arg(&extracted_app)
+            .arg(&target_app)
+            .status()
+            .await;
+        let _ = tokio::fs::remove_dir_all(&unpack_dir).await;
+        if !matches!(copy_result, Ok(status) if status.success()) {
+            let _ = tokio::fs::remove_file(&archive).await;
+            return Err(format!(
+                "Installazione di Ollama in {} non riuscita.",
+                target_app.display()
+            ));
+        }
+        let _ = tokio::fs::remove_file(&archive).await;
+        emit_ollama_install_progress(app, "start", 0, 0);
+        TokioCommand::new("open")
+            .arg("-a")
+            .arg(&target_app)
+            .arg("--args")
+            .arg("hidden")
+            .spawn()
+            .map_err(|e| format!("Ollama è installato ma non si avvia: {}", e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let installer = download_ollama_installer(
+            app,
+            "https://ollama.com/download/OllamaSetup.exe",
+            "OllamaSetup.exe",
+        )
+        .await?;
+        emit_ollama_install_progress(app, "installer", 0, 0);
+        let status = match TokioCommand::new(installer.as_os_str()).status().await {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&installer).await;
+                return Err(format!(
+                    "Impossibile avviare l'installer ufficiale Ollama: {}",
+                    error
+                ));
+            }
+        };
+        let _ = tokio::fs::remove_file(&installer).await;
+        if !status.success() {
+            return Err(format!(
+                "L'installer Ollama è terminato con codice {}.",
+                status.code().unwrap_or(-1)
+            ));
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for existing_install in [
+            Path::new("/usr/local/lib/ollama"),
+            Path::new("/usr/lib/ollama"),
+            Path::new("/opt/ollama/lib/ollama"),
+        ] {
+            if existing_install.exists() {
+                return Err(format!(
+                    "È presente un'installazione Ollama in {}. Per sicurezza, aggiorna o rimuovi quella installazione prima di procedere.",
+                    existing_install.display()
+                ));
+            }
+        }
+        let installer =
+            download_ollama_installer(app, "https://ollama.com/install.sh", "ollama-install.sh")
+                .await?;
+        emit_ollama_install_progress(app, "installer", 0, 0);
+        let status = match TokioCommand::new("pkexec")
+            .arg("sh")
+            .arg(&installer)
+            .status()
+            .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&installer).await;
+                return Err(format!(
+                    "Avvio dell'installer Ollama con autorizzazione di sistema non riuscito (pkexec): {}. Installa Ollama da https://ollama.com/download/linux e riprova.",
+                    error
+                ));
+            }
+        };
+        let _ = tokio::fs::remove_file(&installer).await;
+        if !status.success() {
+            return Err("Installazione Ollama annullata o non riuscita.".to_string());
+        }
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    Err("Installazione automatica di Ollama non supportata su questo sistema.".to_string())
+}
+
+#[tauri::command]
+async fn install_ollama(app: AppHandle) -> Result<(), String> {
+    if OLLAMA_INSTALL_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+        return Err("Installazione Ollama già in corso.".to_string());
+    }
+    let result = install_ollama_platform(&app).await;
+    OLLAMA_INSTALL_IN_PROGRESS.store(false, Ordering::SeqCst);
+    result
+}
 
 /// Stato condiviso dell'applicazione gestito da Tauri.
 struct AppState {
@@ -1159,12 +1442,33 @@ fn is_local_engine_endpoint(endpoint: &str) -> bool {
 }
 
 fn spawn_local_ollama_serve() -> bool {
+    for bin in ollama_binary_candidates() {
+        if let Ok(_child) = silent_command(&bin)
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn ollama_binary_candidates() -> Vec<String> {
     let mut candidates: Vec<String> = vec!["ollama".to_string()];
     #[cfg(target_os = "macos")]
     {
         candidates.push("/usr/local/bin/ollama".to_string());
         candidates.push("/opt/homebrew/bin/ollama".to_string());
         candidates.push("/Applications/Ollama.app/Contents/Resources/ollama".to_string());
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(format!(
+                "{}/Applications/Ollama.app/Contents/Resources/ollama",
+                home
+            ));
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -1177,19 +1481,7 @@ fn spawn_local_ollama_serve() -> bool {
             candidates.push(format!("{}\\Programs\\Ollama\\ollama.exe", local_app_data));
         }
     }
-
-    for bin in candidates {
-        if let Ok(_child) = silent_command(&bin)
-            .arg("serve")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            return true;
-        }
-    }
-    false
+    candidates
 }
 
 /// Avvia automaticamente `ollama serve` in background se l'endpoint e' locale e non risponde,
@@ -4254,6 +4546,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             check_ollama_status,
             ensure_ollama_running,
+            install_ollama,
             list_models,
             generate_code,
             cancel_generation,
@@ -4656,4 +4949,3 @@ bad line without vram, NaN
         assert!(layers_16k < layers_4k);
     }
 }
-

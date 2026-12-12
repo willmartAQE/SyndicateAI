@@ -1,5 +1,89 @@
 import { AgentChatMessage, Language, ProjectContextPayload } from '../types';
 
+const BOOK_PDF_ASSEMBLY_RE = /\b(?:pdf|portable document format)\b/i;
+const BOOK_CONTENT_RE =
+  /\b(?:libro|book|capitol[oi]|chapter|chapters|\.md|markdown|contenuti|contents|indice|table of contents)\b/i;
+
+export function isBookPdfAssemblyRequest(request: string): boolean {
+  return (
+    BOOK_PDF_ASSEMBLY_RE.test(request) &&
+    BOOK_CONTENT_RE.test(request) &&
+    /\b(?:genera|crea|produci|unisci|integra|combina|compila|esporta|genera|generate|create|merge|integrate|combine|compile|export|build|single|one|tutti|tutte|all)\b/i.test(
+      request
+    )
+  );
+}
+
+function isShortContinuation(request: string): boolean {
+  const normalized = request.trim().toLowerCase();
+  return (
+    normalized.length <= 80 &&
+    (/^(?:riprova|riprovaci|retry|try again|again|continua|prosegui|continue)\b/i.test(
+      normalized
+    ) ||
+      /^(?:build_pdf\.py|pdf|pdf libro|genera pdf)$/i.test(normalized))
+  );
+}
+
+function isMissingPdfFeedback(request: string): boolean {
+  return (
+    /\b(?:pdf|libro|book)\b/i.test(request) &&
+    /\b(?:non|not|manca|missing|creato|generated|fatto|done|realizzato)\b/i.test(request)
+  );
+}
+
+function isPdfBuilderReference(request: string): boolean {
+  return /^(?:build_pdf\.py|pdf|pdf libro|genera pdf)$/i.test(request.trim());
+}
+
+/**
+ * Makes terse retries actionable while keeping the latest explicit request authoritative.
+ */
+export function resolveAgentFollowUpRequest(
+  request: string,
+  previousMessages: AgentChatMessage[],
+  language: Language
+): string {
+  if (!isShortContinuation(request)) return request;
+
+  const previousUserRequests = previousMessages
+    .filter((message) => message.role === 'user' && !message.isError)
+    .map((message) => message.content.trim())
+    .filter(Boolean);
+  if (previousUserRequests.length === 0) return request;
+
+  const lastPreviousRequest = previousUserRequests[previousUserRequests.length - 1];
+  const isCurrentPdfBuilderReference = isPdfBuilderReference(request);
+  const previousPdfRequest = [...previousUserRequests]
+    .reverse()
+    .find((message) => isBookPdfAssemblyRequest(message));
+
+  if (isCurrentPdfBuilderReference && previousPdfRequest) {
+    const feedback = [...previousUserRequests]
+      .reverse()
+      .find((message) => isMissingPdfFeedback(message));
+    const feedbackText = feedback ? `Latest feedback: "${feedback}".` : '';
+    return language === 'en'
+      ? `Complete the unfinished PDF deliverable from the user's request: "${previousPdfRequest}". ${feedbackText} Create or update build_pdf.py, then run it. Produce one PDF containing every chapter Markdown file in the project in natural/numeric chapter order, with a generated table of contents at the beginning. Do not substitute edits to individual chapters for the PDF deliverable.`
+      : `Completa il PDF ancora mancante richiesto dall'utente: "${previousPdfRequest}". ${feedbackText} Crea o aggiorna build_pdf.py e poi eseguilo. Produci un solo PDF con tutti i capitoli Markdown del progetto in ordine naturale/numerico, iniziando con un indice dei contenuti generato. Non sostituire il PDF con modifiche ai singoli capitoli.`;
+  }
+
+  if (/^(?:riprova|riprovaci|retry|try again|again|continua|prosegui|continue)\b/i.test(request.trim())) {
+    if (
+      previousPdfRequest &&
+      (isMissingPdfFeedback(lastPreviousRequest) ||
+        isPdfBuilderReference(lastPreviousRequest))
+    ) {
+      return language === 'en'
+        ? `Retry the original PDF task, which is still incomplete: "${previousPdfRequest}". Create or update build_pdf.py, run it, and produce one PDF containing all chapter Markdown files in natural/numeric order with a table of contents at the beginning. Do not edit chapters instead of creating the PDF.`
+        : `Riprova il task PDF originale, ancora incompleto: "${previousPdfRequest}". Crea o aggiorna build_pdf.py, eseguilo e produci un solo PDF con tutti i capitoli Markdown in ordine naturale/numerico e con indice iniziale. Non modificare i capitoli al posto di creare il PDF.`;
+    }
+    return lastPreviousRequest;
+  }
+
+  return request;
+}
+
 /**
  * Riassume gli ultimi turni di conversazione del progetto così l'LLM può continuare
  * lo stesso task anche dopo chiusura/riapertura dell'app o del workspace.
@@ -128,12 +212,13 @@ function pickPromptExamplePaths(
 } {
   const isDocTask = isDocumentWritingTask(userRequest, context);
   if (isDocTask) {
+    const isPdfAssembly = isBookPdfAssemblyRequest(userRequest);
     return {
       isDocTask: true,
-      examplePath: 'chapters/01_intro.md',
+      examplePath: isPdfAssembly ? 'build_pdf.py' : 'chapters/01_intro.md',
       readExamplePath: 'outline.md',
       mkdirExamplePath: 'chapters',
-      cmdExample: 'python3 -m py_compile build_pdf.py',
+      cmdExample: isPdfAssembly ? 'python3 build_pdf.py' : 'python3 -m py_compile build_pdf.py',
     };
   }
   const firstReal =
@@ -196,9 +281,12 @@ export function buildAgentPlanPrompt(
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
   const { isDocTask, examplePath } = pickPromptExamplePaths(userRequest, context);
-  const exampleAction = context.mainFiles.some((f) => f.path === examplePath)
+  const exampleAction =
+    context.mainFiles.some((f) => f.path === examplePath) ||
+    context.treeText.split(/\r?\n/).some((line) => line.trim() === examplePath)
     ? 'modify'
     : 'create';
+  const pdfAssembly = isBookPdfAssemblyRequest(userRequest);
 
   const openFilesBlock =
     openFileSnippets.length > 0
@@ -230,8 +318,19 @@ export function buildAgentPlanPrompt(
       ? [
           '',
           '=== DOCUMENT / BOOK MODE GUIDANCE ===',
-          'This is a book/manual/document authoring task. Unless the user explicitly asked for HTML/web, plan Markdown chapter files (e.g. `chapters/01_...md`) and Python scripts (`build_pdf.py`) if PDF export is requested — NEVER plan or edit `.html` or `.css` files (ignore any leftover `.html` placeholder file on disk)!',
+          pdfAssembly
+            ? 'This is a book PDF assembly task. Do not edit chapter contents; assemble the existing Markdown files into one PDF.'
+            : 'This is a book/manual/document authoring task. Unless the user explicitly asked for HTML/web, plan Markdown chapter files (e.g. `chapters/01_...md`) and Python scripts (`build_pdf.py`) if PDF export is requested — NEVER plan or edit `.html` or `.css` files (ignore any leftover `.html` placeholder file on disk)!',
           'CRITICAL: Treat `outline.md`, `README.md`, and any existing index/spec/guide file as READ-ONLY references! NEVER include `outline.md` (or any other reference file) in "files" to modify unless the user EXPLICITLY asks to edit/add/update the outline itself.',
+        ]
+      : []),
+    ...(pdfAssembly
+      ? [
+          '',
+          '=== REQUIRED BOOK PDF DELIVERABLE ===',
+          'The user asked for one actual PDF, not a chapter edit or a plan. The mandatory plan target is `build_pdf.py` (create it if missing, otherwise update it), and the mandatory command is `python3 build_pdf.py`.',
+          'The script must discover every chapter `.md` file in the project (prefer the `chapters/` folder when present), sort chapter numbers naturally, generate a table of contents as the first pages, render all chapters into one non-empty PDF named `book.pdf`, and print the final output path. Do not edit chapter Markdown unless the user separately asked to change its content.',
+          'List no individual chapters as write targets for this assembly request. The script must handle Markdown files and PDF-library errors explicitly, without silently reporting success when no PDF was created.',
         ]
       : []),
     '',
@@ -258,6 +357,7 @@ export function buildAgentPlanPrompt(
  */
 export function buildAgentExecutionPrompt(params: {
   userRequest: string;
+  bookPdfAssembly?: boolean;
   planSummary: string;
   targetFiles: Array<{ path: string; action: string; currentContent?: string }>;
   context: ProjectContextPayload;
@@ -269,6 +369,7 @@ export function buildAgentExecutionPrompt(params: {
 }): string {
   const {
     userRequest,
+    bookPdfAssembly: forceBookPdfAssembly,
     planSummary,
     targetFiles,
     context,
@@ -280,12 +381,22 @@ export function buildAgentExecutionPrompt(params: {
   } = params;
   const currentYear = new Date().getFullYear();
   const replyLang = language === 'en' ? 'English' : 'Italian';
-  const { isDocTask, examplePath, readExamplePath, mkdirExamplePath, cmdExample } =
+  const bookPdfAssembly =
+    Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
+  const {
+    isDocTask: detectedDocTask,
+    examplePath,
+    readExamplePath,
+    mkdirExamplePath,
+    cmdExample,
+  } =
     pickPromptExamplePaths(userRequest, context);
-  const resolvedExamplePath =
-    (isDocTask
-      ? targetFiles.find((f) => !/\.html?$/i.test(f.path))?.path
-      : targetFiles[0]?.path) || examplePath;
+  const isDocTask = bookPdfAssembly || detectedDocTask;
+  const resolvedExamplePath = bookPdfAssembly
+    ? 'build_pdf.py'
+    : (isDocTask
+        ? targetFiles.find((f) => !/\.html?$/i.test(f.path))?.path
+        : targetFiles[0]?.path) || examplePath;
 
   const fileContentsSection = targetFiles
     .map((f) => {
@@ -344,25 +455,52 @@ export function buildAgentExecutionPrompt(params: {
     '=== QUALITY & COMPLETENESS CONTRACT ===',
     ...(isDocTask
       ? [
-          `- Book/Manual/Document tasks: write deep, well-researched, publication-grade Markdown content (detailed chapter outlines, key concepts, practical rules, real-world examples, current year ${currentYear}) inside \`.md\` files (e.g. \`outline.md\`, \`chapters/01_...md\`).`,
+          ...(bookPdfAssembly
+            ? [
+                '- PDF assembly task: do not author, rewrite, or edit chapter Markdown. Only create or update `build_pdf.py` to assemble the existing chapters into `book.pdf`.',
+              ]
+            : [
+                `- Book/Manual/Document tasks: write deep, well-researched, publication-grade Markdown content (detailed chapter outlines, key concepts, practical rules, real-world examples, current year ${currentYear}) inside \`.md\` files (e.g. \`outline.md\`, \`chapters/01_...md\`).`,
+              ]),
           '- STRICTLY FORBIDDEN for document/book tasks: DO NOT create or edit `.html` or `.css` files unless explicitly requested! Never output stub placeholder text like `Descrizione del capitolo 1...` or copyright 2023.',
-          '- If external context/search results are missing for the topic, run ONE focused `<<<SYND_SEARCH query="..." />>>` query first to gather up-to-date concepts, before writing.',
+          ...(bookPdfAssembly
+            ? []
+            : [
+                '- If external context/search results are missing for the topic, run ONE focused `<<<SYND_SEARCH query="..." />>>` query first to gather up-to-date concepts, before writing.',
+              ]),
         ]
       : [
           '- API/Network tasks: verify real endpoint URLs, params, HTTP status checks (`res.ok`), `await res.json()`, and render ALL requested items visibly into the DOM with clear loading/error feedback. Declare every DOM variable (e.g. `document.getElementById(...)`); NEVER leave stub functions.',
           '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
         ]),
+    ...(bookPdfAssembly
+      ? [
+          '- BOOK PDF ASSEMBLY IS THE PRIMARY DELIVERABLE: create/update `build_pdf.py`, discover all chapter Markdown files (prefer `chapters/`), sort naturally by chapter number, generate a table of contents at the beginning, write a single non-empty `book.pdf`, and run `python3 build_pdf.py`. Do not replace this deliverable with chapter edits or a plan-only response.',
+          '- Use an available PDF library already declared/installed in the project; if unavailable, report the exact missing dependency rather than claiming the PDF was generated.',
+        ]
+      : []),
     '- Preserve existing working features unless asked to remove them, and ALWAYS write complete file contents (never ellipses `...` placeholders or partial stubs).',
     '',
     '=== TOOL OUTPUT PROTOCOL ===',
     'Emit ONLY the tool block(s) you need right now using these exact delimiters (NEVER copy or echo the bullet labels below):',
-    '- Surgical patch an EXISTING file (STRONGLY PREFERRED when fixing/updating part of an existing file — output ONLY changed lines to save time & credits):',
-    `<<<SYND_EDIT path="${resolvedExamplePath}">>>`,
-    '<<<SEARCH>>>',
-    '...exact existing lines to replace (include 2-3 surrounding lines)...',
-    '<<<REPLACE>>>',
-    '...new replacement lines...',
-    '<<<END_SYND_EDIT>>>',
+    ...(bookPdfAssembly
+      ? [
+          'For this PDF assembly task, you MUST create or fully replace `build_pdf.py` using exactly one complete SYND_WRITE block. Do not output a surgical patch, chapter edits, explanation, or a claim that files were written.',
+          'The required command `python3 build_pdf.py` will be run by the Agent after the script is written.',
+          'The write block must start on the first line:',
+          '<<<SYND_WRITE path="build_pdf.py">>>',
+          '...complete script content...',
+          '<<<END_SYND_WRITE>>>',
+        ]
+      : [
+          '- Surgical patch an EXISTING file (STRONGLY PREFERRED when fixing/updating part of an existing file — output ONLY changed lines to save time & credits):',
+          `<<<SYND_EDIT path="${resolvedExamplePath}">>>`,
+          '<<<SEARCH>>>',
+          '...exact existing lines to replace (include 2-3 surrounding lines)...',
+          '<<<REPLACE>>>',
+          '...new replacement lines...',
+          '<<<END_SYND_EDIT>>>',
+        ]),
     '- Write/create a NEW file or perform a full rewrite (>60% changed — provide COMPLETE file content):',
     `<<<SYND_WRITE path="${resolvedExamplePath}">>>`,
     '...complete file content...',
@@ -430,6 +568,7 @@ export function buildAgentDeepReviewPrompt(params: {
  */
 export function buildAgentSingleFilePrompt(params: {
   userRequest: string;
+  bookPdfAssembly?: boolean;
   filePath: string;
   fileAction: string;
   fileSummary: string;
@@ -441,6 +580,7 @@ export function buildAgentSingleFilePrompt(params: {
 }): string {
   const {
     userRequest,
+    bookPdfAssembly: forceBookPdfAssembly,
     filePath,
     fileAction,
     fileSummary,
@@ -451,6 +591,8 @@ export function buildAgentSingleFilePrompt(params: {
     language,
   } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
+  const bookPdfAssembly =
+    Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
 
   const contextBlock = relatedFiles
     .filter((f) => f.path !== filePath && typeof f.currentContent === 'string')
@@ -479,6 +621,10 @@ export function buildAgentSingleFilePrompt(params: {
   }
 
   const preferSurgicalPatch =
+    !(
+      bookPdfAssembly &&
+      /(?:^|\/)build_pdf\.py$/i.test(filePath)
+    ) &&
     fileAction === 'modify' &&
     typeof currentContent === 'string' &&
     currentContent.length > 350;
@@ -493,4 +639,3 @@ export function buildAgentSingleFilePrompt(params: {
 
   return parts.join('\n');
 }
-

@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
+  X,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
@@ -126,6 +127,7 @@ export const AgentFileExplorer: React.FC = () => {
     codeBlocks,
     activeCodeBlockId,
     openAgentProject,
+    closeAgentProject,
     refreshAgentProjectTree,
     reindexProjectRag,
     installRagEmbeddingModel,
@@ -178,17 +180,37 @@ export const AgentFileExplorer: React.FC = () => {
             <span>{t.openProject}</span>
           </button>
           {agentProjectOverview && (
-            <button
-              type="button"
-              onClick={() => void handleManualRefresh()}
-              disabled={agentIsRefreshing}
-              title={t.refreshTree}
-              className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-wait disabled:text-cyan-300"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${agentIsRefreshing ? 'animate-spin text-cyan-300' : ''}`}
-              />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void handleManualRefresh()}
+                disabled={agentIsRefreshing || agentIsBusy}
+                title={t.refreshTree}
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-wait disabled:text-cyan-300"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${agentIsRefreshing ? 'animate-spin text-cyan-300' : ''}`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    Object.values(agentPendingChanges).some((change) => change.status === 'pending') &&
+                    !window.confirm(t.closeProjectPendingConfirm)
+                  ) {
+                    return;
+                  }
+                  closeAgentProject();
+                }}
+                disabled={agentIsBusy || agentIsRefreshing}
+                title={t.closeProject}
+                aria-label={t.closeProject}
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
         </div>
       </div>

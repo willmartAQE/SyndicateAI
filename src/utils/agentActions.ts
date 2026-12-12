@@ -1,4 +1,5 @@
 import { AgentPlannedFileChange } from '../types';
+import { isBookPdfAssemblyRequest } from './agentPrompt';
 
 export interface SurgicalEditBlock {
   search: string;
@@ -21,6 +22,34 @@ export interface ParsedAgentPlanResponse {
   files: AgentPlannedFileChange[];
   commands: string[];
   commitMessage: string;
+}
+
+export function enforceBookPdfAssemblyPlan(
+  plan: ParsedAgentPlanResponse,
+  userRequest: string,
+  projectPaths: string[]
+): ParsedAgentPlanResponse {
+  if (!isBookPdfAssemblyRequest(userRequest)) return plan;
+
+  const scriptPath =
+    projectPaths.find((path) => path.toLowerCase() === 'build_pdf.py') || 'build_pdf.py';
+  const scriptExists = projectPaths.some(
+    (path) => path.toLowerCase() === scriptPath.toLowerCase()
+  );
+  const command = 'python3 build_pdf.py';
+  return {
+    ...plan,
+    explanation: 'Creo ed eseguo lo script che assembla tutti i capitoli in un unico PDF con indice iniziale.',
+    files: [
+      {
+        path: scriptPath,
+        action: scriptExists ? 'modify' : 'create',
+        summary: 'Genera e verifica il PDF completo del libro con indice iniziale',
+      },
+    ],
+    commands: [command],
+    commitMessage: 'feat(book): genera il PDF completo con indice',
+  };
 }
 
 const DAEMON_OR_GLOBAL_CMD_RE =
@@ -986,4 +1015,3 @@ export function validateFrontendProjectIntegrity(
 
   return Array.from(new Set(issues));
 }
-

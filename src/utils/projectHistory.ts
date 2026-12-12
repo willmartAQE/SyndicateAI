@@ -108,6 +108,14 @@ export function saveLastOpenedProjectPath(projectRoot: string): void {
   }
 }
 
+export function clearLastOpenedProjectPath(): void {
+  try {
+    localStorage.removeItem(LAST_PROJECT_KEY);
+  } catch {
+    // Ignora
+  }
+}
+
 export function loadLastOpenedProjectPath(): string | null {
   try {
     const val = localStorage.getItem(LAST_PROJECT_KEY);
@@ -116,4 +124,3 @@ export function loadLastOpenedProjectPath(): string | null {
     return null;
   }
 }
-

@@ -29,6 +29,7 @@ import {
   NodeContributionSummary,
   NodeTier,
   OllamaModel,
+  OllamaInstallProgress,
   OllamaStatus,
   ProjectContextPayload,
   ProjectFileContent,
@@ -74,6 +75,7 @@ import {
   getRagStatus,
   indexProjectRag,
   installRecommendedModel,
+  installOllama,
   installTrainerDependencies,
   isTauriRuntime,
   listModels,
@@ -110,9 +112,12 @@ import {
   buildAgentSingleFilePrompt,
   buildAgentSystemPrompt,
   formatRecentAgentHistoryForPrompt,
+  isBookPdfAssemblyRequest,
+  resolveAgentFollowUpRequest,
 } from '../utils/agentPrompt';
 import {
   applySurgicalEdits,
+  enforceBookPdfAssemblyPlan,
   parseAgentPlanResponse,
   parseAgentToolActions,
   sanitizeAgentCommands,
@@ -139,6 +144,7 @@ import {
 } from '../utils/atMentions';
 import {
   clearProjectChatHistory,
+  clearLastOpenedProjectPath,
   loadLastOpenedProjectPath,
   loadProjectChatHistory,
   saveLastOpenedProjectPath,
@@ -169,7 +175,6 @@ const STORAGE_KEYS = {
   theme: 'synd_ai_theme',
   deepLoopLevel: 'synd_ai_audit_mode',
   routingMode: 'synd_ai_routing_mode',
-  sharingEnabled: 'synd_ai_sharing_enabled',
   authToken: 'synd_ai_auth_token',
   engineApiKey: 'synd_ai_engine_api_key',
   allowRemoteTraining: 'synd_ai_allow_remote_training',
@@ -190,6 +195,15 @@ function readStorage(key: string, fallback: string): string {
     return localStorage.getItem(key) || fallback;
   } catch {
     return fallback;
+  }
+}
+
+function isLocalEngineUrl(endpoint: string): boolean {
+  try {
+    const hostname = new URL(endpoint).hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  } catch {
+    return false;
   }
 }
 
@@ -218,6 +232,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 interface AppStoreState {
   // Stato Ollama
   ollamaStatus: OllamaStatus;
+  ollamaInstallProgress: OllamaInstallProgress | null;
   models: OllamaModel[];
   selectedModel: string;
   ollamaUrl: string;
@@ -282,6 +297,8 @@ interface AppStoreState {
   syncInitialRegistration: (specs: HardwareSpecs, resolvedName: string) => Promise<void>;
   recoverSharingAuth: () => Promise<void>;
   refreshOllama: (silent?: boolean) => Promise<void>;
+  bootstrapOllama: () => Promise<void>;
+  applyOllamaInstallProgress: (progress: OllamaInstallProgress) => void;
   refreshEngineRecommendation: () => Promise<void>;
   applyEngineInstallProgress: (progress: EngineInstallProgress) => void;
   installAndActivateRecommendedEngine: () => Promise<void>;
@@ -346,6 +363,7 @@ interface AppStoreState {
   setWorkspaceMode: (mode: AppWorkspaceMode) => void;
   setAgentPermissionMode: (mode: AgentPermissionMode) => void;
   openAgentProject: (path?: string, silentRestore?: boolean) => Promise<void>;
+  closeAgentProject: () => void;
   refreshAgentProjectTree: () => Promise<void>;
   refreshRagStatus: () => Promise<void>;
   reindexProjectRag: (force?: boolean) => Promise<void>;
@@ -692,6 +710,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     endpoint: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
     error: null,
   },
+  ollamaInstallProgress: null,
   models: [],
   selectedModel: readStorage(STORAGE_KEYS.selectedModel, 'codellama:7b'),
   ollamaUrl: readStorage(STORAGE_KEYS.ollamaUrl, 'http://localhost:11434'),
@@ -840,14 +859,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().syncInitialRegistration(specs, savedName),
     ]);
 
-    // Attiva la Sharing Mode di default all'avvio se l'utente non l'ha disattivata manualmente
-    if (
-      readStorage(STORAGE_KEYS.sharingEnabled, 'true') !== 'false' &&
-      !get().isSharing &&
-      get().serverConnected &&
-      get().nodeId
-    ) {
+    // Sharing Mode è attiva per ogni sessione; l'utente può disattivarla fino al prossimo avvio.
+    if (!get().isSharing && get().serverConnected && get().nodeId) {
       await get().toggleSharingMode(true).catch(() => {});
+    }
+
+    if (!get().ollamaStatus.running && isLocalEngineUrl(get().ollamaUrl)) {
+      await get().bootstrapOllama();
     }
 
     if (isTauriRuntime() && !get().agentProjectOverview) {
@@ -869,6 +887,54 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   applyEngineInstallProgress: (progress: EngineInstallProgress) => {
     set({ engineInstallProgress: progress });
+  },
+
+  applyOllamaInstallProgress: (progress: OllamaInstallProgress) => {
+    set({ ollamaInstallProgress: progress });
+  },
+
+  bootstrapOllama: async () => {
+    const currentProgress = get().ollamaInstallProgress;
+    if (
+      !isTauriRuntime() ||
+      get().ollamaStatus.running ||
+      !isLocalEngineUrl(get().ollamaUrl) ||
+      (currentProgress && currentProgress.stage !== 'error' && currentProgress.stage !== 'waiting')
+    ) {
+      return;
+    }
+
+    set({
+      ollamaInstallProgress: {
+        stage: 'preparing',
+        completedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+      },
+    });
+
+    try {
+      await installOllama();
+      await get().refreshOllama();
+      if (!get().ollamaStatus.running) {
+        set((state) => ({
+          ollamaInstallProgress: state.ollamaInstallProgress
+            ? { ...state.ollamaInstallProgress, stage: 'waiting' }
+            : null,
+        }));
+      }
+    } catch (err) {
+      const message = extractErrorMessage(err, 'Installazione di Ollama non riuscita.');
+      set({
+        ollamaInstallProgress: {
+          stage: 'error',
+          completedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+        },
+        networkError: message,
+      });
+    }
   },
 
   activateRecommendedEngine: () => {
@@ -1044,6 +1110,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       if (status.running) {
         const availableModels = await listModels(ollamaUrl).catch(() => []);
+        set({ ollamaInstallProgress: null });
         if (silent) {
           const prevSig = prevModels.map((m) => m.name).sort().join('\n');
           const nextSig = availableModels.map((m) => m.name).sort().join('\n');
@@ -1051,6 +1118,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             set({
               ollamaStatus: status,
               models: availableModels,
+              ollamaInstallProgress: null,
             });
           }
           return;
@@ -1079,6 +1147,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           models: availableModels,
           selectedModel: nextModel,
           isCheckingOllama: false,
+          ollamaInstallProgress: null,
         });
       } else {
         if (silent) {
@@ -2755,9 +2824,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           serverConnected: true,
           isTogglingShare: false,
         });
-        writeStorage(STORAGE_KEYS.sharingEnabled, 'true');
       } else {
-        writeStorage(STORAGE_KEYS.sharingEnabled, 'false');
         const res = await stopSharingMode(
           state.serverUrl,
           state.nodeId,
@@ -3090,6 +3157,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ],
       }));
     }
+  },
+
+  closeAgentProject: () => {
+    const state = get();
+    const projectRoot = state.agentProjectOverview?.projectRoot;
+    if (!projectRoot || state.agentIsBusy || state.agentIsRefreshing) return;
+
+    saveProjectChatHistory(projectRoot, state.agentMessages);
+    clearLastOpenedProjectPath();
+    planRagContextCache.clear();
+    set({
+      agentProjectOverview: null,
+      agentProjectContext: null,
+      agentOpenTabs: [],
+      agentSelectedFilePath: null,
+      agentOpenedFiles: {},
+      agentOpenedFile: null,
+      agentDiffs: [],
+      agentPendingChanges: {},
+      agentTerminalHistory: [],
+      agentIsRefreshing: false,
+      agentLastRefreshedAt: null,
+      agentStatusText: null,
+      agentStreamingText: '',
+      ragStatus: null,
+      ragIndexing: false,
+      ragInstallingModel: false,
+      agentMessages: [],
+    });
   },
 
   refreshAgentProjectTree: async () => {
@@ -3662,9 +3758,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         isLargeProject,
       });
 
-      let enrichedAgentPrompt = agentPromptWithAttachments;
       const overviewTree = get().agentProjectOverview?.tree || [];
       const projectFiles = flattenProjectFilePaths(overviewTree);
+      const previousAgentMessages = get().agentMessages.slice(0, -1);
+      const planningRequest = resolveAgentFollowUpRequest(
+        trimmed,
+        previousAgentMessages,
+        language
+      );
+      const attachmentContext =
+        agentPromptWithAttachments === trimmed
+          ? ''
+          : agentPromptWithAttachments.slice(trimmed.length).trim();
+      let enrichedAgentPrompt =
+        planningRequest === trimmed
+          ? agentPromptWithAttachments
+          : `${planningRequest}${attachmentContext ? `\n\n${attachmentContext}` : ''}`;
       enrichedAgentPrompt = await resolveAtMentionsAndSearchContext({
         rawPrompt: trimmed,
         basePrompt: enrichedAgentPrompt,
@@ -3714,14 +3823,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ])
       );
       const ragRes = await resolveProjectRagContext({
-        rawPrompt: trimmed,
+        rawPrompt: planningRequest,
         excludePaths: excludeFromRagPaths,
         ollamaUrl,
       });
 
-      const conversationHistory = formatRecentAgentHistoryForPrompt(
-        get().agentMessages.slice(0, -1)
-      );
+      const conversationHistory =
+        planningRequest === trimmed
+          ? formatRecentAgentHistoryForPrompt(previousAgentMessages)
+          : '';
       const systemPrompt = buildAgentSystemPrompt(context, language);
       const planPrompt = buildAgentPlanPrompt(
         enrichedAgentPrompt,
@@ -3824,7 +3934,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
 
-      const parsedPlan = parseAgentPlanResponse(rawPlanText, trimmed);
+      const parsedPlan = enforceBookPdfAssemblyPlan(
+        parseAgentPlanResponse(rawPlanText, planningRequest),
+        planningRequest,
+        projectFiles
+      );
       const planId = `plan-${Date.now()}`;
       if (ragRes.contextBlock) {
         planRagContextCache.set(planId, ragRes.contextBlock);
@@ -3897,6 +4011,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const planMsg = get().agentMessages.find((m) => m.plan?.id === planId);
     const plan = planMsg?.plan;
     if (!plan || plan.status === 'executing' || plan.status === 'cancelled') return;
+    const pdfBuilderTarget = plan.files.find((file) =>
+      /(?:^|\/)build_pdf\.py$/i.test(file.path)
+    )?.path;
+    const isPdfAssemblyTask =
+      isBookPdfAssemblyRequest(plan.prompt) || Boolean(pdfBuilderTarget);
 
     const {
       language,
@@ -4036,6 +4155,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let lastFailureSignature = '';
       let finalSummary = '';
       let lastCommandFailed = false;
+      let pdfOutputVerified = false;
       const executedCommands: CommandOutputResult[] = [];
       const investigationNotesList: string[] = [];
       const writtenFilesThisPlan = new Set<string>();
@@ -4327,11 +4447,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   : `Scrittura codice dal contesto raccolto (${attempt}/3)...`,
         });
 
-        const execHistory = formatRecentAgentHistoryForPrompt(
-          get().agentMessages.filter((m) => m.plan?.id !== planId)
-        );
+        const execHistory = isPdfAssemblyTask
+          ? ''
+          : formatRecentAgentHistoryForPrompt(
+              get().agentMessages.filter((m) => m.plan?.id !== planId)
+            );
         const execPrompt = buildAgentExecutionPrompt({
           userRequest: plan.prompt,
+          bookPdfAssembly: isPdfAssemblyTask,
           planSummary: planSummaryText,
           targetFiles,
           context,
@@ -4358,11 +4481,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           emitStream: true,
         });
 
-        const { actions, summaryText } = parseAgentToolActions(
+        const parsedActions = parseAgentToolActions(
           rawExecText,
           plan.files.map((f) => f.path)
         );
-        finalSummary = summaryText;
+        const actions = isPdfAssemblyTask
+          ? parsedActions.actions.filter(
+              (action) =>
+                action.type === 'write_file' &&
+                action.path.toLowerCase() ===
+                  (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
+            )
+          : parsedActions.actions;
+        finalSummary = parsedActions.summaryText;
 
         const nextPendingMap: Record<string, AgentPendingChange> = {
           ...get().agentPendingChanges,
@@ -4576,6 +4707,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               const curTarget = targetFiles.find((t) => t.path === pf.path);
               const singlePrompt = buildAgentSingleFilePrompt({
                 userRequest: plan.prompt,
+                bookPdfAssembly: isPdfAssemblyTask,
                 filePath: pf.path,
                 fileAction: pf.action,
                 fileSummary: pf.summary,
@@ -4641,11 +4773,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         // Aggiunge anche i comandi pianificati nella Fase 1 solo quando ci sono effettive scritture o nessuna investigazione pendente
-        if (attempt === 0 && (passTouchedPaths.length > 0 || !investigatedInPass)) {
+        const pdfBuilderWasWritten = passTouchedPaths.some(
+          (path) => path.toLowerCase() === (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
+        );
+        if (
+          (attempt === 0 && (passTouchedPaths.length > 0 || !investigatedInPass)) ||
+          (isPdfAssemblyTask && (pdfBuilderWasWritten || !investigatedInPass))
+        ) {
           for (const plannedCmd of plan.commands) {
             if (!cmdsToRun.includes(plannedCmd)) {
               cmdsToRun.push(plannedCmd);
             }
+          }
+          if (isPdfAssemblyTask && !cmdsToRun.includes('python3 build_pdf.py')) {
+            cmdsToRun.push('python3 build_pdf.py');
           }
         }
 
@@ -4788,6 +4929,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   ? `Command \`${cmd}\` failed (exit ${res.exitCode}):\n${res.compressedSummary}`
                   : `Command \`${cmd}\` failed (exit ${res.exitCode}):\nSTDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`;
                 break;
+              } else if (
+                isPdfAssemblyTask &&
+                /^(?:python3?|python)\s+(?:\.\/)?build_pdf\.py(?:\s|$)/i.test(cmd)
+              ) {
+                const findBookPdf = (
+                  nodes: ProjectOverview['tree']
+                ): ProjectOverview['tree'][number] | undefined => {
+                  for (const node of nodes) {
+                    if (!node.isDir && node.relativePath.toLowerCase() === 'book.pdf') {
+                      return node;
+                    }
+                    const nested = findBookPdf(node.children);
+                    if (nested) return nested;
+                  }
+                  return undefined;
+                };
+                const bookPdf = findBookPdf(get().agentProjectOverview?.tree || []);
+                if (!bookPdf || bookPdf.sizeBytes === 0) {
+                  lastCommandFailed = true;
+                  previousError =
+                    'The PDF build command exited successfully, but it did not create a non-empty book.pdf at the project root.';
+                  break;
+                }
+                pdfOutputVerified = true;
               } else if (res.compressedSummary) {
                 investigationNotesList.push(
                   `--- TERMINAL OUTPUT (${cmd}, exit 0) ---\n${res.compressedSummary}`
@@ -4824,6 +4989,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const touchedAfterLoop = Object.keys(get().agentPendingChanges);
       if (
         !lastCommandFailed &&
+        !isPdfAssemblyTask &&
         deepLoopLevel !== 'off' &&
         touchedAfterLoop.length > 0
       ) {
@@ -4961,14 +5127,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         writtenList.length === 0 &&
         executedCommands.length === 0 &&
         plan.files.length > 0;
+      const pdfOutputFailure = isPdfAssemblyTask && !pdfOutputVerified;
+      if (pdfOutputFailure) {
+        lastCommandFailed = true;
+        previousError =
+          previousError ||
+          'The PDF assembly task ended without verifying a non-empty book.pdf at the project root.';
+        finalSummary =
+          language === 'en'
+            ? 'The PDF was not generated or verified; the task is incomplete.'
+            : 'Il PDF non è stato generato o verificato: il task è incompleto.';
+      } else if (zeroEffectFailure) {
+        finalSummary =
+          language === 'en'
+            ? 'No project changes were made because the model produced no valid file or command actions.'
+            : 'Nessuna modifica al progetto: il modello non ha prodotto blocchi di scrittura o comandi validi.';
+      }
 
       updatePlanState({
-        status: zeroEffectFailure || lastCommandFailed ? 'error' : 'completed',
+        status: zeroEffectFailure || pdfOutputFailure || lastCommandFailed ? 'error' : 'completed',
         creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
       });
 
       const validationErrorNote =
-        !zeroEffectFailure && lastCommandFailed && previousError
+        !zeroEffectFailure && (lastCommandFailed || pdfOutputFailure) && previousError
           ? language === 'en'
             ? `\n\n⚠️ **Verification / syntax error remaining:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
             : `\n\n⚠️ **Errore di verifica / sintassi residuo:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``

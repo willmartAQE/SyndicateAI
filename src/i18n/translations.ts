@@ -286,6 +286,8 @@ export interface TranslationDict {
   agent: {
     explorerTitle: string;
     openProject: string;
+    closeProject: string;
+    closeProjectPendingConfirm: string;
     refreshTree: string;
     filesLabel: string;
     linesLabel: string;
@@ -586,7 +588,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Condivisione Risorse (Sharing Mode)',
       sharingDesc: (rate, tier) =>
-        `Invia heartbeat ogni 5s e accumula ${rate.toFixed(2)} Crediti SYND/min (Tier ${tier})`,
+        `Attiva a ogni avvio: GPU, CPU e RAM possono eseguire task remoti finché la condivisione resta attiva. Accumuli ${rate.toFixed(2)} Crediti SYND/min (Tier ${tier}); puoi disattivarla qui fino al prossimo avvio.`,
       privacyNoticeTitle: 'Garanzia Privacy-by-Design',
       privacyNoticeBody:
         'Usa un alias anonimo: Syndicate AI non raccoglie email, IP, nome dispositivo, prompt o codice.',
@@ -751,6 +753,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     agent: {
       explorerTitle: 'Esplora Progetto',
       openProject: 'Apri Progetto',
+      closeProject: 'Chiudi progetto e continua in Chat AI',
+      closeProjectPendingConfirm:
+        'Ci sono modifiche AI ancora in attesa. Chiudendo il progetto verranno scartate. Vuoi continuare?',
       refreshTree: 'Aggiorna albero file',
       filesLabel: 'file',
       linesLabel: 'righe',
@@ -1054,7 +1059,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       tabTutorial: 'Tutorial & Manifesto',
       sharingTitle: 'Resource Sharing (Sharing Mode)',
       sharingDesc: (rate, tier) =>
-        `Sends a heartbeat every 5s to earn ${rate.toFixed(2)} SYND Credits/min (Tier ${tier})`,
+        `Enabled on every startup: your GPU, CPU and RAM may run remote tasks while sharing stays active. Earn ${rate.toFixed(2)} SYND Credits/min (Tier ${tier}); turn it off here until the next launch.`,
       privacyNoticeTitle: 'Privacy-by-Design Guarantee',
       privacyNoticeBody:
         'Use an anonymous alias: Syndicate AI never collects emails, IPs, device names, prompts, or code.',
@@ -1219,6 +1224,9 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     agent: {
       explorerTitle: 'Project Explorer',
       openProject: 'Open Project',
+      closeProject: 'Close project and continue in AI Chat',
+      closeProjectPendingConfirm:
+        'AI changes are still pending. Closing the project will discard them. Continue?',
       refreshTree: 'Refresh project tree',
       filesLabel: 'files',
       linesLabel: 'lines',

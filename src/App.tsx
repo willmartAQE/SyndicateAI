@@ -33,6 +33,7 @@ export const App: React.FC = () => {
     language,
     theme,
     ollamaStatus,
+    ollamaInstallProgress,
     ollamaUrl,
     engineApiKey,
     models,
@@ -48,6 +49,7 @@ export const App: React.FC = () => {
     setLanguage,
     initializeApp,
     refreshOllama,
+    bootstrapOllama,
     refreshLeaderboard,
     appendStreamToken,
     applyHeartbeatPayload,
@@ -64,6 +66,7 @@ export const App: React.FC = () => {
     toggleDebugOpen,
     engineRecommendation,
     applyEngineInstallProgress,
+    applyOllamaInstallProgress,
     allowRemoteTraining,
     trainerEnv,
     isTrainingLora,
@@ -163,11 +166,6 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
-    if (!didInitRef.current) {
-      didInitRef.current = true;
-      void initializeApp();
-    }
-
     const unlistenPromise = subscribeTauriEvents({
       onOllamaChunk: (payload) => {
         if (payload.token) {
@@ -197,7 +195,15 @@ export const App: React.FC = () => {
       onEngineInstallProgress: (payload) => {
         applyEngineInstallProgress(payload);
       },
+      onOllamaInstallProgress: (payload) => {
+        applyOllamaInstallProgress(payload);
+      },
     });
+
+    if (!didInitRef.current) {
+      didInitRef.current = true;
+      void initializeApp();
+    }
 
     return () => {
       void unlistenPromise.then((unlisten) => unlisten());
@@ -209,6 +215,7 @@ export const App: React.FC = () => {
     setNetworkError,
     recoverSharingAuth,
     applyEngineInstallProgress,
+    applyOllamaInstallProgress,
   ]);
 
   // Connessione WebSocket persistente per Task Routing distribuito, worker jobs e leaderboard live
@@ -590,6 +597,82 @@ export const App: React.FC = () => {
               {t.header.retry}
             </button>
           </div>
+        </div>
+      )}
+
+      {ollamaInstallProgress && !ollamaStatus.running && (
+        <div className="flex items-center gap-3 border-b border-cyan-500/20 bg-cyan-950/30 px-4 py-2 text-xs text-cyan-100">
+          <RefreshCw
+            className={`h-3.5 w-3.5 shrink-0 ${
+              ollamaInstallProgress.stage === 'error' ? '' : 'animate-spin'
+            }`}
+          />
+          <div className="min-w-0 flex-1">
+            <p className="truncate">
+              {language === 'en' ? 'Ollama setup' : 'Configurazione Ollama'}:{' '}
+              {ollamaInstallProgress.stage === 'download'
+                ? language === 'en'
+                  ? `Downloading ${ollamaInstallProgress.percent}%`
+                  : `Download ${ollamaInstallProgress.percent}%`
+                : ollamaInstallProgress.stage === 'extract'
+                  ? language === 'en'
+                    ? 'Extracting application...'
+                    : 'Estrazione applicazione...'
+                  : ollamaInstallProgress.stage === 'installer'
+                    ? language === 'en'
+                      ? 'Waiting for the official installer...'
+                      : "In attesa dell'installer ufficiale..."
+                    : ollamaInstallProgress.stage === 'start'
+                      ? language === 'en'
+                        ? 'Starting Ollama...'
+                        : 'Avvio di Ollama...'
+                      : ollamaInstallProgress.stage === 'waiting'
+                        ? language === 'en'
+                          ? 'Installer finished; check Ollama status.'
+                          : "Installer terminato; verifica lo stato di Ollama."
+                        : ollamaInstallProgress.stage === 'error'
+                          ? language === 'en'
+                            ? 'Ollama setup failed.'
+                            : 'Configurazione Ollama non riuscita.'
+                          : language === 'en'
+                            ? 'Preparing official Ollama installer...'
+                            : 'Preparazione installer ufficiale Ollama...'}
+            </p>
+            {ollamaInstallProgress.stage === 'download' && (
+              <div
+                className="mt-1 h-1 overflow-hidden rounded bg-slate-800"
+                role="progressbar"
+                aria-valuenow={ollamaInstallProgress.percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="h-full bg-cyan-400 transition-[width]"
+                  style={{ width: `${ollamaInstallProgress.percent}%` }}
+                />
+              </div>
+            )}
+          </div>
+          {(ollamaInstallProgress.stage === 'error' ||
+            ollamaInstallProgress.stage === 'waiting') && (
+            <button
+              type="button"
+              onClick={() =>
+                ollamaInstallProgress.stage === 'error'
+                  ? void bootstrapOllama()
+                  : void refreshOllama()
+              }
+              className="shrink-0 rounded border border-cyan-400/30 px-2 py-1 font-semibold hover:bg-cyan-400/10"
+            >
+              {ollamaInstallProgress.stage === 'error'
+                ? language === 'en'
+                  ? 'Retry'
+                  : 'Riprova'
+                : language === 'en'
+                  ? 'Check'
+                  : 'Verifica'}
+            </button>
+          )}
         </div>
       )}
 

@@ -26,6 +26,13 @@ export interface OllamaStatus {
   backend?: 'ollama' | 'openai' | 'vllm' | 'sglang' | string;
 }
 
+export interface OllamaInstallProgress {
+  stage: string;
+  completedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 export interface OllamaModel {
   name: string;
   size: number;
@@ -653,4 +660,3 @@ export interface SavedLoraAdapter {
   sizeBytes: number;
   hasMergedHf: boolean;
 }
-

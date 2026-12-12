@@ -12,7 +12,7 @@
 
 **Syndicate AI** is a cross-platform desktop IDE (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React**, **Rust**, **Monaco Editor**, and **Ollama**. It combines an autonomous **3-Panel Coding Agent**, instant **Scratchpad Vibe Coding**, **P2P / Swarm distributed inference** with end-to-end encryption, and **SYND Credits** — with **zero personal data** collected.
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.50`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.51`**).
 
 ---
 
@@ -28,6 +28,8 @@ Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQ
 ## Key Features
 
 - **3-Panel Agent Workspace & Live Diff**: File Explorer, multi-tab offline **Monaco Editor** (streaming edits live directly into the editor with red/green Diff **Accept / Reject**), and bottom **Sandboxed Terminal** with clickable error fixes.
+- **Projectless AI Chat**: Close the active project from the Explorer to return to the regular AI chat and Scratchpad; project chat history is retained, and pending AI edits are confirmed before closing.
+- **Automatic Ollama Setup**: Desktop startup checks for Ollama, downloads and installs the official platform package when missing, and starts `ollama serve`. Installer progress is shown in-app; Windows/Linux may request OS authorization. Model downloads remain separate.
 - **Cursor/Antigravity Ergonomics Built-In**:
   - **`Cmd+K` / `Ctrl+K` Inline Edit** for surgical edits on selected blocks.
   - **`@file`, `@git-diff`, `@terminal`, `@rules`** mentions with keyboard autocomplete + `<10ms` Rust codebase search (`search_in_files`).
@@ -44,6 +46,7 @@ Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQ
   - **Network (Net)**: Dispatches directly to the fastest online worker using `best-fit` model matching.
   - **Swarm**: Splits multi-part prompts via a **Foreman + Shared Contract (`#taskHash`)** into E2E-encrypted micro-tasks across fast workers with automatic failover and local reassembly.
 - **Network & Credits Dashboard**: Live view of **SYND Credits**, **Active Workers on Your Task** (real-time tokens/sec, elapsed timer, estimated cost), **Live Compute Power (TFLOPS)**, and peer rankings.
+- **Default Resource Sharing**: Every app launch enables Sharing Mode for registered nodes; while active, the node can offer its GPU, CPU, and RAM for remote tasks. The header/Settings switch disables sharing for the current session.
 - **Adaptive Dark / Bright UI & Debug Console**: Instant **Dark / Bright** theme toggle in Settings and global **`Cmd+Shift+D`** / **`Ctrl+Shift+D`** runtime/IPC/terminal diagnostic modal.
 
 ---

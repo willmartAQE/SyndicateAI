@@ -17,6 +17,7 @@ import {
   NetworkModelInfo,
   NetworkStats,
   OllamaModel,
+  OllamaInstallProgress,
   OllamaStatus,
   OllamaStreamPayload,
   RagIndexProgress,
@@ -184,6 +185,13 @@ export async function ensureOllamaRunning(
     });
   }
   return checkOllamaStatus(ollamaUrl, engineApiKey);
+}
+
+export async function installOllama(): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error('Installazione automatica di Ollama disponibile solo nell’app desktop.');
+  }
+  await invoke<void>('install_ollama');
 }
 
 /**
@@ -1501,6 +1509,7 @@ export async function subscribeTauriEvents(handlers: {
   onAuthExpired?: () => void;
   onWorkerChunk?: (payload: WorkerJobChunkPayload) => void;
   onEngineInstallProgress?: (payload: EngineInstallProgress) => void;
+  onOllamaInstallProgress?: (payload: OllamaInstallProgress) => void;
 }): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -1529,6 +1538,15 @@ export async function subscribeTauriEvents(handlers: {
     const progressHandler = handlers.onEngineInstallProgress;
     promises.push(
       listen<EngineInstallProgress>('engine-install-progress', (e) =>
+        progressHandler(e.payload)
+      )
+    );
+  }
+
+  if (handlers.onOllamaInstallProgress) {
+    const progressHandler = handlers.onOllamaInstallProgress;
+    promises.push(
+      listen<OllamaInstallProgress>('ollama-install-progress', (e) =>
         progressHandler(e.payload)
       )
     );
@@ -1704,4 +1722,3 @@ export async function subscribeTrainerEvents(handlers: {
     for (const u of unsubs) u();
   };
 }
-
