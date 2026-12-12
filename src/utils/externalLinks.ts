@@ -2,6 +2,11 @@ import { fetchExternalLinks, searchExternalContext } from '../services/tauriBrid
 import { ExternalLinkContent, Language } from '../types';
 
 const HTTP_URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
+// Domini web espliciti senza schema (es. tacendo.it, takengo.it, www.example.com/docs).
+// Esclude intenzionalmente estensioni sorgente (.js, .ts, .rs, .py, .md, .json, .html, .css, .sh)
+// per non scambiare nomi di file locali o framework (node.js, main.rs) per URL da scaricare.
+const BARE_WEB_DOMAIN_RE =
+  /\b(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|it|eu|ai|dev|app|co|me|info|biz|tv|gg|edu|gov|de|fr|es|uk|ch|nl|cloud|tech|online|site|store|shop)(?:\/[^\s<>"'`]*)?/gi;
 
 const OWNER_REPO_RE = /\b([a-zA-Z0-9][a-zA-Z0-9_.-]{1,38}\/[a-zA-Z0-9][a-zA-Z0-9_.-]{1,38})\b/g;
 
@@ -13,6 +18,12 @@ const KNOWN_API_MENTION_RE =
 
 const TOPIC_RESEARCH_RE =
   /\b(manuale|libro|ebook|guida|corso|scaletta|indice|tesi|saggio|documentazione|book|manual|guide|handbook|tutorial|curriculum)\s+(?:di|su|sul|sulla|sullo|sui|sugli|sulle|per|about|on|for|of)?\s*([^.\n!?;]{3,90})/gi;
+
+const EXPLICIT_WEB_SEARCH_RE =
+  /\b(?:cerca|ricerca|trova|search|look\s+up|find)\b\s+(?:(?:su|sul|sulla|sullo|in|on|the)\s+)*(?:il\s+)?(?:web|internet|online|rete|github)\b(?:\s+(?:per|di|for|about|su))?\s*[:,-]?\s*(.{3,180})/i;
+
+const EXPLICIT_WEB_SEARCH_SUFFIX_RE =
+  /\b(?:cerca|ricerca|trova|search|look\s+up|find)\b\s+(?:for\s+)?(.{3,180}?)\s+(?:online|on\s+the\s+web|on\s+github)\b/i;
 
 const TOPIC_STOPWORDS = new Set([
   'un',
@@ -141,7 +152,7 @@ function stripTrailingUrlPunctuation(raw: string): string {
 }
 
 /**
- * Estrae fino a 4 URL HTTP/HTTPS unici da un prompt utente.
+ * Estrae fino a 4 URL HTTP/HTTPS unici da un prompt utente (inclusi domini web espliciti senza schema come takengo.it).
  */
 export function extractExternalUrls(text: string): string[] {
   if (!text) return [];
@@ -149,17 +160,46 @@ export function extractExternalUrls(text: string): string[] {
   const seen = new Set<string>();
   const urls: string[] = [];
 
-  for (const raw of matches) {
-    const cleaned = stripTrailingUrlPunctuation(raw);
-    if (!cleaned || seen.has(cleaned)) continue;
+  const pushValidUrl = (candidate: string) => {
+    if (!candidate || seen.has(candidate) || urls.length >= 4) return;
     try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-      seen.add(cleaned);
-      urls.push(cleaned);
-      if (urls.length >= 4) break;
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      const canonical = parsed.toString().replace(/\/$/, '') === candidate ? candidate : candidate;
+      const dedupeKey = `${parsed.hostname.toLowerCase().replace(/^www\./, '')}${parsed.pathname}${parsed.search}`;
+      if (seen.has(canonical) || seen.has(dedupeKey)) return;
+      seen.add(canonical);
+      seen.add(dedupeKey);
+      urls.push(candidate);
     } catch {
       // Ignora URL malformati
+    }
+  };
+
+  for (const raw of matches) {
+    const cleaned = stripTrailingUrlPunctuation(raw);
+    pushValidUrl(cleaned);
+  }
+
+  if (urls.length < 4) {
+    // Maschera URL gia dotati di schema e indirizzi email per estrarre solo domini web nudi affidabili.
+    const masked = text
+      .replace(HTTP_URL_RE, (m) => ' '.repeat(m.length))
+      .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, (m) => ' '.repeat(m.length));
+    const bareRe = new RegExp(BARE_WEB_DOMAIN_RE.source, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = bareRe.exec(masked)) !== null) {
+      const idx = m.index;
+      if (idx > 0) {
+        const prevChar = masked[idx - 1];
+        if (prevChar === '/' || prevChar === ':' || prevChar === '@' || prevChar === '.' || prevChar === '_') {
+          continue;
+        }
+      }
+      const cleaned = stripTrailingUrlPunctuation(m[0]);
+      if (!cleaned) continue;
+      pushValidUrl(`https://${cleaned}`);
+      if (urls.length >= 4) break;
     }
   }
 
@@ -167,7 +207,7 @@ export function extractExternalUrls(text: string): string[] {
 }
 
 /**
- * Rileva menzioni implicite di API esterne, librerie o repository GitHub quando l'utente non ha incollato un URL esplicito.
+ * Rileva richieste di ricerca web esplicite e menzioni implicite di API, librerie o repository GitHub.
  */
 export function extractImplicitExternalQueries(text: string): {
   queries: string[];
@@ -176,6 +216,15 @@ export function extractImplicitExternalQueries(text: string): {
   if (!text) return { queries: [], includeGithub: false };
   const queries: string[] = [];
   let includeGithub = /\b(?:github|repo(?:sitory)?|tema|theme)\b/i.test(text);
+  const explicitSearch =
+    text.match(EXPLICIT_WEB_SEARCH_RE) || text.match(EXPLICIT_WEB_SEARCH_SUFFIX_RE);
+  const explicitQuery = explicitSearch?.[1]?.trim().replace(/[\s.!?;:,]+$/, '');
+  if (explicitQuery && explicitQuery.length >= 3) {
+    return {
+      queries: [explicitQuery],
+      includeGithub: /\bgithub\b/i.test(text),
+    };
+  }
 
   for (const m of text.matchAll(OWNER_REPO_RE)) {
     const slug = (m[1] || '').trim();
@@ -260,10 +309,19 @@ export function formatExternalLinksContextBlock(
       ? '=== EXTERNAL WEB / DOCS / GITHUB CONTEXT (AUTOMATICALLY FETCHED) ==='
       : '=== CONTESTO WEB / DOCUMENTAZIONE / GITHUB (LETTO AUTOMATICAMENTE) ===';
 
-  const footer =
+  const baseFooter =
     language === 'en'
       ? 'Use verified facts, URLs, endpoints, JSON fields, or specifications from above when relevant. Never invent fake API routes or outdated copyright dates.'
       : 'Usa fatti, riferimenti, endpoint, campi JSON o specifiche reali recuperati sopra quando pertinenti. Non inventare rotte API false o date obsolete.';
+
+  const hasFailedOrSparse = fetchedLinks.some(
+    (item) => !item.ok || !item.content || item.content.trim().length < 40
+  );
+  const footer = hasFailedOrSparse
+    ? language === 'en'
+      ? `${baseFooter}\nMANDATORY ANTI-HALLUCINATION RULE: For any link above that failed, is unreachable, or lacks text, state explicitly that you could not verify or read it (citing the reason). NEVER invent, guess, or fabricate what the site is about.`
+      : `${baseFooter}\nREGOLA OBBLIGATORIA ANTI-ALLUCINAZIONE: Per qualunque link sopra fallito, irraggiungibile o privo di testo utile, dichiara esplicitamente di non aver potuto verificarlo o leggerlo (indicando il motivo). NON inventare, supporre o fabbricare MAI cosa faccia il sito.`
+    : baseFooter;
 
   const blocks = fetchedLinks.map((item, idx) => {
     if (!item.ok) {
@@ -271,6 +329,12 @@ export function formatExternalLinksContextBlock(
         ? `[Link ${idx + 1}] ${item.url}\nStatus: Failed to fetch (${item.error || 'unknown error'})`
         : `[Link ${idx + 1}] ${item.url}\nStato: Lettura non riuscita (${item.error || 'errore sconosciuto'})`;
     }
+    const bodyContent =
+      item.content && item.content.trim().length > 0
+        ? item.content
+        : language === 'en'
+          ? '[Page reached, but static HTML contained no extractable body text or metadata (likely JS-only SPA).]'
+          : '[Pagina raggiunta, ma HTML statico privo di testo o metadati estraibili (probabile SPA solo JS).]';
     return [
       `[Link ${idx + 1}] (${item.kind}) ${item.title}`,
       `URL: ${item.url}`,
@@ -278,7 +342,7 @@ export function formatExternalLinksContextBlock(
       item.indexedChunks && item.indexedChunks > 0
         ? `Indexed: ${Math.max(1, Math.round((item.totalBytes || item.content.length) / 1024))} KB in ${item.indexedChunks} chunks (queryable via <<<SYND_CTX_SEARCH query="..." />>>)`
         : null,
-      item.content,
+      bodyContent,
     ]
       .filter(Boolean)
       .join('\n');
@@ -358,4 +422,3 @@ export async function enrichPromptWithExternalLinks(
     fetchedLinks,
   };
 }
-

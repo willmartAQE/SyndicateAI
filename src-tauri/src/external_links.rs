@@ -918,9 +918,124 @@ fn strip_html_comments(html: &str) -> String {
     result
 }
 
+fn extract_attr_ci(tag: &str, attr_name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{}=", attr_name.to_ascii_lowercase());
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(&needle) {
+        let abs = offset + pos;
+        let boundary_ok = abs == 0
+            || lower[..abs]
+                .chars()
+                .next_back()
+                .map(|c| c.is_whitespace())
+                .unwrap_or(false);
+        let value_start = abs + needle.len();
+        if boundary_ok && value_start < tag.len() {
+            let rest = &tag[value_start..];
+            let mut chars = rest.chars();
+            if let Some(quote) = chars.next() {
+                if quote == '"' || quote == '\'' {
+                    if let Some(end_idx) = rest[1..].find(quote) {
+                        let val = decode_html_entities(rest[1..1 + end_idx].trim());
+                        if !val.is_empty() {
+                            return Some(val);
+                        }
+                    }
+                } else {
+                    let val: String = rest.split_whitespace().next().unwrap_or("").to_string();
+                    let val = decode_html_entities(val.trim_end_matches('/'));
+                    if !val.is_empty() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+        offset = value_start;
+    }
+    None
+}
+
+fn extract_html_meta_summary(html: &str) -> (Option<String>, Vec<String>) {
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0;
+    let mut og_title: Option<String> = None;
+    let mut site_name: Option<String> = None;
+    let mut descriptions: Vec<String> = Vec::new();
+    let mut keywords: Option<String> = None;
+
+    while let Some(rel) = lower[cursor..].find("<meta") {
+        let start = cursor + rel;
+        let after = start + 5;
+        let boundary_ok = lower[after..]
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(false);
+        let Some(rel_end) = html[after..].find('>') else {
+            break;
+        };
+        let end = after + rel_end;
+        cursor = end + 1;
+        if !boundary_ok {
+            continue;
+        }
+        let tag = &html[start..end];
+        let key = extract_attr_ci(tag, "name")
+            .or_else(|| extract_attr_ci(tag, "property"))
+            .map(|s| s.to_ascii_lowercase());
+        let Some(key) = key else {
+            continue;
+        };
+        let Some(content) = extract_attr_ci(tag, "content") else {
+            continue;
+        };
+        let clean = content.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "description" | "og:description" | "twitter:description" => {
+                if !descriptions.iter().any(|d| d.eq_ignore_ascii_case(&clean)) {
+                    descriptions.push(clean);
+                }
+            }
+            "og:title" | "twitter:title" => {
+                if og_title.is_none() {
+                    og_title = Some(clean);
+                }
+            }
+            "og:site_name" => {
+                if site_name.is_none() {
+                    site_name = Some(clean);
+                }
+            }
+            "keywords" => {
+                if keywords.is_none() {
+                    keywords = Some(clean);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut lines = Vec::new();
+    if let Some(site) = site_name {
+        lines.push(format!("Sito: {}", site));
+    }
+    if let Some(desc) = descriptions.into_iter().next() {
+        lines.push(format!("Descrizione (meta): {}", desc));
+    }
+    if let Some(kw) = keywords {
+        lines.push(format!("Keywords: {}", kw));
+    }
+    (og_title, lines)
+}
+
 /// Estrae titolo e testo leggibile da una pagina HTML rimuovendo script, stili e markup.
 pub fn extract_readable_html(html: &str) -> (String, String) {
     let without_comments = strip_html_comments(html);
+    let (meta_title, meta_lines) = extract_html_meta_summary(&without_comments);
     let mut cleaned = strip_tag_blocks_ci(&without_comments, "script");
     for tag in ["style", "noscript", "svg"] {
         cleaned = strip_tag_blocks_ci(&cleaned, tag);
@@ -940,6 +1055,11 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
         }
     } else {
         String::new()
+    };
+    let effective_title = if !title.trim().is_empty() {
+        title
+    } else {
+        meta_title.unwrap_or_default()
     };
 
     // Rimuove blocchi di navigazione/sidebar rumorosi solo dopo aver estratto il <title>
@@ -1062,9 +1182,30 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
         .filter(|l| !l.is_empty())
         .collect();
 
+    let mut final_lines: Vec<String> = Vec::new();
+    let body_char_count: usize = normalized_lines.iter().map(|l| l.len()).sum();
+    let looks_like_spa_shell = body_char_count < 80
+        && (without_comments.contains("id=\"root\"")
+            || without_comments.contains("id='root'")
+            || without_comments.contains("id=\"app\"")
+            || without_comments.contains("id='app'")
+            || without_comments.contains("__NEXT_DATA__")
+            || without_comments.to_ascii_lowercase().contains("type=\"module\""));
+
+    if !meta_lines.is_empty() {
+        final_lines.extend(meta_lines);
+    }
+    final_lines.extend(normalized_lines);
+    if looks_like_spa_shell {
+        final_lines.push(
+            "[Nota: pagina Client-Side SPA rilevata (contenuto body generato via JavaScript nel browser; qui sopra sono presenti solo metadati/testo statico HTML).]"
+                .to_string(),
+        );
+    }
+
     (
-        title.split_whitespace().collect::<Vec<_>>().join(" "),
-        normalized_lines.join("\n"),
+        effective_title.split_whitespace().collect::<Vec<_>>().join(" "),
+        final_lines.join("\n"),
     )
 }
 
@@ -1581,6 +1722,29 @@ mod tests {
         assert!(md.contains("`fetch_url()`"));
         assert!(md.contains("```"));
         assert!(!md.contains("Sidebar promo"));
+    }
+
+    #[test]
+    fn extracts_meta_description_and_flags_empty_spa_shell() {
+        let html = r#"
+        <!DOCTYPE html>
+        <html lang="it">
+          <head>
+            <title>Take'N'go - Ordini Online per Ristoranti</title>
+            <meta name="description" content="Take'N'go - La piattaforma SaaS per ricevere ordini online dal tuo ristorante da asporto." />
+            <meta property="og:site_name" content="Take'N'Go" />
+            <script type="module" src="/assets/index.js"></script>
+          </head>
+          <body>
+            <div id="root"></div>
+          </body>
+        </html>
+        "#;
+        let (title, content) = extract_readable_html(html);
+        assert_eq!(title, "Take'N'go - Ordini Online per Ristoranti");
+        assert!(content.contains("Sito: Take'N'Go"));
+        assert!(content.contains("piattaforma SaaS per ricevere ordini online dal tuo ristorante"));
+        assert!(content.contains("Client-Side SPA"));
     }
 }
 

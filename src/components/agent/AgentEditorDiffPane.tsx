@@ -113,6 +113,7 @@ export const AgentEditorDiffPane: React.FC = () => {
     codeBlocks,
     activeCodeBlockId,
     editableCode,
+    chatCodeGenerationRequested,
     isGenerating,
     streamingContent,
     openAgentProject,
@@ -427,7 +428,10 @@ export const AgentEditorDiffPane: React.FC = () => {
 
   // Modalità Scratchpad unificata quando nessuna cartella progetto è aperta
   if (!agentProjectOverview) {
-    if (codeBlocks.length === 0 && !isGenerating && !streamingContent) {
+    if (
+      codeBlocks.length === 0 &&
+      (!chatCodeGenerationRequested || (!isGenerating && !streamingContent))
+    ) {
       return (
         <main className="flex h-full flex-col items-center justify-center bg-[#0b0f19] px-6 text-center">
           <FilePlus2 className="mb-3 h-10 w-10 text-cyan-400/60" />

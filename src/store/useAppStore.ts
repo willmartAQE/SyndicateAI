@@ -129,6 +129,11 @@ import {
   extractCodeBlocks,
   hasUsableCodeOrText,
 } from '../utils/codeExtractor';
+import {
+  buildChatResponsePolicy,
+  isExplicitCodeGenerationRequest,
+  isPureGreetingPrompt,
+} from '../utils/chatIntent';
 import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attachments';
 import {
   buildExternalLinksWarningMessage,
@@ -250,6 +255,7 @@ interface AppStoreState {
   codeBlocks: CodeBlock[];
   activeCodeBlockId: string | null;
   editableCode: string;
+  chatCodeGenerationRequested: boolean;
 
   // Stato Rete SYND & Crediti
   hardwareSpecs: HardwareSpecs | null;
@@ -727,6 +733,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   codeBlocks: [],
   activeCodeBlockId: null,
   editableCode: '',
+  chatCodeGenerationRequested: false,
 
   hardwareSpecs: null,
   engineRecommendation: null,
@@ -1230,6 +1237,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         };
       }
       const nextStreaming = state.streamingContent + token;
+      if (!state.chatCodeGenerationRequested) {
+        return { streamingContent: nextStreaming };
+      }
       const extracted = extractCodeBlocks(nextStreaming, 'streaming');
       const latestBlock = extracted[extracted.length - 1];
 
@@ -1264,7 +1274,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       (language === 'en'
         ? 'Analyze the attached files and images carefully.'
         : 'Analizza attentamente i file e le immagini allegate.');
+    const codeGenerationRequested = isExplicitCodeGenerationRequest(trimmed);
+    const chatResponsePolicy = codeGenerationRequested
+      ? undefined
+      : buildChatResponsePolicy(language);
     let { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
+    if (chatResponsePolicy) {
+      promptForModel = `${chatResponsePolicy}\n\n${promptForModel}`;
+    }
     const hasImages = images.length > 0;
 
     const localVisionModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
@@ -1322,8 +1339,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const maxPasses = deepLoopLevel === 'off' ? 1 : deepLoopLevel === 'eco' ? 2 : 3;
-    const maxAuditCycles = deepLoopLevel === 'off' ? 0 : deepLoopLevel === 'eco' ? 1 : 2;
+    const maxPasses = !codeGenerationRequested
+      ? 1
+      : deepLoopLevel === 'off'
+        ? 1
+        : deepLoopLevel === 'eco'
+          ? 2
+          : 3;
+    const maxAuditCycles = !codeGenerationRequested
+      ? 0
+      : deepLoopLevel === 'off'
+        ? 0
+        : deepLoopLevel === 'eco'
+          ? 1
+          : 2;
     const startedAt = performance.now();
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1377,6 +1406,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       isGenerating: true,
       isCancelled: false,
       streamingContent: '',
+      chatCodeGenerationRequested: codeGenerationRequested,
       loopProgress: {
         phase: shouldUseSwarm ? 'planning' : 'draft',
         pass: 1,
@@ -1395,7 +1425,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let usedE2e = false;
     let resolvedModelName = effectiveSelectedModel;
 
-    if (extractExternalUrls(trimmed).length > 0) {
+    const detectedExplicitUrls = extractExternalUrls(trimmed);
+    const detectedImplicit = extractImplicitExternalQueries(trimmed);
+
+    if (detectedExplicitUrls.length > 0 || detectedImplicit.queries.length > 0) {
       const linkResult = await enrichPromptWithExternalLinks(
         trimmed,
         promptForModel,
@@ -1418,6 +1451,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       if (get().isCancelled) {
         set({ isGenerating: false, loopProgress: null });
+        return;
+      }
+
+      // Evita che modelli piccoli (es. 0.8B) inventino da zero contenuti di siti inesistenti o irraggiungibili
+      // quando tutti gli URL espliciti/domini richiesti hanno fallito il fetch in una richiesta informativa di chat.
+      const allRequestedUrlsFailed =
+        detectedExplicitUrls.length > 0 &&
+        linkResult.fetchedLinks.length > 0 &&
+        linkResult.fetchedLinks.every((item) => !item.ok);
+
+      if (allRequestedUrlsFailed && !codeGenerationRequested && !hasImages) {
+        const failureLines = linkResult.fetchedLinks
+          .map((item) => `- \`${item.url}\`: ${item.error || (language === 'en' ? 'unreachable' : 'irraggiungibile')}`)
+          .join('\n');
+        const honestReply =
+          language === 'en'
+            ? `I could not analyze the requested site because fetching failed:\n\n${failureLines}\n\nPlease check that the domain exists and is reachable (or paste the text/content directly).`
+            : `Non posso analizzare il sito richiesto perché la lettura HTTP non è riuscita:\n\n${failureLines}\n\nVerifica che il dominio esista e sia raggiungibile (oppure incolla qui il testo della pagina), così evito di inventare informazioni non verificate.`;
+        const aiMessage: ChatMessage = {
+          id: `ai-${Date.now()}`,
+          role: 'assistant',
+          content: honestReply,
+          timestamp: Date.now(),
+        };
+        set((state) => ({
+          messages: [...state.messages, aiMessage],
+          isGenerating: false,
+          isCancelled: false,
+          loopProgress: null,
+          streamingContent: '',
+        }));
         return;
       }
     }
@@ -1513,7 +1577,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           fastRemoteWorkerCount + (localCompetitiveForSwarm ? 1 : 0);
 
         const targetMicrotasks =
-          hasImages || isTrivialPrompt(trimmed) || totalFastCapacity < 2
+          hasImages || !codeGenerationRequested || isTrivialPrompt(trimmed) || totalFastCapacity < 2
             ? 1
             : Math.min(totalFastCapacity, deepLoopLevel === 'max' ? 5 : 4);
 
@@ -1539,6 +1603,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 prompt: promptForModel,
                 model: swarmModel,
                 language,
+                systemOverride: chatResponsePolicy,
                 temperature: 0.2,
                 maxTokens: 1536,
                 numCtx: promptForModel.length > 3500 ? 4096 : 2048,
@@ -1602,6 +1667,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               model: atomicFallbackModel,
               ollamaUrl,
               language,
+              systemOverride: chatResponsePolicy,
               temperature: 0.2,
               maxTokens: 1536,
               numCtx: promptForModel.length > 3500 ? 4096 : 2048,
@@ -1616,7 +1682,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
 
           const msgId = `ai-${Date.now()}`;
-          const blocks = extractCodeBlocks(directText, msgId);
+          const blocks = codeGenerationRequested ? extractCodeBlocks(directText, msgId) : [];
           const lastBlock = blocks[blocks.length - 1] || null;
           const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
           const { contributions, totalComputeUnits, totalCreditsCost } =
@@ -2312,7 +2378,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         const msgId = `ai-${Date.now()}`;
-        const blocks = extractCodeBlocks(finalText, msgId);
+        const blocks = codeGenerationRequested ? extractCodeBlocks(finalText, msgId) : [];
         const lastBlock = blocks[blocks.length - 1] || null;
         const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
         const { contributions, totalComputeUnits, totalCreditsCost } =
@@ -2542,6 +2608,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         passPrompt: promptForModel,
         phase: 'draft',
         passNumber: 1,
+        systemOverride: chatResponsePolicy,
         temperature: 0.2,
         maxTokens: 1024,
         numCtx: promptForModel.length > 8000 ? 8192 : promptForModel.length > 3500 ? 4096 : undefined,
@@ -2671,7 +2738,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const finalText = bestText || get().streamingContent;
       const msgId = `ai-${Date.now()}`;
-      const blocks = extractCodeBlocks(finalText, msgId);
+      const blocks = codeGenerationRequested ? extractCodeBlocks(finalText, msgId) : [];
       const lastBlock = blocks[blocks.length - 1] || null;
       const durationSec = Number(((performance.now() - startedAt) / 1000).toFixed(1));
       const { contributions, totalComputeUnits, totalCreditsCost } =
@@ -3526,6 +3593,78 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       attachments: attachments.length > 0 ? attachments : undefined,
     };
     set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
+
+    // Saluto puro in Agent Mode (nessun file/URL/allegato): risponde subito in chat senza creare piani o file
+    if (
+      isPureGreetingPrompt(trimmed) &&
+      attachments.length === 0 &&
+      !trimmed.includes('@') &&
+      !/https?:\/\//i.test(trimmed)
+    ) {
+      const greetingSys = buildChatResponsePolicy(language);
+      set({
+        agentIsBusy: true,
+        agentStreamingText: '',
+        agentStatusText: language === 'en' ? 'Replying in chat...' : 'Risposta in chat...',
+      });
+      try {
+        const localAvail = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
+        let replyText = '';
+        if (!localAvail && nodeId) {
+          const remoteRes = await dispatchRemoteWithRetry({
+            sessionId: `agent-chat-${Date.now()}`,
+            requesterNodeId: nodeId,
+            authToken,
+            prompt: `${greetingSys}\n\n${trimmed}`,
+            model: selectedModel,
+            language,
+            systemOverride: greetingSys,
+            temperature: 0.3,
+            maxTokens: 256,
+            numCtx: 2048,
+            phase: 'draft',
+            hasAlternativeWorker: false,
+            modelStrategy: 'best-fit',
+            emitStream: true,
+            onChunk: (token) => get().appendStreamToken(token),
+          });
+          replyText = remoteRes.fullResponse;
+        } else {
+          const localModel = resolveLocalBestFitModel(models, get().hardwareSpecs, selectedModel);
+          replyText = await generateCode({
+            prompt: `${greetingSys}\n\n${trimmed}`,
+            model: localModel,
+            ollamaUrl,
+            language,
+            systemOverride: greetingSys,
+            temperature: 0.3,
+            maxTokens: 256,
+            numCtx: 2048,
+            emitStream: true,
+          });
+        }
+        set((state) => ({
+          agentIsBusy: false,
+          agentStreamingText: '',
+          agentStatusText: null,
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-reply-${Date.now()}`,
+              role: 'assistant',
+              model: selectedModel,
+              content:
+                replyText.trim() ||
+                (language === 'en' ? 'Hello! How can I help with your project?' : 'Ciao! Come posso aiutarti sul progetto?'),
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+        return;
+      } catch {
+        set({ agentIsBusy: false, agentStreamingText: '', agentStatusText: null });
+      }
+    }
 
     // Gestione Slash Commands rapidi (/read, /run, /undo, /commit, /context)
     if (trimmed.startsWith('/')) {

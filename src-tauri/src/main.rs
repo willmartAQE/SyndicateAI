@@ -769,9 +769,9 @@ fn build_ollama_generate_body_with_opts(
     images: Option<&[String]>,
     include_num_gpu: bool,
     disable_thinking: bool,
+    keep_alive: serde_json::Value,
 ) -> serde_json::Value {
     let ram_gb = system_ram_gb();
-    let keep_alive = recommended_ollama_keep_alive(ram_gb);
     let num_gpu = if include_num_gpu {
         let (gpu_name, free_vram_gb) = detect_live_free_vram_gb(ram_gb);
         compute_optimal_num_gpu_for_ctx(free_vram_gb, target_model, gpu_name.as_deref(), num_ctx)
@@ -837,6 +837,30 @@ fn build_ollama_generate_body(
         images,
         false,
         true,
+        serde_json::json!("10m"),
+    )
+}
+
+fn build_ollama_worker_generate_body(
+    target_model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    temperature: f64,
+    max_tokens: u32,
+    num_ctx: u32,
+    images: Option<&[String]>,
+) -> serde_json::Value {
+    build_ollama_generate_body_with_opts(
+        target_model,
+        prompt,
+        system_prompt,
+        temperature,
+        max_tokens,
+        num_ctx,
+        images,
+        false,
+        true,
+        recommended_ollama_keep_alive(system_ram_gb()),
     )
 }
 
@@ -2172,7 +2196,7 @@ async fn execute_worker_task(
             images.as_deref(),
         )
     } else {
-        build_ollama_generate_body(
+        build_ollama_worker_generate_body(
             &target_model,
             &prompt,
             &system_prompt,
@@ -2223,6 +2247,7 @@ async fn execute_worker_task(
                 images.as_deref(),
                 false,
                 !lower_err.contains("think"),
+                recommended_ollama_keep_alive(system_ram_gb()),
             );
             let retry_resp = state
                 .http_client
@@ -4852,7 +4877,19 @@ mod tests {
             None,
         );
         assert_eq!(body.get("think"), Some(&serde_json::json!(false)));
+        assert_eq!(body.get("keep_alive"), Some(&serde_json::json!("10m")));
         assert!(body.get("images").is_none());
+
+        let worker_body = build_ollama_worker_generate_body(
+            "qwen3.5:4b",
+            "Scrivi funzione Rust",
+            "System prompt",
+            0.2,
+            1536,
+            2048,
+            None,
+        );
+        assert_eq!(worker_body.get("keep_alive"), Some(&serde_json::json!(0)));
 
         let img_list = vec!["AQID".to_string()];
         let body_with_img = build_ollama_generate_body(

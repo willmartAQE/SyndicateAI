@@ -594,7 +594,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       system: systemPrompt,
       stream: true,
       think: false,
-      keep_alive: 0,
+      keep_alive: '10m',
       ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
