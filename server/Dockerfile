@@ -9,6 +9,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY index.js ./
+COPY telegram-bot.mjs ./
 
 ENV HOST=0.0.0.0
 ENV PORT=3001
@@ -20,4 +21,5 @@ VOLUME ["/data"]
 EXPOSE 3001
 
 CMD ["node", "index.js"]
+
 
