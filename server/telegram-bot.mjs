@@ -4,26 +4,26 @@ import Database from 'better-sqlite3';
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 
 if (!BOT_TOKEN) {
-  console.warn('[Telegram Bot] TELEGRAM_BOT_TOKEN non trovato. Bot disabilitato.');
+  console.warn('[Telegram Bot] TELEGRAM_BOT_TOKEN not found. Bot disabled.');
 } else {
-  console.log('[Telegram Bot] Token trovato. Inizializzazione in corso...');
+  console.log('[Telegram Bot] Token found. Initializing...');
   
   const DB_PATH = process.env.DB_PATH || '/data/db.sqlite';
-  console.log(`[Telegram Bot] Percorso database: ${DB_PATH}`);
+  console.log(`[Telegram Bot] Database path: ${DB_PATH}`);
 
   try {
     const db = new Database(DB_PATH, { readonly: true, fileMustExist: true });
-    console.log('[Telegram Bot] Database SQLite connesso con successo.');
+    console.log('[Telegram Bot] SQLite database connected successfully.');
 
     const bot = new Telegraf(BOT_TOKEN);
 
-    // Definizione della tastiera principale (bottoni)
+    // Main menu keyboard
     const mainMenu = Markup.keyboard([
       ['📊 STATUS', '🖥️ NODES'],
       ['💰 ECONOMY', '🔗 LINKS']
     ]).resize();
 
-    // Rate limiting semplice (3 secondi)
+    // Simple rate limiting (3 seconds)
     const rateLimits = new Map();
     bot.use((ctx, next) => {
       const userId = ctx.from.id;
@@ -34,20 +34,34 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-    // Comando /start
+    // Helper function to format "time ago"
+    function getTimeAgo(heartbeat) {
+      // Handle both seconds and milliseconds timestamps
+      const lastSeenMs = heartbeat > 10000000000 ? heartbeat : heartbeat * 1000;
+      const diffMs = Date.now() - lastSeenMs;
+      const mins = Math.floor(diffMs / 60000);
+      const hours = Math.floor(mins / 60);
+      const days = Math.floor(hours / 24);
+
+      if (mins < 60) return `${mins}m ago`;
+      if (hours < 24) return `${hours}h ago`;
+      return `${days}d ago`;
+    }
+
+    // /start command
     bot.start((ctx) => {
       ctx.replyWithHTML(
-        `<b>🟢 Benvenuto nel Syndicate AI Network Bot!</b>\n\n` +
-        `Monitora la rete decentralizzata in tempo reale.\n` +
-        `Scegli un'opzione dal menu in basso. 👇`,
+        `<b>🟢 Welcome to the Syndicate AI Network Bot!</b>\n\n` +
+        `Monitor the decentralized network in real-time.\n` +
+        `Choose an option from the menu below. 👇`,
         mainMenu
       );
     });
 
-    // Bottoni: STATUS
+    // Button: STATUS
     bot.hears('📊 STATUS', (ctx) => {
       try {
-        const cutoff = Date.now() - 300000; // 5 minuti
+        const cutoff = Date.now() - 300000; // 5 minutes
         const stats = db.prepare(`
           SELECT 
             COUNT(*) as node_count, 
@@ -61,49 +75,57 @@ if (!BOT_TOKEN) {
         ctx.replyWithHTML(
           `<b>🟢 Syndicate AI Network Status</b>\n\n` +
           `🖥️ <b>Live Nodes:</b> ${stats.node_count}\n` +
-          `🟢 <b>Sharing Mode:</b> ${stats.sharing_nodes} attivi\n` +
+          `🟢 <b>Sharing Mode:</b> ${stats.sharing_nodes} active\n` +
           `⚡ <b>Total Power:</b> ${parseFloat(stats.total_tflops).toFixed(2)} TFLOPS\n` +
           `💾 <b>Total VRAM:</b> ${parseFloat(stats.total_vram).toFixed(1)} GB\n` +
           `🧠 <b>Total RAM:</b> ${parseFloat(stats.total_ram).toFixed(0)} GB\n\n` +
-          `<i>Aggiornato in tempo reale dal coordinatore.</i>`,
+          `<i>Updated in real-time by the coordinator.</i>`,
           mainMenu
         );
       } catch (error) {
-        console.error('[Telegram Bot] Errore query status:', error.message);
-        ctx.reply('⚠️ Errore nel recupero dei dati.', mainMenu);
+        console.error('[Telegram Bot] Status query error:', error.message);
+        ctx.reply('⚠️ Error retrieving data.', mainMenu);
       }
     });
 
-    // Bottoni: NODES
+    // Button: NODES (Shows ALL registered nodes)
     bot.hears('🖥️ NODES', (ctx) => {
       try {
-        const cutoff = Date.now() - 300000;
+        // No LIMIT to show all registered nodes, ordered by most recent activity
         const nodes = db.prepare(`
-          SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb 
-          FROM nodes WHERE last_heartbeat > ? 
-          ORDER BY estimated_tflops DESC LIMIT 10
-        `).all(cutoff);
+          SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb, last_heartbeat 
+          FROM nodes 
+          ORDER BY last_heartbeat DESC
+        `).all();
 
         if (nodes.length === 0) {
-          return ctx.reply('Nessun nodo attivo al momento. La rete è in standby.', mainMenu);
+          return ctx.reply('No nodes registered in the database yet.', mainMenu);
         }
 
-        let response = `<b>🏆 Top Nodi Attivi</b>\n\n`;
+        let response = `<b>🏆 All Registered Nodes (${nodes.length})</b>\n\n`;
         nodes.forEach((node, i) => {
-          const cpu = node.cpu_model ? node.cpu_model.split(' ').slice(0, 4).join(' ') : 'Unknown CPU'; // Tronca nomi CPU troppo lunghi
-          response += `<b>${i + 1}. ${node.name}</b> [Tier ${node.tier}]\n`;
+          const cpu = node.cpu_model ? node.cpu_model.split(' ').slice(0, 5).join(' ') : 'Unknown CPU';
+          const timeAgo = getTimeAgo(node.last_heartbeat);
+          
+          // Consider "live" if seen in the last 2 hours (7200000 ms)
+          const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
+          const isLive = (Date.now() - lastSeenMs) < 7200000;
+          const statusIcon = isLive ? '🟢' : '⚪';
+          
+          response += `${statusIcon} <b>${node.name}</b> [Tier ${node.tier}]\n`;
           response += `   🧠 ${node.ram_gb} GB RAM | 💾 ${node.gpu_vram_gb} GB VRAM\n`;
-          response += `   ⚙️ ${cpu}\n\n`;
+          response += `   ⚙️ ${cpu}\n`;
+          response += `   🕒 Last seen: <i>${timeAgo}</i>\n\n`;
         });
 
         ctx.replyWithHTML(response, mainMenu);
       } catch (error) {
-        console.error('[Telegram Bot] Errore query nodes:', error.message);
-        ctx.reply('⚠️ Errore nel recupero della lista nodi.', mainMenu);
+        console.error('[Telegram Bot] Nodes query error:', error.message);
+        ctx.reply('⚠️ Error retrieving node list: ' + error.message, mainMenu);
       }
     });
 
-    // Bottoni: ECONOMY
+    // Button: ECONOMY
     bot.hears('💰 ECONOMY', (ctx) => {
       try {
         const stats = db.prepare(`SELECT COALESCE(SUM(credits), 0) as total_credits, COUNT(*) as total_nodes FROM nodes`).get();
@@ -111,44 +133,47 @@ if (!BOT_TOKEN) {
         
         ctx.replyWithHTML(
           `<b>💰 SYND Economy</b>\n\n` +
-          `Crediti totali distribuiti: <b>${parseFloat(stats.total_credits).toFixed(2)} SYND</b>\n` +
-          `Nodi registrati: <b>${stats.total_nodes}</b>\n\n` +
-          `Transazioni P2P totali: <b>${parseFloat(settlements.total_tx).toFixed(0)}</b>\n\n` +
-          `<i>I crediti vengono generati solo condividendo compute reale.</i>`,
+          `Total credits distributed: <b>${parseFloat(stats.total_credits).toFixed(2)} SYND</b>\n` +
+          `Registered nodes: <b>${stats.total_nodes}</b>\n\n` +
+          `Total P2P transactions: <b>${parseFloat(settlements.total_tx).toFixed(0)}</b>\n\n` +
+          `<i>Credits are generated only by sharing real compute.</i>`,
           mainMenu
         );
       } catch (error) {
-        ctx.reply('⚠️ Errore nel recupero dati economici.', mainMenu);
+        console.error('[Telegram Bot] Economy query error:', error.message);
+        ctx.reply('⚠️ Error retrieving economy data.', mainMenu);
       }
     });
 
-    // Bottoni: LINKS
+    // Button: LINKS
     bot.hears('🔗 LINKS', (ctx) => {
       ctx.replyWithHTML(
-        `<b>🔗 Link Utili Syndicate AI</b>\n\n` +
+        `<b>🔗 Syndicate AI Useful Links</b>\n\n` +
         `💻 <b>GitHub Repo:</b>\nhttps://github.com/willmartAQE/SyndicateAI\n\n` +
-        `🌐 <b>Coordinatore Live:</b>\nhttps://synd-ai-wm-01.fly.dev\n\n` +
-        `<i>Unisciti alla rete e diventa un nodo Tier S!</i>`,
+        `🌐 <b>Live Coordinator:</b>\nhttps://synd-ai-wm-01.fly.dev\n\n` +
+        `<i>Join the network and become a Tier S node!</i>`,
         mainMenu
       );
     });
 
-    // Fallback per comandi testuali (es. se scrivono /status invece di premere il bottone)
-    bot.command('status', (ctx) => ctx.reply('Usa il bottone 📊 STATUS qui sotto!', mainMenu));
-    bot.command('nodes', (ctx) => ctx.reply('Usa il bottone 🖥️ NODES qui sotto!', mainMenu));
+    // Fallback for text commands
+    bot.command('status', (ctx) => ctx.reply('Please use the 📊 STATUS button below!', mainMenu));
+    bot.command('nodes', (ctx) => ctx.reply('Please use the 🖥️ NODES button below!', mainMenu));
+    bot.command('economy', (ctx) => ctx.reply('Please use the 💰 ECONOMY button below!', mainMenu));
+    bot.command('links', (ctx) => ctx.reply('Please use the 🔗 LINKS button below!', mainMenu));
 
-    // Avvio
+    // Launch bot
     bot.launch().then(() => {
-      console.log('[Telegram Bot] ✅ Bot avviato e in ascolto con successo!');
+      console.log('[Telegram Bot] ✅ Bot launched and listening successfully!');
     }).catch(err => {
-      console.error('[Telegram Bot] ❌ Errore di avvio bot:', err.message);
+      console.error('[Telegram Bot] ❌ Bot launch error:', err.message);
     });
 
-    // Chiusura pulita
+    // Graceful shutdown
     process.once('SIGINT', () => { bot.stop('SIGINT'); db.close(); });
     process.once('SIGTERM', () => { bot.stop('SIGTERM'); db.close(); });
 
   } catch (error) {
-    console.error('[Telegram Bot] ❌ ERRORE CRITICO DATABASE:', error.message);
+    console.error('[Telegram Bot] ❌ CRITICAL DATABASE ERROR:', error.message);
   }
 }
