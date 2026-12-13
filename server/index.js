@@ -3866,3 +3866,9 @@ server.listen(PORT, HOST, () => {
   console.log(`[Syndicate AI Server] WebSocket attivo su ws://${HOST}:${PORT}/ws`);
   console.log(`[Syndicate AI Server] Database SQLite: ${dbPath}`);
 });
+// Avvia il bot Telegram (isolato, non blocca il coordinator)
+import('./telegram-bot.mjs').catch(err => {
+  console.warn('[Coordinator] Telegram bot non avviato:', err.message);
+});
+// Avvio Bot Telegram
+import('./telegram-bot.mjs').catch(err => console.error('Errore caricamento bot:', err));
