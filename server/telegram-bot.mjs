@@ -150,7 +150,7 @@ if (!BOT_TOKEN) {
       ctx.replyWithHTML(
         `<b>🔗 Syndicate AI Useful Links</b>\n\n` +
         `💻 <b>GitHub Repo:</b>\nhttps://github.com/willmartAQE/SyndicateAI\n\n` +
-        `🌐 <b>Live Coordinator:</b>\nhttps://synd-ai-wm-01.fly.dev\n\n` +
+        
         `<i>Join the network and become a Tier S node!</i>`,
         mainMenu
       );
