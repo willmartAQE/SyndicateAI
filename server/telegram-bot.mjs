@@ -1,7 +1,9 @@
 import { Telegraf, Markup } from 'telegraf';
 import Database from 'better-sqlite3';
+import cron from 'node-cron';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+const CHANNEL_USERNAME = '@synd_ai'; // Il tuo canale Telegram
 
 if (!BOT_TOKEN) {
   console.warn('[Telegram Bot] TELEGRAM_BOT_TOKEN not found. Bot disabled.');
@@ -34,19 +36,45 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-    // Helper function to format "time ago"
-    function getTimeAgo(heartbeat) {
-      // Handle both seconds and milliseconds timestamps
-      const lastSeenMs = heartbeat > 10000000000 ? heartbeat : heartbeat * 1000;
-      const diffMs = Date.now() - lastSeenMs;
-      const mins = Math.floor(diffMs / 60000);
-      const hours = Math.floor(mins / 60);
-      const days = Math.floor(hours / 24);
+    // --- FUNZIONE PER GENERARE LO STATUS (riutilizzabile) ---
+    function generateStatusMessage() {
+      const cutoff = Date.now() - 300000; // 5 minutes
+      const stats = db.prepare(`
+        SELECT 
+          COUNT(*) as node_count, 
+          COALESCE(SUM(estimated_tflops), 0) as total_tflops, 
+          COALESCE(SUM(gpu_vram_gb), 0) as total_vram,
+          COALESCE(SUM(ram_gb), 0) as total_ram,
+          COALESCE(SUM(CASE WHEN is_sharing = 1 THEN 1 ELSE 0 END), 0) as sharing_nodes
+        FROM nodes WHERE last_heartbeat > ?
+      `).get(cutoff);
 
-      if (mins < 60) return `${mins}m ago`;
-      if (hours < 24) return `${hours}h ago`;
-      return `${days}d ago`;
+      return (
+        `<b>🟢 Syndicate AI Daily Network Status</b>\n\n` +
+        `🖥️ <b>Live Nodes:</b> ${stats.node_count}\n` +
+        `🟢 <b>Sharing Mode:</b> ${stats.sharing_nodes} active\n` +
+        `⚡ <b>Total Power:</b> ${parseFloat(stats.total_tflops).toFixed(2)} TFLOPS\n` +
+        `💾 <b>Total VRAM:</b> ${parseFloat(stats.total_vram).toFixed(1)} GB\n` +
+        `🧠 <b>Total RAM:</b> ${parseFloat(stats.total_ram).toFixed(0)} GB\n\n` +
+        `<i>Updated automatically by the coordinator.</i>\n` +
+        `🔗 Join us: @synd_ai`
+      );
     }
+
+    // --- CRON JOB: Invia lo status al canale ogni giorno alle 11:00 (ora Italia) ---
+    // '0 11 * * *' significa: minuto 0, ora 11, ogni giorno, ogni mese, ogni giorno della settimana
+    cron.schedule('0 11 * * *', async () => {
+      console.log('[Telegram Bot] 🕒 Running daily status cron job...');
+      try {
+        const message = generateStatusMessage();
+        await bot.telegram.sendMessage(CHANNEL_USERNAME, message, { parse_mode: 'HTML' });
+        console.log('[Telegram Bot] ✅ Daily status posted to channel successfully.');
+      } catch (error) {
+        console.error('[Telegram Bot] ❌ Error posting daily status to channel:', error.message);
+      }
+    }, {
+      timezone: "Europe/Rome" // Assicura che siano le 11:00 ora italiana, non UTC
+    });
 
     // /start command
     bot.start((ctx) => {
@@ -61,37 +89,16 @@ if (!BOT_TOKEN) {
     // Button: STATUS
     bot.hears('📊 STATUS', (ctx) => {
       try {
-        const cutoff = Date.now() - 300000; // 5 minutes
-        const stats = db.prepare(`
-          SELECT 
-            COUNT(*) as node_count, 
-            COALESCE(SUM(estimated_tflops), 0) as total_tflops, 
-            COALESCE(SUM(gpu_vram_gb), 0) as total_vram,
-            COALESCE(SUM(ram_gb), 0) as total_ram,
-            COALESCE(SUM(CASE WHEN is_sharing = 1 THEN 1 ELSE 0 END), 0) as sharing_nodes
-          FROM nodes WHERE last_heartbeat > ?
-        `).get(cutoff);
-
-        ctx.replyWithHTML(
-          `<b>🟢 Syndicate AI Network Status</b>\n\n` +
-          `🖥️ <b>Live Nodes:</b> ${stats.node_count}\n` +
-          `🟢 <b>Sharing Mode:</b> ${stats.sharing_nodes} active\n` +
-          `⚡ <b>Total Power:</b> ${parseFloat(stats.total_tflops).toFixed(2)} TFLOPS\n` +
-          `💾 <b>Total VRAM:</b> ${parseFloat(stats.total_vram).toFixed(1)} GB\n` +
-          `🧠 <b>Total RAM:</b> ${parseFloat(stats.total_ram).toFixed(0)} GB\n\n` +
-          `<i>Updated in real-time by the coordinator.</i>`,
-          mainMenu
-        );
+        ctx.replyWithHTML(generateStatusMessage(), mainMenu);
       } catch (error) {
         console.error('[Telegram Bot] Status query error:', error.message);
         ctx.reply('⚠️ Error retrieving data.', mainMenu);
       }
     });
 
-    // Button: NODES (Shows ALL registered nodes)
+    // Button: NODES
     bot.hears('🖥️ NODES', (ctx) => {
       try {
-        // No LIMIT to show all registered nodes, ordered by most recent activity
         const nodes = db.prepare(`
           SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb, last_heartbeat 
           FROM nodes 
@@ -103,13 +110,16 @@ if (!BOT_TOKEN) {
         }
 
         let response = `<b>🏆 All Registered Nodes (${nodes.length})</b>\n\n`;
-        nodes.forEach((node, i) => {
+        nodes.forEach((node) => {
           const cpu = node.cpu_model ? node.cpu_model.split(' ').slice(0, 5).join(' ') : 'Unknown CPU';
-          const timeAgo = getTimeAgo(node.last_heartbeat);
-          
-          // Consider "live" if seen in the last 2 hours (7200000 ms)
           const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
-          const isLive = (Date.now() - lastSeenMs) < 7200000;
+          const diffMs = Date.now() - lastSeenMs;
+          const mins = Math.floor(diffMs / 60000);
+          const hours = Math.floor(mins / 60);
+          const days = Math.floor(hours / 24);
+          let timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
+          
+          const isLive = diffMs < 7200000; // 2 hours
           const statusIcon = isLive ? '🟢' : '⚪';
           
           response += `${statusIcon} <b>${node.name}</b> [Tier ${node.tier}]\n`;
