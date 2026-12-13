@@ -36,6 +36,21 @@ function formatWorkerError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+async function computeUtf8Sha256Hex(text: string): Promise<string | undefined> {
+  try {
+    if (!globalThis.crypto?.subtle?.digest) return undefined;
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(text)
+    );
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return undefined;
+  }
+}
+
 export class TrainingCancelledError extends Error {
   constructor(message = 'Training remoto annullato.') {
     super(message);
@@ -116,6 +131,8 @@ export interface RemoteTrainingResult {
   jobId: string;
   chunksB64: string[];
   archiveBytes: number;
+  archiveSha256?: string;
+  datasetSha256?: string;
   samplesCount: number;
   finalLoss?: number | null;
   settlement?: TaskSettlement | null;
@@ -136,9 +153,13 @@ interface PendingOutboundTraining {
     learningRate: number;
     maxSeqLen: number;
     datasetJsonl: string;
+    datasetSha256?: string;
     hfToken?: string;
   };
   chunksB64: string[];
+  expectedChunksTotal?: number;
+  archiveSha256?: string;
+  datasetSha256?: string;
   onAssigned?: DispatchRemoteTrainingOptions['onAssigned'];
   onProgress?: DispatchRemoteTrainingOptions['onProgress'];
   resolve: (result: RemoteTrainingResult) => void;
@@ -576,6 +597,7 @@ class SyndNetworkClient {
         ? crypto.randomUUID()
         : `train-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     const e2eKeyPair = await generateEphemeralE2eKeyPair();
+    const datasetSha256 = await computeUtf8Sha256Hex(options.datasetJsonl);
 
     return new Promise<RemoteTrainingResult>((resolve, reject) => {
       this.pendingTrainingRequests.set(requestId, {
@@ -591,9 +613,11 @@ class SyndNetworkClient {
           learningRate: options.learningRate,
           maxSeqLen: options.maxSeqLen,
           datasetJsonl: options.datasetJsonl,
+          datasetSha256,
           hfToken: options.hfToken,
         },
         chunksB64: [],
+        datasetSha256,
         onAssigned: options.onAssigned,
         onProgress: options.onProgress,
         resolve,
@@ -1922,11 +1946,22 @@ class SyndNetworkClient {
 
     const prev = this.requesterDecryptQueues.get(jobId) || Promise.resolve();
     const next = prev.then(async () => {
-      const chunk = await decryptJsonPayload<{ index: number; total: number; dataB64: string }>(
+      const chunk = await decryptJsonPayload<{
+        index: number;
+        total: number;
+        dataB64: string;
+        archiveSha256?: string;
+      }>(
         pending.aesKey!,
         jobId,
         msg.encryptedChunk as EncryptedEnvelope
       );
+      if (typeof chunk.total === 'number' && chunk.total > 0) {
+        pending.expectedChunksTotal = chunk.total;
+      }
+      if (typeof chunk.archiveSha256 === 'string' && chunk.archiveSha256.trim()) {
+        pending.archiveSha256 = chunk.archiveSha256.trim();
+      }
       pending.chunksB64[chunk.index] = chunk.dataB64;
     });
     this.requesterDecryptQueues.set(jobId, next);
@@ -1947,10 +1982,23 @@ class SyndNetworkClient {
         this.trainingJobToRequestId.delete(jobId);
         this.cleanupRequesterJob(jobId);
       }
+
+      if (typeof pending.expectedChunksTotal === 'number' && pending.expectedChunksTotal > 0) {
+        for (let idx = 0; idx < pending.expectedChunksTotal; idx += 1) {
+          if (typeof pending.chunksB64[idx] !== 'string') {
+            throw new Error(
+              `Trasferimento archivio LoRA incompleto: chunk ${idx + 1}/${pending.expectedChunksTotal} mancante.`
+            );
+          }
+        }
+      }
+
       pending.resolve({
         jobId,
         chunksB64: pending.chunksB64.filter((c) => typeof c === 'string'),
         archiveBytes: Number(msg.archiveBytes || 0),
+        archiveSha256: pending.archiveSha256,
+        datasetSha256: pending.datasetSha256,
         samplesCount: Number(msg.samplesCount || 0),
         finalLoss: typeof msg.finalLoss === 'number' ? msg.finalLoss : null,
         settlement: (msg.settlement as TaskSettlement | undefined) ?? null,
@@ -2044,6 +2092,7 @@ class SyndNetworkClient {
         learningRate?: number;
         maxSeqLen?: number;
         datasetJsonl: string;
+        datasetSha256?: string;
         hfToken?: string;
       }>(assignment.aesKey, jobId, msg.encryptedPayload as EncryptedEnvelope);
 
@@ -2079,6 +2128,7 @@ class SyndNetworkClient {
         maxSeqLen: Number(payload.maxSeqLen || 1024),
         datasetJsonl: String(payload.datasetJsonl || ''),
         hfToken: payload.hfToken,
+        expectedDatasetSha256: payload.datasetSha256,
       });
 
       await progressChain;
@@ -2089,6 +2139,7 @@ class SyndNetworkClient {
           index: i,
           total: res.chunks.length,
           dataB64: res.chunks[i],
+          ...(i === 0 && res.archiveSha256 ? { archiveSha256: res.archiveSha256 } : {}),
         });
         this.sendJson({
           type: 'worker-training-artifact-chunk',

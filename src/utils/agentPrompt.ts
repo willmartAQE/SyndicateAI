@@ -1,4 +1,5 @@
 import { AgentChatMessage, Language, ProjectContextPayload } from '../types';
+import { ActiveFileSnippet } from './agentContextGuard';
 
 const BOOK_PDF_ASSEMBLY_RE = /\b(?:pdf|portable document format)\b/i;
 const BOOK_CONTENT_RE =
@@ -275,7 +276,7 @@ export function buildAgentPlanPrompt(
   userRequest: string,
   context: ProjectContextPayload,
   language: Language,
-  openFileSnippets: Array<{ path: string; content: string }> = [],
+  openFileSnippets: ActiveFileSnippet[] = [],
   conversationHistory = '',
   ragContext = ''
 ): string {
@@ -292,8 +293,14 @@ export function buildAgentPlanPrompt(
     openFileSnippets.length > 0
       ? [
           '',
-          '=== CURRENTLY OPEN EDITOR TABS ===',
-          ...openFileSnippets.map((f) => `--- OPEN TAB: ${f.path} ---\n${f.content}`),
+          '## ACTIVE_FILE_CONTEXT',
+          ...openFileSnippets.map((f) => {
+            const meta =
+              f.isWindowed && f.startLine && f.endLine
+                ? ` (lines ${f.startLine}-${f.endLine}, cursor line ${f.cursorLine || f.startLine})`
+                : '';
+            return `--- ACTIVE FILE: ${f.path}${meta} ---\n${f.content}`;
+          }),
         ].join('\n')
       : '';
   const historyBlock = conversationHistory

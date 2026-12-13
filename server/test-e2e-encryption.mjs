@@ -22,6 +22,7 @@ const DB_PATH = path.join(TMP_DIR, 'test-e2e-db.sqlite');
 const SECRET_PROMPT = 'TOP_SECRET_ALGO_98765_DO_NOT_LEAK';
 const SECRET_SOLUTION_1 = 'SECRET_SOLUTION_ALPHA_111';
 const SECRET_SOLUTION_2 = 'SECRET_SOLUTION_BETA_222';
+const BENCHMARK_ADMIN_TOKEN = 'test-benchmark-admin-token-with-32-bytes-minimum';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -174,7 +175,12 @@ function connectWs(wireLog) {
 async function main() {
   const wireLog = [];
   const serverProc = spawn('node', [path.join(__dirname, 'index.js')], {
-    env: { ...process.env, PORT: String(TEST_PORT), DB_PATH },
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      DB_PATH,
+      SYND_BENCHMARK_ADMIN_TOKEN: BENCHMARK_ADMIN_TOKEN,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -183,6 +189,8 @@ async function main() {
     const health = await waitForHealth();
     assert.equal(health.e2eEnabled, true);
     assert.equal(health.protocolVersion, '2.1-swarm-e2e');
+    assert.equal(health.benchmarkAdminEnabled, true);
+    assert.equal(health.benchmarkCreditFree, true);
 
     const req = await registerNode({ name: 'E2E-REQ', cpuCores: 4, ramGb: 8, measuredCpuGflops: 120 });
     const wNoE2e = await registerNode({ name: 'NO-E2E-W', cpuCores: 16, ramGb: 64, gpuName: 'RTX 4090', gpuVramGb: 24, measuredCpuGflops: 800 });
@@ -405,7 +413,152 @@ async function main() {
     assert.ok(decryptedSwarmTexts.includes(SECRET_SOLUTION_1));
     assert.ok(decryptedSwarmTexts.includes(SECRET_SOLUTION_2));
 
-    // 4. CRITICAL PROOF: Zero plaintext on the entire WebSocket wire!
+    // 4. Benchmark admin requires E2E and never transfers credits, even with zero balance.
+    const plaintextAdminRequestId = 'req-benchmark-plaintext';
+    wsReq.ws.send(JSON.stringify({
+      type: 'task-request',
+      requestId: plaintextAdminRequestId,
+      requesterNodeId: req.nodeId,
+      benchmarkAdminToken: BENCHMARK_ADMIN_TOKEN,
+      prompt: 'plaintext must be rejected',
+      model: 'codellama:7b',
+    }));
+    const plaintextAdminError = await wsReq.waitFor(
+      (m) => m.type === 'task-error' && m.requestId === plaintextAdminRequestId
+    );
+    assert.equal(plaintextAdminError.code, 'E2E_REQUIRED');
+
+    const benchmarkDb = new Database(DB_PATH);
+    benchmarkDb.prepare('UPDATE nodes SET credits = 0 WHERE id = ?').run(req.nodeId);
+    benchmarkDb.close();
+
+    const balanceDb = new Database(DB_PATH);
+    const benchmarkBalanceBefore = balanceDb
+      .prepare('SELECT credits FROM nodes WHERE id = ?')
+      .get(req.nodeId).credits;
+    balanceDb.close();
+    const ephBenchmark = await generateEcdhPair();
+    const benchmarkRequestId = 'req-benchmark-admin';
+    wsReq.ws.send(JSON.stringify({
+      type: 'task-request',
+      requestId: benchmarkRequestId,
+      requesterNodeId: req.nodeId,
+      benchmarkAdminToken: BENCHMARK_ADMIN_TOKEN,
+      model: 'codellama:7b',
+      e2e: true,
+      requesterE2ePublicKey: ephBenchmark.publicKeyB64,
+    }));
+    const benchmarkAssigned = await wsReq.waitFor(
+      (m) => m.type === 'task-assigned' && m.requestId === benchmarkRequestId
+    );
+    assert.equal(benchmarkAssigned.benchmarkAdmin, true);
+    const workerCreditsDb = new Database(DB_PATH);
+    workerCreditsDb.prepare(`
+      UPDATE nodes
+      SET credits = 12.345678, time_for_compute_credits = 7.654321,
+          is_sharing = 1, last_credit_at = ?
+      WHERE id = ?
+    `).run(Date.now(), benchmarkAssigned.workerNodeId);
+    workerCreditsDb.close();
+    await delay(400);
+    await setSharing(benchmarkAssigned.workerNodeId, true);
+    const workerBalanceDb = new Database(DB_PATH);
+    const workerCreditsDuringBenchmark = workerBalanceDb
+      .prepare('SELECT credits, time_for_compute_credits FROM nodes WHERE id = ?')
+      .get(benchmarkAssigned.workerNodeId);
+    workerBalanceDb.close();
+    assert.deepEqual(workerCreditsDuringBenchmark, {
+      credits: 12.345678,
+      time_for_compute_credits: 7.654321,
+    });
+    const benchmarkKey = await deriveAesKey(
+      ephBenchmark.privateKey,
+      benchmarkAssigned.workerE2ePublicKey,
+      benchmarkAssigned.jobId,
+    );
+    wsReq.ws.send(JSON.stringify({
+      type: 'task-payload',
+      requestId: benchmarkRequestId,
+      jobId: benchmarkAssigned.jobId,
+      requesterE2ePublicKey: ephBenchmark.publicKeyB64,
+      encryptedPayload: await encryptJson(benchmarkKey, benchmarkAssigned.jobId, {
+        prompt: SECRET_PROMPT,
+        language: 'en',
+        temperature: 0.2,
+        maxTokens: 512,
+      }),
+    }));
+    const benchmarkComplete = await wsReq.waitFor(
+      (m) => m.type === 'task-complete' && m.requestId === benchmarkRequestId
+    );
+    assert.equal(benchmarkComplete.settlement.benchmarkAdmin, true);
+    assert.equal(benchmarkComplete.settlement.creditsTransferred, 0);
+    assert.equal(benchmarkComplete.settlement.requesterBalanceAfter, 0);
+
+    const swarmBenchmarkId = 'swarm-benchmark-admin';
+    const ephSwarmBenchmark = [
+      await generateEcdhPair(),
+      await generateEcdhPair(),
+    ];
+    wsReq.ws.send(JSON.stringify({
+      type: 'swarm-request',
+      swarmId: swarmBenchmarkId,
+      requesterNodeId: req.nodeId,
+      benchmarkAdminToken: BENCHMARK_ADMIN_TOKEN,
+      model: 'codellama:7b',
+      e2e: true,
+      autoTrimToWorkers: true,
+      subtasks: ephSwarmBenchmark.map((keyPair, index) => ({
+        subtaskId: `benchmark-${index + 1}`,
+        label: `Benchmark ${index + 1}`,
+        requesterE2ePublicKey: keyPair.publicKeyB64,
+      })),
+    }));
+    const swarmBenchmarkAssigned = await wsReq.waitFor(
+      (m) => m.type === 'swarm-assigned' && m.swarmId === swarmBenchmarkId
+    );
+    assert.equal(swarmBenchmarkAssigned.benchmarkAdmin, true);
+    const swarmBenchmarkKeys = new Map();
+    const swarmBenchmarkPayloads = [];
+    for (const assignment of swarmBenchmarkAssigned.assignments) {
+      const keyPair = ephSwarmBenchmark[Number(assignment.subtaskId.slice(-1)) - 1];
+      const aesKey = await deriveAesKey(
+        keyPair.privateKey,
+        assignment.workerE2ePublicKey,
+        assignment.jobId,
+      );
+      swarmBenchmarkKeys.set(assignment.jobId, aesKey);
+      swarmBenchmarkPayloads.push({
+        subtaskId: assignment.subtaskId,
+        jobId: assignment.jobId,
+        requesterE2ePublicKey: keyPair.publicKeyB64,
+        encryptedPayload: await encryptJson(aesKey, assignment.jobId, {
+          prompt: `${SECRET_PROMPT} [${assignment.subtaskId}]`,
+          language: 'en',
+        }),
+      });
+    }
+    wsReq.ws.send(JSON.stringify({
+      type: 'swarm-payload',
+      swarmId: swarmBenchmarkId,
+      payloads: swarmBenchmarkPayloads,
+    }));
+    const swarmBenchmarkComplete = await wsReq.waitFor(
+      (m) => m.type === 'swarm-complete' && m.swarmId === swarmBenchmarkId
+    );
+    assert.equal(swarmBenchmarkComplete.totalCreditsTransferred, 0);
+    assert.ok(swarmBenchmarkComplete.results.length > 0);
+    for (const result of swarmBenchmarkComplete.results) {
+      assert.equal(result.settlement.benchmarkAdmin, true);
+      assert.equal(result.settlement.creditsTransferred, 0);
+      assert.ok(await decryptJson(
+        swarmBenchmarkKeys.get(result.jobId),
+        result.jobId,
+        result.encryptedResponse,
+      ));
+    }
+
+    // 6. CRITICAL PROOF: Zero plaintext on the entire WebSocket wire!
     const allWireText = wireLog.join('\n');
     assert.equal(allWireText.includes(SECRET_PROMPT), false, 'Secret prompt MUST NOT appear anywhere on the wire');
     assert.equal(allWireText.includes(SECRET_SOLUTION_1), false, 'Secret solution 1 MUST NOT appear anywhere on the wire');
@@ -415,6 +568,10 @@ async function main() {
       wireFramesChecked: wireLog.length,
       singleTaskSettlement: complete1.settlement.creditsTransferred,
       swarmTotalCredits: swarmComplete.totalCreditsTransferred,
+      benchmarkAdminCredits: benchmarkComplete.settlement.creditsTransferred,
+      benchmarkSwarmCredits: swarmBenchmarkComplete.totalCreditsTransferred,
+      benchmarkRequesterBalanceBefore: benchmarkBalanceBefore,
+      benchmarkRequesterBalanceAfter: benchmarkComplete.settlement.requesterBalanceAfter,
       plaintextLeaksFound: 0,
     });
   } catch (err) {
@@ -430,4 +587,3 @@ async function main() {
 }
 
 await main();
-

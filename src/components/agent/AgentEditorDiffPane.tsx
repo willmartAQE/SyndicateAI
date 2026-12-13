@@ -128,6 +128,7 @@ export const AgentEditorDiffPane: React.FC = () => {
     setEditableCode,
     runInlineCodeEdit,
     stageAgentInlineChange,
+    setAgentCursorPosition,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].agent;
@@ -871,6 +872,13 @@ export const AgentEditorDiffPane: React.FC = () => {
             value={draftContent}
             onMount={(editor, monaco) => {
               monacoEditorRef.current = editor;
+              const initialPos = editor.getPosition();
+              if (initialPos) {
+                setAgentCursorPosition(activePath, initialPos.lineNumber);
+              }
+              editor.onDidChangeCursorPosition((ev) => {
+                setAgentCursorPosition(activePath, ev.position.lineNumber);
+              });
               editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
                 openInlineEditBar();
               });

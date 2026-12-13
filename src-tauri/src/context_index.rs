@@ -282,52 +282,176 @@ fn chunk_context_lines(content: &str) -> Vec<(usize, usize, String)> {
     chunks
 }
 
-fn build_head_error_tail_excerpt(output: &str, category: &str) -> String {
-    let head = truncate_utf8_prefix(output, 650).trim_end();
-    let tail = truncate_utf8_suffix(output, 900).trim_start();
+/// Classifica la gravità di una riga di log:
+/// 2 = errore/crash reale (priorità massima), 1 = riferimento di riga (`line <n>`), 0 = normale.
+fn error_line_severity(line: &str) -> u8 {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("failed")
+        || lower.contains("panic")
+        || lower.contains("syntaxerror")
+        || lower.contains("exception")
+        || lower.contains("traceback")
+        || lower.contains("error:")
+        || lower.contains("error[")
+        || lower.starts_with("err!")
+        || lower.starts_with("fail ")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == "error")
+    {
+        return 2;
+    }
 
-    let mut error_lines = Vec::new();
-    if category == "terminal" || output.len() > 4096 {
-        let mut collected_bytes = 0usize;
-        for line in output.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+    let bytes = lower.as_bytes();
+    for (idx, _) in lower.match_indices("line ") {
+        if let Some(&next) = bytes.get(idx + 5) {
+            if next.is_ascii_digit() {
+                return 1;
             }
-            let lower = trimmed.to_ascii_lowercase();
-            let looks_like_issue = lower.contains("error:")
-                || lower.contains("error[")
-                || lower.starts_with("err!")
-                || lower.contains("failed")
-                || lower.starts_with("fail ")
-                || lower.contains("panic")
-                || lower.contains("exception")
-                || lower.contains("traceback");
-            if looks_like_issue && !head.contains(trimmed) && !tail.contains(trimmed) {
-                let capped = truncate_utf8_prefix(trimmed, 180);
-                if collected_bytes + capped.len() + 1 > 500 {
-                    break;
-                }
-                error_lines.push(capped.to_string());
-                collected_bytes += capped.len() + 1;
+        }
+    }
+    0
+}
+
+fn extract_error_context_block(
+    lines: &[&str],
+    head: &str,
+    tail: &str,
+    max_bytes: usize,
+) -> String {
+    if lines.is_empty() || max_bytes < 80 {
+        return String::new();
+    }
+
+    let mut severities = vec![0u8; lines.len()];
+    let mut has_critical = false;
+    let mut has_any = false;
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || head.contains(trimmed) || tail.contains(trimmed) {
+            continue;
+        }
+        let sev = error_line_severity(trimmed);
+        if sev > 0 {
+            severities[idx] = sev;
+            has_any = true;
+            if sev == 2 {
+                has_critical = true;
+            }
+        }
+    }
+    if !has_any {
+        return String::new();
+    }
+
+    // Se esistono veri errori (sev == 2), seleziona prima quelli con ±2 righe di contesto
+    // così semplici riferimenti numerici ("line 42") non saturano mai il budget del blocco errori.
+    let min_sev = if has_critical { 2 } else { 1 };
+    let mut include = vec![false; lines.len()];
+    for (idx, &sev) in severities.iter().enumerate() {
+        if sev >= min_sev {
+            let start = idx.saturating_sub(2);
+            let end = (idx + 2).min(lines.len() - 1);
+            for flag in &mut include[start..=end] {
+                *flag = true;
             }
         }
     }
 
-    let mut sections = Vec::new();
-    sections.push(head.to_string());
-    if !error_lines.is_empty() {
-        sections.push(format!(
-            "... [righe errore chiave]\n{}",
-            error_lines.join("\n")
-        ));
+    let mut out = String::from("... [Error Matches]\n");
+    let mut prev_included = false;
+    let mut added_hunk_line = false;
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        if !include[idx] {
+            prev_included = false;
+            continue;
+        }
+        let line_clean = truncate_utf8_prefix(raw_line.trim_end(), 220);
+        if line_clean.trim().is_empty() {
+            prev_included = true;
+            continue;
+        }
+        if added_hunk_line && !prev_included {
+            if out.len() + 4 > max_bytes {
+                break;
+            }
+            out.push_str("---\n");
+        }
+        let formatted = format!("L{}: {}\n", idx + 1, line_clean);
+        if out.len() + formatted.len() > max_bytes {
+            break;
+        }
+        out.push_str(&formatted);
+        prev_included = true;
+        added_hunk_line = true;
+    }
+
+    if !added_hunk_line {
+        String::new()
     } else {
-        sections.push("... [output centrale indicizzato] ...".to_string());
+        out.trim_end().to_string()
     }
-    if tail != head {
-        sections.push(tail.to_string());
+}
+
+fn build_head_error_tail_excerpt(output: &str, _category: &str, max_bytes: usize) -> String {
+    const TARGET_HEAD_BYTES: usize = 800;
+    const TARGET_TAIL_BYTES: usize = 2200;
+    const TARGET_ERROR_BYTES: usize = 1200;
+    const SEP: &str = "\n\n";
+
+    let lines: Vec<&str> = output.lines().collect();
+    let mut head_budget = TARGET_HEAD_BYTES.min(max_bytes / 3).max(200.min(max_bytes));
+    let mut tail_budget = TARGET_TAIL_BYTES.min(max_bytes);
+
+    let compose = |h_bytes: usize, t_bytes: usize, err_budget: usize| -> String {
+        let head = truncate_utf8_prefix(output, h_bytes).trim_end();
+        let tail = truncate_utf8_suffix(output, t_bytes).trim_start();
+        let middle = extract_error_context_block(&lines, head, tail, err_budget);
+
+        let mut sections = Vec::new();
+        if !head.is_empty() {
+            sections.push(head.to_string());
+        }
+        if !middle.is_empty() {
+            sections.push(middle);
+        } else {
+            sections.push("... [output centrale indicizzato] ...".to_string());
+        }
+        if !tail.is_empty() && tail != head {
+            sections.push(tail.to_string());
+        }
+        sections.join(SEP)
+    };
+
+    // Prima prova completa: ~800 head + error matches (±2 righe) + ~2200 tail
+    let mut excerpt = compose(head_budget, tail_budget, TARGET_ERROR_BYTES);
+    if excerpt.len() <= max_bytes {
+        return excerpt;
     }
-    sections.join("\n\n")
+
+    // Se supera il tetto (4096 inclusivo del puntatore), riduce prima Tail, poi Head, infine il blocco errori
+    let over = excerpt.len().saturating_sub(max_bytes);
+    if tail_budget > 900 {
+        let reduce_tail = over.min(tail_budget - 900);
+        tail_budget -= reduce_tail;
+        excerpt = compose(head_budget, tail_budget, TARGET_ERROR_BYTES);
+    }
+    if excerpt.len() > max_bytes && head_budget > 350 {
+        let over_h = excerpt.len().saturating_sub(max_bytes);
+        head_budget -= over_h.min(head_budget - 350);
+        excerpt = compose(head_budget, tail_budget, TARGET_ERROR_BYTES);
+    }
+    if excerpt.len() > max_bytes {
+        let over_m = excerpt.len().saturating_sub(max_bytes);
+        let err_budget = TARGET_ERROR_BYTES.saturating_sub(over_m + 32);
+        excerpt = compose(head_budget, tail_budget, err_budget);
+    }
+    if excerpt.len() > max_bytes {
+        truncate_utf8_prefix(&excerpt, max_bytes).trim_end().to_string()
+    } else {
+        excerpt
+    }
 }
 
 fn upsert_into_index(
@@ -587,13 +711,27 @@ pub fn compress_and_index_output(
         Err(_) => (false, 0),
     };
 
-    let excerpt = build_head_error_tail_excerpt(output, category);
     let kb_str = format!("{:.1}", (total_bytes as f64) / 1024.0);
     let pointer = format!(
         "[Indicizzati {} KB ({} chunk) da `{}`. Usa `<<<SYND_CTX_SEARCH query=\"<parole chiave>\" />>>` o `/ctx-search <query>` per cercare dettagli.]",
         kb_str, indexed_chunks, source
     );
-    let summary = format!("{}\n\n{}", excerpt, pointer);
+    let max_excerpt_bytes = 4096usize.saturating_sub(pointer.len() + 2);
+    let excerpt = build_head_error_tail_excerpt(output, category, max_excerpt_bytes);
+    let mut summary = if excerpt.is_empty() {
+        pointer.clone()
+    } else {
+        format!("{}\n\n{}", excerpt, pointer)
+    };
+    if summary.len() > 4096 {
+        let budget = 4096usize.saturating_sub(pointer.len() + 2);
+        let trimmed_excerpt = truncate_utf8_prefix(&excerpt, budget).trim_end();
+        summary = if trimmed_excerpt.is_empty() {
+            truncate_utf8_prefix(&pointer, 4096).to_string()
+        } else {
+            format!("{}\n\n{}", trimmed_excerpt, pointer)
+        };
+    }
     let shown_bytes = summary.len();
 
     CompressedOutput {
@@ -873,6 +1011,60 @@ mod tests {
         clear_context_index(Some(&root)).expect("clear");
         let after = get_context_stats(Some(&root)).expect("stats after clear");
         assert_eq!(after.chunk_count, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_under_4096_summary_with_error_context_for_50kb_build_failure() {
+        let root = temp_project_dir("50kb_build");
+        let mut build_log = String::from("> synd-ai@0.1.53 build\n> vite build\n\n");
+        for i in 0..950 {
+            if i == 450 {
+                build_log.push_str("transforming src/components/CheckoutPanel.tsx\n");
+                build_log.push_str("line 42 parsing template literal\n");
+                build_log.push_str("SyntaxError: Unexpected token '}' in CheckoutPanel.tsx\n");
+                build_log.push_str("  at renderOrderRow (src/components/CheckoutPanel.tsx:44:12)\n");
+                build_log.push_str("build pipeline halted cleanly\n");
+            } else {
+                build_log.push_str(&format!(
+                    "transforming ({}) node_modules/pkg_{}/dist/index.mjs ok\n",
+                    i + 1,
+                    i
+                ));
+            }
+        }
+        build_log.push_str("ERR! Build aborted with exit code 1.\n");
+        assert!(build_log.len() >= 50_000);
+
+        let res = compress_and_index_output(
+            Some(&root),
+            &build_log,
+            "npm run build",
+            "sess-build",
+            "terminal",
+            DEFAULT_COMPRESSION_THRESHOLD_BYTES,
+        );
+        assert!(res.compressed);
+        assert!(res.indexed);
+        assert!(res.summary.len() <= 4096);
+        assert!(res.summary.contains("vite build"));
+        assert!(res.summary.contains("CheckoutPanel.tsx"));
+        assert!(res.summary.contains("SyntaxError: Unexpected token"));
+        assert!(res.summary.contains("renderOrderRow"));
+        assert!(res.summary.contains("ERR! Build aborted"));
+        assert!(res.summary.contains("SYND_CTX_SEARCH"));
+
+        let hits = search_context_index(
+            Some(&root),
+            "renderOrderRow CheckoutPanel",
+            "project",
+            None,
+            5,
+        )
+        .expect("search 50kb log");
+        assert!(!hits.is_empty());
+        assert!(hits[0].snippet.contains("SyntaxError"));
 
         let _ = fs::remove_dir_all(&root);
     }

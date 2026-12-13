@@ -11,6 +11,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3001;
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
 const MAX_BODY_SIZE = process.env.MAX_BODY_SIZE || '2mb';
+const BENCHMARK_ADMIN_TOKEN = String(process.env.SYND_BENCHMARK_ADMIN_TOKEN || '').trim();
+const BENCHMARK_ADMIN_ENABLED = Buffer.byteLength(BENCHMARK_ADMIN_TOKEN, 'utf8') >= 32;
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
 const WELCOME_BONUS_CREDITS = 2; // Crediti SYND di benvenuto per ogni nuova macchina registrata
@@ -225,6 +227,13 @@ function verifyNodeAuth(nodeRow, authToken) {
   } catch {
     return false;
   }
+}
+
+function verifyBenchmarkAdminToken(token) {
+  if (!BENCHMARK_ADMIN_ENABLED || typeof token !== 'string' || !token) return false;
+  const expectedHash = crypto.createHash('sha256').update(BENCHMARK_ADMIN_TOKEN).digest();
+  const suppliedHash = crypto.createHash('sha256').update(token).digest();
+  return crypto.timingSafeEqual(expectedHash, suppliedHash);
 }
 
 /**
@@ -1224,6 +1233,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     durationSec,
     tokensGenerated,
     now,
+    benchmarkAdmin = false,
   } = params;
 
   const requester = stmtFindNodeById.get(requesterNodeId);
@@ -1239,7 +1249,9 @@ const settleTaskCreditsTx = db.transaction((params) => {
   const computeUnits = Number((workerTierFactor * billedDurationSec).toFixed(4));
   const rawCost = Math.max(MIN_TASK_COST, workerTierFactor * billedDurationSec);
   const requesterCredits = Math.max(0, Number(requester.credits) || 0);
-  const creditsTransferred = Number(Math.min(rawCost, requesterCredits).toFixed(6));
+  const creditsTransferred = benchmarkAdmin
+    ? 0
+    : Number(Math.min(rawCost, requesterCredits).toFixed(6));
 
   if (creditsTransferred > 0) {
     stmtDeductCredits.run({ id: requesterNodeId, amount: creditsTransferred });
@@ -1268,7 +1280,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     worker_tier: worker.tier,
     worker_tier_factor: workerTierFactor,
     model,
-    phase: phase || 'draft',
+    phase: benchmarkAdmin ? `benchmark-${phase || 'draft'}` : phase || 'draft',
     worker_tflops: Number(workerTflops.toFixed(2)),
     duration_sec: billedDurationSec,
     tokens_generated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
@@ -1286,12 +1298,13 @@ const settleTaskCreditsTx = db.transaction((params) => {
     workerTier: worker.tier,
     workerTierFactor,
     model,
-    phase: phase || 'draft',
+    phase: benchmarkAdmin ? `benchmark-${phase || 'draft'}` : phase || 'draft',
     workerTflops: Number(workerTflops.toFixed(2)),
     durationSec: billedDurationSec,
     tokensGenerated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
     computeUnits,
     creditsTransferred,
+    benchmarkAdmin: Boolean(benchmarkAdmin),
     requesterBalanceAfter: Number(Number(updatedRequester.credits).toFixed(6)),
     workerBalanceAfter: Number(Number(updatedWorker.credits).toFixed(6)),
     createdAt: now,
@@ -1658,6 +1671,7 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
     workerTier: selected.row.tier,
     model: selected.matchedModel,
     phase: subtaskPhase,
+    benchmarkAdmin: Boolean(swarm.benchmarkAdmin),
     e2e: isE2e,
     state: isE2e ? 'awaiting-payload' : 'running',
     requesterE2ePublicKey:
@@ -1710,6 +1724,7 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
     workerTier: selected.row.tier,
     workerTflops: Number(workerTflops.toFixed(2)),
     model: selected.matchedModel,
+    benchmarkAdmin: Boolean(swarm.benchmarkAdmin),
     ...(isE2e ? { workerE2ePublicKey: selected.worker.e2ePublicKey } : {}),
   };
 
@@ -1789,6 +1804,7 @@ function dispatchNextQueuedSwarmSubtask(swarm, preferredWorkerNodeId = null) {
     type: 'swarm-subtask-assigned',
     swarmId: swarm.swarmId,
     ...(swarm.taskHash ? { taskHash: swarm.taskHash } : {}),
+    benchmarkAdmin: Boolean(swarm.benchmarkAdmin),
     ...(swarm.e2e ? { e2e: true } : {}),
     assignment,
   });
@@ -1891,6 +1907,7 @@ function handleSwarmSubtaskFailure(job, code, error) {
         workerTier: fallback.row.tier,
         model: fallback.matchedModel,
         phase: meta.phase,
+        benchmarkAdmin: swarm.benchmarkAdmin === true,
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
         requesterE2ePublicKey: null,
@@ -2362,9 +2379,19 @@ wss.on('connection', (ws) => {
         return;
       }
 
+      const benchmarkAdmin = verifyBenchmarkAdminToken(msg.benchmarkAdminToken);
+      if (benchmarkAdmin && !isE2e) {
+        sendWsJson(ws, {
+          type: 'task-error',
+          requestId,
+          code: 'E2E_REQUIRED',
+          error: 'I task benchmark admin richiedono cifratura E2E.',
+        });
+        return;
+      }
       const token =
         typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
-      if (!verifyNodeAuth(requester, token)) {
+      if (!benchmarkAdmin && !verifyNodeAuth(requester, token)) {
         sendWsJson(ws, {
           type: 'task-error',
           requestId,
@@ -2384,7 +2411,7 @@ wss.on('connection', (ws) => {
         return;
       }
 
-      if ((Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
+      if (!benchmarkAdmin && (Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
         sendWsJson(ws, {
           type: 'task-error',
           requestId,
@@ -2429,6 +2456,7 @@ wss.on('connection', (ws) => {
         workerTier: selected.row.tier,
         model: selected.matchedModel,
         phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
+        benchmarkAdmin,
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
         requesterE2ePublicKey: isE2e ? requesterE2ePublicKey : null,
@@ -2486,6 +2514,7 @@ wss.on('connection', (ws) => {
         ...(isE2e
           ? { e2e: true, workerE2ePublicKey: selected.worker.e2ePublicKey }
           : {}),
+        benchmarkAdmin,
       });
 
       if (!isE2e) {
@@ -2603,9 +2632,19 @@ wss.on('connection', (ws) => {
         return;
       }
 
+      const benchmarkAdmin = verifyBenchmarkAdminToken(msg.benchmarkAdminToken);
+      if (benchmarkAdmin && !isE2e) {
+        sendWsJson(ws, {
+          type: 'swarm-error',
+          swarmId,
+          code: 'E2E_REQUIRED',
+          error: 'I task Swarm benchmark admin richiedono cifratura E2E.',
+        });
+        return;
+      }
       const token =
         typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
-      if (!verifyNodeAuth(requester, token)) {
+      if (!benchmarkAdmin && !verifyNodeAuth(requester, token)) {
         sendWsJson(ws, {
           type: 'swarm-error',
           swarmId,
@@ -2625,7 +2664,7 @@ wss.on('connection', (ws) => {
         return;
       }
 
-      if ((Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
+      if (!benchmarkAdmin && (Number(requester.credits) || 0) < MIN_CREDITS_TO_ROUTE) {
         sendWsJson(ws, {
           type: 'swarm-error',
           swarmId,
@@ -2693,6 +2732,7 @@ wss.on('connection', (ws) => {
         sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : null,
         requesterWs: ws,
         requesterNodeId,
+        benchmarkAdmin,
         minWorkerSpeed,
         e2e: isE2e,
         jobIds: new Set(),
@@ -2726,6 +2766,7 @@ wss.on('connection', (ws) => {
       sendWsJson(ws, {
         type: 'swarm-assigned',
         swarmId,
+        benchmarkAdmin,
         ...(taskHash ? { taskHash } : {}),
         ...(isE2e ? { e2e: true } : {}),
         assignments,
@@ -2945,6 +2986,7 @@ wss.on('connection', (ws) => {
           durationSec,
           tokensGenerated: Number(msg.tokensGenerated) || 0,
           now: nowTs,
+          benchmarkAdmin: job.benchmarkAdmin === true,
         });
 
         const responsePayload = job.e2e
@@ -3344,6 +3386,8 @@ app.get('/health', (_req, res) => {
     authEnabled: true,
     swarmEnabled: true,
     e2eEnabled: true,
+    benchmarkAdminEnabled: BENCHMARK_ADMIN_ENABLED,
+    benchmarkCreditFree: true,
     ...stats,
     timestamp: now,
   });
@@ -3621,19 +3665,24 @@ app.post('/heartbeat', (req, res) => {
     const now = Date.now();
     const isSharingNow = Boolean(sharing);
     const creditsPerMinute = getCreditsPerMinuteForTier(node.tier);
+    const activeBenchmarkStartedAt = [...activeJobs.values()]
+      .filter((job) => job.workerNodeId === node.id && job.benchmarkAdmin === true)
+      .reduce(
+        (earliest, job) => Math.min(earliest, Number(job.startedAt) || now),
+        now,
+      );
+    const creditEligibleUntil = Math.min(now, activeBenchmarkStartedAt);
     let updatedCredits = Number(node.credits) || 0;
     let earnedThisTick = 0;
     let nextCreditAt = null;
 
     if (isSharingNow) {
       if (node.is_sharing && node.last_credit_at) {
-        // Calcola i secondi trascorsi dall'ultimo accredito, con tetto di sicurezza
-        const rawElapsedSec = Math.max(0, (now - node.last_credit_at) / 1000);
+        const rawElapsedSec = Math.max(0, (creditEligibleUntil - node.last_credit_at) / 1000);
         const boundedElapsedSec = Math.min(rawElapsedSec, MAX_CREDIT_DELTA_SEC);
         earnedThisTick = (boundedElapsedSec / 60) * creditsPerMinute;
         updatedCredits += earnedThisTick;
       }
-      // Avvia o aggiorna il timestamp di riferimento per il prossimo intervallo
       nextCreditAt = now;
     }
 

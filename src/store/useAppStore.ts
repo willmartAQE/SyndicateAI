@@ -144,6 +144,12 @@ import {
   recordPreRouteCalibration,
 } from '../utils/preRouter';
 import {
+  ActiveFileSnippet,
+  formatActiveFileForBudget,
+  prioritizeActiveFilePaths,
+  StateLoopDetector,
+} from '../utils/agentContextGuard';
+import {
   flattenProjectFilePaths,
   resolveAtMentionsAndSearchContext,
   resolveProjectRagContext,
@@ -353,6 +359,7 @@ interface AppStoreState {
   agentProjectContext: ProjectContextPayload | null;
   agentOpenTabs: string[];
   agentSelectedFilePath: string | null;
+  agentCursorPositions: Record<string, number>;
   agentOpenedFiles: Record<string, ProjectFileContent>;
   agentOpenedFile: ProjectFileContent | null;
   agentDiffs: AgentFileDiff[];
@@ -376,6 +383,7 @@ interface AppStoreState {
   reindexProjectRag: (force?: boolean) => Promise<void>;
   installRagEmbeddingModel: () => Promise<void>;
   selectAgentFile: (relativePath: string) => Promise<void>;
+  setAgentCursorPosition: (relativePath: string, lineNumber: number) => void;
   closeAgentTab: (relativePath: string) => void;
   saveManualAgentFile: (relativePath: string, content: string) => Promise<void>;
   sendAgentPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
@@ -775,6 +783,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   agentProjectContext: null,
   agentOpenTabs: [],
   agentSelectedFilePath: null,
+  agentCursorPositions: {},
   agentOpenedFiles: {},
   agentOpenedFile: null,
   agentDiffs: [],
@@ -3177,6 +3186,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         agentPendingChanges: {},
         agentOpenTabs: firstPath ? [firstPath] : [],
         agentSelectedFilePath: firstPath,
+        agentCursorPositions: {},
         agentOpenedFiles: {},
         agentOpenedFile: null,
         agentIsBusy: false,
@@ -3243,6 +3253,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       agentProjectContext: null,
       agentOpenTabs: [],
       agentSelectedFilePath: null,
+      agentCursorPositions: {},
       agentOpenedFiles: {},
       agentOpenedFile: null,
       agentDiffs: [],
@@ -3430,6 +3441,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         agentOpenedFiles: nextFiles,
         agentSelectedFilePath: nextSelected,
         agentOpenedFile: nextSelected ? nextFiles[nextSelected] ?? null : null,
+      };
+    });
+  },
+
+  setAgentCursorPosition: (relativePath: string, lineNumber: number) => {
+    const safeLine = Math.max(1, Math.floor(lineNumber || 1));
+    set((state) => {
+      if (state.agentCursorPositions[relativePath] === safeLine) return state;
+      return {
+        agentCursorPositions: {
+          ...state.agentCursorPositions,
+          [relativePath]: safeLine,
+        },
       };
     });
   },
@@ -3875,24 +3899,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const context = await buildProjectContext();
       set({ agentProjectContext: context });
 
-      // Carica i file delle tab aperte (fino a 4 file / 4.5KB) per dare contesto immediato al piano
-      const openTabs = get().agentOpenTabs.slice(0, 4);
+      // Carica i file prioritari [agentSelectedFilePath, ...agentOpenTabs].slice(0, 2),
+      // filtrando file sensibili (.env*, *secret*, *key*, *.pem) e usando finestra +/-60 righe se il budget e' stretto (<4096 token)
+      const prioritizedTabs = prioritizeActiveFilePaths(
+        get().agentSelectedFilePath,
+        get().agentOpenTabs,
+        2
+      );
+      const cursorPositions = get().agentCursorPositions;
+      const estimatedRemainingTokens = Math.max(
+        0,
+        agentRoute.recommendedNumCtx - Math.ceil((context.promptContext.length + trimmed.length) / 3.5)
+      );
+      const activeBudgetTokens = Math.min(agentRoute.recommendedNumCtx, estimatedRemainingTokens);
       const openSnippetsRaw = await Promise.all(
-        openTabs.map(async (tabPath) => {
+        prioritizedTabs.map(async (tabPath) => {
           const cached = get().agentOpenedFiles[tabPath];
           const fileObj = cached || (await readProjectFile(tabPath).catch(() => null));
           if (!fileObj) return null;
-          return {
+          return formatActiveFileForBudget({
             path: tabPath,
-            content:
-              fileObj.content.length > 2200
-                ? `${fileObj.content.slice(0, 2200)}\n... [truncated]`
-                : fileObj.content,
-          };
+            content: fileObj.content,
+            cursorLine: cursorPositions[tabPath] || 1,
+            contextBudgetTokens: activeBudgetTokens,
+            fullFileMaxChars: 2200,
+          });
         })
       );
       const openFileSnippets = openSnippetsRaw.filter(
-        (x): x is { path: string; content: string } => Boolean(x)
+        (x): x is ActiveFileSnippet => Boolean(x)
       );
 
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
@@ -4489,7 +4524,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       let totalCreditsCost = plan.creditsCost || 0;
       let previousError: string | undefined;
-      let lastFailureSignature = '';
+      const loopDetector = new StateLoopDetector();
+      let loopHaltedReason: string | undefined;
       let finalSummary = '';
       let lastCommandFailed = false;
       let pdfOutputVerified = false;
@@ -4768,6 +4804,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
 
       for (let attempt = 0; attempt < 4; attempt += 1) {
+        const attemptCommands: CommandOutputResult[] = [];
         set({
           agentStreamingText: '',
           agentStatusText:
@@ -5194,6 +5231,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               timestamp: Date.now(),
             };
             executedCommands.push(valRecord);
+            attemptCommands.push(valRecord);
             set((state) => ({
               agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), valRecord],
             }));
@@ -5235,6 +5273,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 timestamp: Date.now(),
               };
               executedCommands.push(webRecord);
+              attemptCommands.push(webRecord);
               set((state) => ({
                 agentTerminalHistory: [...state.agentTerminalHistory.slice(-29), webRecord],
               }));
@@ -5252,6 +5291,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const res = await get().runAgentTerminalCommand(cmd);
             if (res) {
               executedCommands.push(res);
+              attemptCommands.push(res);
               if (res.compressed && (res.indexedChunks || 0) > 0) {
                 latestContextIndexBadge = {
                   totalBytes: res.totalBytes || 0,
@@ -5303,28 +5343,65 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           break;
         }
 
-        // Guardia anti-loop lento: se un tentativo di correzione ha riscritto file identici e ottenuto lo stesso identico errore, fermati subito
-        const currentFailureSig = previousError || '';
-        if (
-          attempt > 0 &&
-          !attemptChangedContent &&
-          currentFailureSig &&
-          currentFailureSig === lastFailureSignature
-        ) {
+        // State-Signature Loop Detection (< 0.1ms):
+        // ferma solo su (command, stderrSig) identico senza modifiche ai file oppure su ciclo A -> B -> A.
+        const stateSnapshotMap = new Map<string, string>();
+        for (const [p, orig] of originalContents.entries()) {
+          stateSnapshotMap.set(p, orig.existed ? orig.content : '');
+        }
+        for (const [p, pend] of Object.entries(get().agentPendingChanges)) {
+          stateSnapshotMap.set(
+            p,
+            pend.action === 'delete' ? '__DELETED__' : pend.proposedContent
+          );
+        }
+        for (const tf of targetFiles) {
+          if (typeof tf.currentContent === 'string') {
+            stateSnapshotMap.set(tf.path, tf.currentContent);
+          }
+        }
+        for (const [p, cont] of previousAttemptFileContents.entries()) {
+          if (get().agentPendingChanges[p]?.action !== 'delete') {
+            stateSnapshotMap.set(p, cont);
+          }
+        }
+
+        const loopOutcome = loopDetector.recordAndCheck({
+          fileStateEntries: Array.from(stateSnapshotMap.entries()),
+          executedCommands: attemptCommands,
+          fallbackError: previousError || '',
+          attemptChangedContent,
+        });
+        if (loopOutcome.loopDetected) {
+          loopHaltedReason = loopOutcome.message;
           recordDebugLog({
             level: 'warn',
             source: 'Agent Execution',
-            message: `Stopping retry loop after identical attempt ${attempt + 1}`,
-            details: currentFailureSig.slice(0, 400),
+            message: `State-Signature Loop Detection triggered on attempt ${attempt + 1} (${loopOutcome.reason})`,
+            details: `${loopOutcome.fileTreeHash} | ${loopOutcome.commandErrorSig}`,
           });
+          set((state) => ({
+            agentMessages: [
+              ...state.agentMessages,
+              {
+                id: `agent-loop-stop-${Date.now()}`,
+                role: 'system',
+                content:
+                  language === 'en'
+                    ? `🛑 Loop detected and stopped (${loopOutcome.reason}): ${loopOutcome.message}`
+                    : `🛑 Loop rilevato e arrestato (${loopOutcome.reason}): ${loopOutcome.message}`,
+                timestamp: Date.now(),
+              },
+            ],
+          }));
           break;
         }
-        lastFailureSignature = currentFailureSig;
       }
 
       // Deep Loop Audit & Upgrade (quando attivo e ci sono file toccati senza errori bloccanti)
       const touchedAfterLoop = Object.keys(get().agentPendingChanges);
       if (
+        !loopHaltedReason &&
         !lastCommandFailed &&
         !isPdfAssemblyTask &&
         deepLoopLevel !== 'off' &&
@@ -6136,6 +6213,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           chunksB64: remoteRes.chunksB64,
           baseModelHf,
           method,
+          expectedArchiveSha256: remoteRes.archiveSha256,
+          datasetSha256: remoteRes.datasetSha256,
         });
         set((s) => ({
           trainingProgress: {

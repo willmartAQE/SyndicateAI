@@ -1565,6 +1565,8 @@ export interface WorkerTrainingResult {
   jobId: string;
   chunks: string[];
   archiveBytes: number;
+  archiveSha256?: string;
+  datasetSha256?: string;
   samplesCount: number;
   finalLoss?: number | null;
 }
@@ -1648,6 +1650,7 @@ export async function executeWorkerTrainingJob(params: {
   datasetJsonl: string;
   hfToken?: string;
   dryRun?: boolean;
+  expectedDatasetSha256?: string;
 }): Promise<WorkerTrainingResult> {
   if (!isTauriRuntime()) {
     throw new Error('Worker training remoto disponibile solo su app Desktop.');
@@ -1665,6 +1668,8 @@ export async function saveRemoteLoraAdapter(params: {
   chunksB64: string[];
   baseModelHf?: string;
   method?: string;
+  expectedArchiveSha256?: string;
+  datasetSha256?: string;
 }): Promise<SavedLoraAdapter> {
   if (!isTauriRuntime()) {
     throw new Error('Salvataggio adattatore disponibile solo su app Desktop.');

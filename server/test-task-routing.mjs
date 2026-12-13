@@ -111,7 +111,9 @@ async function main() {
   let wsWorker2;
 
   try {
-    await waitForHealth();
+    const health = await waitForHealth();
+    assert.equal(health.benchmarkAdminEnabled, false);
+    assert.equal(health.benchmarkCreditFree, true);
 
     // 1. Register 1 requester + 2 workers with distinct compute power
     const requester = await registerNode({
@@ -401,4 +403,3 @@ async function main() {
 }
 
 await main();
-

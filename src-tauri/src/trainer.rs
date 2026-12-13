@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -107,8 +108,43 @@ pub struct WorkerTrainingResult {
     pub job_id: String,
     pub chunks: Vec<String>,
     pub archive_bytes: u64,
+    pub archive_sha256: String,
+    pub dataset_sha256: String,
     pub samples_count: usize,
     pub final_loss: Option<f64>,
+}
+
+/// Calcola il digest SHA-256 esadecimale minuscolo in Rust puro (overhead nullo su prompt/chat).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{:02x}", byte));
+    }
+    out
+}
+
+/// Verifica facoltativamente il SHA-256 atteso rispetto al payload reale e restituisce il digest effettivo.
+pub fn verify_optional_sha256(
+    bytes: &[u8],
+    expected_hex: Option<&str>,
+    label: &str,
+) -> Result<String, String> {
+    let actual = sha256_hex(bytes);
+    if let Some(expected_raw) = expected_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        let expected_norm = expected_raw.to_ascii_lowercase();
+        if expected_norm != actual {
+            return Err(format!(
+                "Integrità {} compromessa: SHA-256 atteso {} diverso da {}.",
+                label,
+                &expected_norm[..expected_norm.len().min(12)],
+                &actual[..actual.len().min(12)]
+            ));
+        }
+    }
+    Ok(actual)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1287,6 +1323,7 @@ pub async fn execute_worker_training_job(
     dataset_jsonl: String,
     hf_token: Option<String>,
     dry_run: Option<bool>,
+    expected_dataset_sha256: Option<String>,
 ) -> Result<WorkerTrainingResult, String> {
     if !is_allowed_hf_model(&base_model_hf) {
         return Err(format!(
@@ -1297,6 +1334,11 @@ pub async fn execute_worker_training_job(
     if dataset_jsonl.trim().is_empty() {
         return Err("Dataset remoto vuoto.".to_string());
     }
+    let dataset_sha256 = verify_optional_sha256(
+        dataset_jsonl.as_bytes(),
+        expected_dataset_sha256.as_deref(),
+        "dataset LoRA JSONL",
+    )?;
 
     let temp_guard = TempDirGuard::new("worker_train")?;
     let ds_path = temp_guard.path.join("dataset.jsonl");
@@ -1346,12 +1388,15 @@ pub async fn execute_worker_training_job(
     let archive_bytes = fs::read(&out.archive_path)
         .map_err(|e| format!("Impossibile leggere adapter.tar.gz generato: {}", e))?;
     let total_len = archive_bytes.len() as u64;
+    let archive_sha256 = sha256_hex(&archive_bytes);
     let chunks = split_bytes_into_b64_chunks(&archive_bytes, RAW_ARTIFACT_CHUNK_BYTES);
 
     Ok(WorkerTrainingResult {
         job_id,
         chunks,
         archive_bytes: total_len,
+        archive_sha256,
+        dataset_sha256,
         samples_count: out.samples_count,
         final_loss: out.final_loss,
     })
@@ -1375,12 +1420,19 @@ pub fn save_remote_lora_adapter(
     chunks_b64: Vec<String>,
     base_model_hf: Option<String>,
     method: Option<String>,
+    expected_archive_sha256: Option<String>,
+    dataset_sha256: Option<String>,
 ) -> Result<SavedLoraAdapter, String> {
     let safe_name = sanitize_adapter_name(&adapter_name)?;
     if chunks_b64.is_empty() {
         return Err("Nessun chunk adattatore ricevuto.".to_string());
     }
     let archive_bytes = reassemble_b64_chunks(&chunks_b64)?;
+    let archive_sha256 = verify_optional_sha256(
+        &archive_bytes,
+        expected_archive_sha256.as_deref(),
+        "archivio LoRA adapter.tar.gz",
+    )?;
 
     let home = resolve_syndai_home();
     let adapter_dir = home.join("adapters").join(&safe_name);
@@ -1435,11 +1487,20 @@ pub fn save_remote_lora_adapter(
 
     let manifest_path = adapter_dir.join("manifest.json");
     if !manifest_path.exists() {
-        let meta = serde_json::json!({
+        let mut meta = serde_json::json!({
             "baseModelHf": base_model_hf,
             "method": method,
+            "archiveSha256": archive_sha256,
             "createdAtMs": now_ms(),
         });
+        if let Some(ds_hash) = dataset_sha256.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert(
+                    "datasetSha256".to_string(),
+                    serde_json::Value::String(ds_hash.to_string()),
+                );
+            }
+        }
         let _ = fs::write(
             &manifest_path,
             serde_json::to_string_pretty(&meta).unwrap_or_default(),
@@ -1714,5 +1775,17 @@ mod tests {
         let body = fs::read_to_string(&script_path).unwrap();
         assert!(body.contains("ALLOWED_HF_PREFIXES"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_digest_and_verification_detects_tampering() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let expected = sha256_hex(b"{\"prompt\":\"hi\",\"completion\":\"ok\"}\n");
+        assert!(verify_optional_sha256(b"{\"prompt\":\"hi\",\"completion\":\"ok\"}\n", Some(&expected), "dataset").is_ok());
+        assert!(verify_optional_sha256(b"{\"prompt\":\"hi\",\"completion\":\"tampered\"}\n", Some(&expected), "dataset").is_err());
+        assert!(verify_optional_sha256(b"anything", None, "dataset").is_ok());
     }
 }
