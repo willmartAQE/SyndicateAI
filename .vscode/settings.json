@@ -1,0 +1,8 @@
+{
+    "chat.tools.terminal.autoApprove": {
+        "/^git remote -v && git rev-list --left-right --count HEAD\\.\\.\\.@\\{upstream\\}$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
+    }
+}
