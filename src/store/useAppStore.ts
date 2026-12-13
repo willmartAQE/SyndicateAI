@@ -129,19 +129,20 @@ import {
   extractCodeBlocks,
   hasUsableCodeOrText,
 } from '../utils/codeExtractor';
-import {
-  buildChatResponsePolicy,
-  isExplicitCodeGenerationRequest,
-  isPureGreetingPrompt,
-} from '../utils/chatIntent';
+import { buildChatResponsePolicy } from '../utils/chatIntent';
 import { buildPromptWithAttachments, isVisionCapableModel } from '../utils/attachments';
 import {
   buildExternalLinksWarningMessage,
   enrichPromptWithExternalLinks,
-  extractExternalUrls,
-  extractImplicitExternalQueries,
   formatExternalLinksContextBlock,
 } from '../utils/externalLinks';
+import {
+  buildSurgicalPatchDirective,
+  evaluatePromptRoute,
+  isDestructiveAgentPlan,
+  PreRouteChoice,
+  recordPreRouteCalibration,
+} from '../utils/preRouter';
 import {
   flattenProjectFilePaths,
   resolveAtMentionsAndSearchContext,
@@ -164,7 +165,6 @@ import {
   CompletedMicrotask,
   computeTaskHash,
   estimateMicrotaskNumCtx,
-  isTrivialPrompt,
   parseForemanBlueprint,
   TaskBlueprint,
 } from '../utils/taskAssemblyLine';
@@ -194,6 +194,7 @@ const DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL =
 let lastAuthRecoveryAt = 0;
 let isRecoveringAuth = false;
 const planRagContextCache = new Map<string, string>();
+const planRouteChoiceCache = new Map<string, PreRouteChoice>();
 
 function readStorage(key: string, fallback: string): string {
   try {
@@ -1274,15 +1275,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       (language === 'en'
         ? 'Analyze the attached files and images carefully.'
         : 'Analizza attentamente i file e le immagini allegate.');
-    const codeGenerationRequested = isExplicitCodeGenerationRequest(trimmed);
+    let { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
+    const hasImages = images.length > 0;
+    const chatRoute = evaluatePromptRoute({
+      prompt: trimmed,
+      hasAttachments: attachments.length > 0,
+      hasImages,
+      deepLoopLevel,
+      mode: 'chat',
+    });
+    const codeGenerationRequested = chatRoute.shouldGenerateCode;
     const chatResponsePolicy = codeGenerationRequested
       ? undefined
       : buildChatResponsePolicy(language);
-    let { promptForModel, images } = buildPromptWithAttachments(trimmed, attachments);
     if (chatResponsePolicy) {
       promptForModel = `${chatResponsePolicy}\n\n${promptForModel}`;
     }
-    const hasImages = images.length > 0;
+    recordDebugLog({
+      level: 'info',
+      source: 'PreRouter',
+      message: `chat choice=${chatRoute.choice} score=${chatRoute.complexityScore} tier=${chatRoute.preferredModelTier} numCtx=${chatRoute.recommendedNumCtx} maxTokens=${chatRoute.recommendedMaxTokens} conf=${chatRoute.confidence.toFixed(2)} sem=${chatRoute.semanticFallbackChoice || 'none'} web=${chatRoute.shouldFetchWeb} code=${codeGenerationRequested} swarm=${chatRoute.allowSwarmDecomposition}`,
+    });
+    const effectiveChatNumCtx = Math.max(
+      chatRoute.recommendedNumCtx,
+      promptForModel.length > 8000 ? 8192 : promptForModel.length > 3500 ? 4096 : 2048
+    );
 
     const localVisionModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
     const visionRemoteWorkers = leaderboard.filter(
@@ -1339,20 +1356,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return;
     }
 
-    const maxPasses = !codeGenerationRequested
-      ? 1
-      : deepLoopLevel === 'off'
-        ? 1
-        : deepLoopLevel === 'eco'
-          ? 2
-          : 3;
-    const maxAuditCycles = !codeGenerationRequested
-      ? 0
-      : deepLoopLevel === 'off'
-        ? 0
-        : deepLoopLevel === 'eco'
-          ? 1
-          : 2;
+    const maxPasses = chatRoute.recommendedMaxPasses;
+    const maxAuditCycles = chatRoute.recommendedMaxAuditCycles;
     const startedAt = performance.now();
     const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1425,10 +1430,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     let usedE2e = false;
     let resolvedModelName = effectiveSelectedModel;
 
-    const detectedExplicitUrls = extractExternalUrls(trimmed);
-    const detectedImplicit = extractImplicitExternalQueries(trimmed);
+    const detectedExplicitUrls = chatRoute.explicitUrls;
 
-    if (detectedExplicitUrls.length > 0 || detectedImplicit.queries.length > 0) {
+    if (chatRoute.shouldFetchWeb) {
       const linkResult = await enrichPromptWithExternalLinks(
         trimmed,
         promptForModel,
@@ -1577,7 +1581,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           fastRemoteWorkerCount + (localCompetitiveForSwarm ? 1 : 0);
 
         const targetMicrotasks =
-          hasImages || !codeGenerationRequested || isTrivialPrompt(trimmed) || totalFastCapacity < 2
+          !chatRoute.allowSwarmDecomposition || totalFastCapacity < 2
             ? 1
             : Math.min(totalFastCapacity, deepLoopLevel === 'max' ? 5 : 4);
 
@@ -1605,8 +1609,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 language,
                 systemOverride: chatResponsePolicy,
                 temperature: 0.2,
-                maxTokens: 1536,
-                numCtx: promptForModel.length > 3500 ? 4096 : 2048,
+                maxTokens: chatRoute.recommendedMaxTokens,
+                numCtx: effectiveChatNumCtx,
                 phase: 'draft',
                 hasAlternativeWorker: hasImages
                   ? visionRemoteWorkers.length > 1
@@ -1669,8 +1673,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: chatResponsePolicy,
               temperature: 0.2,
-              maxTokens: 1536,
-              numCtx: promptForModel.length > 3500 ? 4096 : 2048,
+              maxTokens: chatRoute.recommendedMaxTokens,
+              numCtx: effectiveChatNumCtx,
               emitStream: true,
               images: hasImages ? images : undefined,
               onBrowserChunk: (chunk) => {
@@ -2610,8 +2614,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         passNumber: 1,
         systemOverride: chatResponsePolicy,
         temperature: 0.2,
-        maxTokens: 1024,
-        numCtx: promptForModel.length > 8000 ? 8192 : promptForModel.length > 3500 ? 4096 : undefined,
+        maxTokens: chatRoute.recommendedMaxTokens,
+        numCtx: effectiveChatNumCtx,
         emitStream: true,
         images: hasImages ? images : undefined,
       });
@@ -3579,6 +3583,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const { promptForModel: agentPromptWithAttachments, images: agentImages } =
       buildPromptWithAttachments(trimmed, attachments);
     const agentHasImages = agentImages.length > 0;
+    const agentRoute = evaluatePromptRoute({
+      prompt: trimmed,
+      hasAttachments: attachments.length > 0,
+      hasImages: agentHasImages,
+      deepLoopLevel: get().deepLoopLevel,
+      mode: 'agent',
+    });
+    recordDebugLog({
+      level: 'info',
+      source: 'PreRouter',
+      message: `agent choice=${agentRoute.choice} score=${agentRoute.complexityScore} sem=${agentRoute.semanticFallbackChoice || 'none'} rag=${agentRoute.ragBudget} surgical=${agentRoute.preferSurgicalPatch} autoExec=${agentRoute.allowAutoExecution} tier=${agentRoute.preferredModelTier} numCtx=${agentRoute.recommendedNumCtx}`,
+    });
     const localVisionAgentModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
     const effectiveAgentModel =
       agentHasImages && !isVisionCapableModel(selectedModel) && localVisionAgentModel
@@ -3594,13 +3610,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
     set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
 
-    // Saluto puro in Agent Mode (nessun file/URL/allegato): risponde subito in chat senza creare piani o file
-    if (
-      isPureGreetingPrompt(trimmed) &&
-      attachments.length === 0 &&
-      !trimmed.includes('@') &&
-      !/https?:\/\//i.test(trimmed)
-    ) {
+    // Saluto puro in Agent Mode (valutato dal pre-router SystemOne): risponde subito in chat senza creare piani o file
+    if (agentRoute.choice === 'pure_greeting') {
       const greetingSys = buildChatResponsePolicy(language);
       set({
         agentIsBusy: true,
@@ -3923,10 +3934,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language,
       });
 
-      if (
-        extractExternalUrls(trimmed).length > 0 ||
-        extractImplicitExternalQueries(trimmed).queries.length > 0
-      ) {
+      if (agentRoute.shouldFetchWeb) {
         set({
           agentStatusText:
             language === 'en'
@@ -3961,11 +3969,167 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...context.mainFiles.slice(0, 4).map((f) => f.path),
         ])
       );
-      const ragRes = await resolveProjectRagContext({
-        rawPrompt: planningRequest,
-        excludePaths: excludeFromRagPaths,
-        ollamaUrl,
-      });
+      const ragRes =
+        agentRoute.ragBudget === 'none'
+          ? { contextBlock: '', hits: [] }
+          : await resolveProjectRagContext({
+              rawPrompt: planningRequest,
+              excludePaths: excludeFromRagPaths,
+              ollamaUrl,
+              topK: agentRoute.ragBudget === 'light' ? 3 : 6,
+              maxChars: agentRoute.ragBudget === 'light' ? 2500 : 6000,
+            });
+
+      // Modalita' ispezione/diagnosi sola lettura: risponde direttamente senza pianificare o modificare file su disco
+      if (agentRoute.choice === 'read_only_inquiry' && planningRequest === trimmed) {
+        const readOnlySystem = `${buildChatResponsePolicy(language)}\n${
+          language === 'en'
+            ? `Read-only diagnostic mode on project "${context.projectName}". Explain clearly using only verified context; do NOT output file write blocks.`
+            : `Modalità diagnostica in sola lettura sul progetto "${context.projectName}". Spiega chiaramente basandoti solo sul contesto reale; NON proporre modifiche o blocchi di scrittura file.`
+        }`;
+        const snippetsText = openFileSnippets
+          .map((f) => `--- ${f.path} ---\n${f.content}`)
+          .join('\n\n');
+        const readOnlyPrompt = [
+          enrichedAgentPrompt,
+          snippetsText ? `=== OPEN FILES ===\n${snippetsText}` : '',
+          ragRes.contextBlock,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        const readOnlyCtx = Math.min(
+          8192,
+          Math.max(
+            agentRoute.recommendedNumCtx,
+            Math.ceil((readOnlySystem.length + readOnlyPrompt.length) / 3 / 1024) * 1024 + 1024
+          )
+        );
+        set({
+          agentStatusText:
+            language === 'en'
+              ? 'Inspecting project (read-only)...'
+              : 'Analisi progetto (sola lettura)...',
+        });
+
+        let readOnlyAnswer = '';
+        let readOnlyCost = 0;
+        let readOnlyModel = effectiveAgentModel;
+        if (routeViaP2P && nodeId) {
+          try {
+            const remoteRes = await dispatchRemoteWithRetry({
+              sessionId: `agent-ro-${Date.now()}`,
+              requesterNodeId: nodeId,
+              authToken,
+              prompt: readOnlyPrompt,
+              model: effectiveAgentModel,
+              language,
+              systemOverride: readOnlySystem,
+              temperature: 0.2,
+              maxTokens: agentRoute.recommendedMaxTokens,
+              numCtx: readOnlyCtx,
+              phase: 'draft',
+              hasAlternativeWorker: eligibleWorkers.length > 1,
+              modelStrategy:
+                agentHasImages && isVisionCapableModel(effectiveAgentModel) ? 'exact' : 'best-fit',
+              emitStream: true,
+              onAssigned: (info) => {
+                if (info.model) readOnlyModel = info.model;
+              },
+              onChunk: (token) => {
+                if (token) get().appendStreamToken(token);
+              },
+              images: agentHasImages ? agentImages : undefined,
+            });
+            readOnlyAnswer = remoteRes.fullResponse;
+            readOnlyCost = remoteRes.settlement?.creditsTransferred || 0;
+            if (typeof remoteRes.settlement?.requesterBalanceAfter === 'number') {
+              set({ credits: remoteRes.settlement.requesterBalanceAfter });
+            }
+          } catch (remoteReadErr) {
+            if (ollamaStatus.running && models.length > 0 && routingMode === 'auto') {
+              const fallbackModel = resolveLocalBestFitModel(
+                models,
+                get().hardwareSpecs,
+                effectiveAgentModel,
+                agentHasImages
+              );
+              readOnlyModel = fallbackModel;
+              set({ agentStreamingText: '' });
+              readOnlyAnswer = await generateCode({
+                prompt: readOnlyPrompt,
+                model: fallbackModel,
+                ollamaUrl,
+                language,
+                systemOverride: readOnlySystem,
+                temperature: 0.2,
+                maxTokens: agentRoute.recommendedMaxTokens,
+                numCtx: readOnlyCtx,
+                emitStream: true,
+                images:
+                  agentHasImages && isVisionCapableModel(fallbackModel)
+                    ? agentImages
+                    : undefined,
+              });
+            } else {
+              throw remoteReadErr;
+            }
+          }
+        } else {
+          if (!ollamaStatus.running) {
+            throw new Error(
+              language === 'en'
+                ? 'Ollama is offline and no remote P2P worker is available.'
+                : 'Ollama è offline e non ci sono worker P2P disponibili.'
+            );
+          }
+          const localModel = resolveLocalBestFitModel(
+            models,
+            get().hardwareSpecs,
+            effectiveAgentModel,
+            agentHasImages
+          );
+          readOnlyModel = localModel;
+          readOnlyAnswer = await generateCode({
+            prompt: readOnlyPrompt,
+            model: localModel,
+            ollamaUrl,
+            language,
+            systemOverride: readOnlySystem,
+            temperature: 0.2,
+            maxTokens: agentRoute.recommendedMaxTokens,
+            numCtx: readOnlyCtx,
+            emitStream: true,
+            images:
+              agentHasImages && isVisionCapableModel(localModel) ? agentImages : undefined,
+          });
+        }
+
+        set((state) => ({
+          agentIsBusy: false,
+          agentStreamingText: '',
+          agentStatusText: null,
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-ro-${Date.now()}`,
+              role: 'assistant',
+              model: readOnlyModel,
+              content:
+                readOnlyAnswer.trim() ||
+                (language === 'en'
+                  ? 'Inspection finished with no findings.'
+                  : 'Analisi completata senza risultati.'),
+              creditsCost: readOnlyCost > 0 ? readOnlyCost : undefined,
+              timestamp: Date.now(),
+            },
+          ],
+        }));
+        return;
+      }
+
+      if (agentRoute.preferSurgicalPatch) {
+        enrichedAgentPrompt = `${enrichedAgentPrompt}\n\n${buildSurgicalPatchDirective(language)}`;
+      }
 
       const conversationHistory =
         planningRequest === trimmed
@@ -3982,7 +4146,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
       const adaptivePlanCtx = Math.min(
         10240,
-        Math.max(4096, Math.ceil((systemPrompt.length + planPrompt.length) / 3 / 1024) * 1024 + 1024)
+        Math.max(
+          agentRoute.recommendedNumCtx,
+          4096,
+          Math.ceil((systemPrompt.length + planPrompt.length) / 3 / 1024) * 1024 + 1024
+        )
       );
 
       let rawPlanText = '';
@@ -4079,6 +4247,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         projectFiles
       );
       const planId = `plan-${Date.now()}`;
+      planRouteChoiceCache.set(planId, agentRoute.choice);
       if (ragRes.contextBlock) {
         planRagContextCache.set(planId, ragRes.contextBlock);
       }
@@ -4124,8 +4293,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ],
       }));
 
-      if (agentPermissionMode === 'full-auto' || agentPermissionMode === 'semi-auto') {
+      const safeToAutoExecute =
+        agentRoute.allowAutoExecution && !isDestructiveAgentPlan(planObj);
+
+      if (
+        (agentPermissionMode === 'full-auto' || agentPermissionMode === 'semi-auto') &&
+        safeToAutoExecute
+      ) {
         await get().proceedAgentPlan(planId);
+      } else if (
+        (agentPermissionMode === 'full-auto' || agentPermissionMode === 'semi-auto') &&
+        !safeToAutoExecute
+      ) {
+        set((state) => ({
+          agentMessages: [
+            ...state.agentMessages,
+            {
+              id: `agent-guard-${Date.now()}`,
+              role: 'system',
+              content:
+                language === 'en'
+                  ? '⚠ Pre-router safety guard: automatic execution paused because the request is ambiguous or potentially destructive. Please review the plan and confirm manually.'
+                  : '⚠ Protezione Pre-Router: esecuzione automatica sospesa perché la richiesta è ambigua o potenzialmente distruttiva. Verifica il piano e conferma manualmente.',
+              timestamp: Date.now(),
+            },
+          ],
+        }));
       }
     } catch (err) {
       set((state) => ({
@@ -4179,6 +4372,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     updatePlanState({ status: 'executing' });
+    const trackedChoice = planRouteChoiceCache.get(planId);
+    if (trackedChoice) {
+      recordPreRouteCalibration(trackedChoice, true);
+      planRouteChoiceCache.delete(planId);
+    }
     set({
       agentIsBusy: true,
       agentStreamingText: '',
@@ -5350,6 +5548,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   cancelAgentPlan: (planId: string) => {
     planRagContextCache.delete(planId);
+    const trackedChoice = planRouteChoiceCache.get(planId);
+    if (trackedChoice) {
+      recordPreRouteCalibration(trackedChoice, false);
+      planRouteChoiceCache.delete(planId);
+    }
     set((state) => ({
       agentMessages: state.agentMessages.map((m) =>
         m.plan?.id === planId ? { ...m, plan: { ...m.plan!, status: 'cancelled' } } : m
