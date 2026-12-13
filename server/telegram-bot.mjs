@@ -14,7 +14,7 @@ if (!BOT_TOKEN) {
   const bot = new Telegraf(BOT_TOKEN);
 
   // Apri il database in READONLY (sicuro, non blocca il coordinator in scrittura)
-  const DB_PATH = join(__dirname, 'db.sqlite'); // Adatta se il tuo DB è altrove
+  const DB_PATH = process.env.DB_PATH || '/data/db.sqlite'; // Adatta se il tuo DB è altrove
   const db = new Database(DB_PATH, { readonly: true, fileMustExist: true });
 
   // Rate limiting manuale: 1 richiesta ogni 3 secondi per utente
