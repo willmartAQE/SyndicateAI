@@ -60,51 +60,45 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         isFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
-      {/* Bagliore ambientale viola/ciano dietro al logo */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute h-96 w-96 rounded-full bg-gradient-to-tr from-violet-600/25 via-cyan-500/20 to-emerald-400/15 blur-3xl"
-      />
-
       <div className="splash-enter relative flex max-w-xl flex-col items-center text-center">
         <img
           src="/logo.png"
           alt="Syndicate AI Logo"
-          className="h-56 w-56 object-contain drop-shadow-[0_0_45px_rgba(139,92,246,0.4)] sm:h-72 sm:w-72"
+          className="h-52 w-52 object-contain sm:h-64 sm:w-64"
         />
 
-        {/* Badge versione e data ultimo aggiornamento ben visibile sotto al logo */}
-        <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-full border border-cyan-400/40 bg-slate-900/85 px-5 py-2 shadow-[0_0_24px_rgba(6,182,212,0.22)] backdrop-blur-sm">
-          <span className="font-mono text-lg font-extrabold tracking-wide text-cyan-300 sm:text-xl">
+        {/* Badge versione e data ultimo aggiornamento */}
+        <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-lg border border-cyan-500/35 bg-slate-900 px-4 py-1.5">
+          <span className="font-mono text-base font-bold tracking-wide text-cyan-300 sm:text-lg">
             v{__APP_VERSION__}
           </span>
           <span className="text-slate-600" aria-hidden="true">
             •
           </span>
-          <span className="text-sm font-semibold text-slate-200 sm:text-base">
+          <span className="text-xs font-medium text-slate-300 sm:text-sm">
             {t.updatedLabel} {formatReleaseDate(__APP_RELEASE_DATE__, language)}
           </span>
         </div>
 
-        <p className="mt-4 bg-gradient-to-r from-white via-cyan-200 to-violet-200 bg-clip-text text-lg font-bold tracking-wide text-transparent sm:text-xl">
+        <p className="mt-4 text-lg font-semibold tracking-tight text-slate-100 sm:text-xl">
           {t.taglineLine1}
         </p>
-        <p className="mt-1.5 text-sm font-medium tracking-wide text-slate-300 sm:text-base">
+        <p className="mt-1 text-sm font-medium text-slate-400 sm:text-base">
           {t.taglineLine2}
         </p>
 
-        {/* Barra di avanzamento animata per ~5 secondi */}
-        <div className="mt-6 h-1.5 w-64 overflow-hidden rounded-full bg-slate-800/90 ring-1 ring-slate-700/60">
+        {/* Barra di avanzamento */}
+        <div className="mt-5 h-1 w-64 overflow-hidden rounded-full bg-slate-800">
           <div
-            className="splash-progress h-full rounded-full bg-gradient-to-r from-violet-500 via-cyan-400 to-emerald-400"
+            className="splash-progress h-full rounded-full bg-cyan-400"
             style={{ animationDuration: `${durationMs}ms` }}
           />
         </div>
 
         <span className="mt-2.5 text-xs text-slate-500">{t.initializing}</span>
 
-        {/* Garanzia Zero Personal Data mostrata in inglese nella splash page */}
-        <div className="mt-6 flex max-w-md items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 text-left backdrop-blur-sm">
+        {/* Garanzia Zero Personal Data */}
+        <div className="mt-6 flex max-w-md items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-left">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
           <div>
             <p className="text-xs font-semibold text-emerald-300">

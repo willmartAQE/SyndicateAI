@@ -12,7 +12,7 @@
 
 **Syndicate AI** is a cross-platform desktop IDE (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React**, **Rust**, **Monaco Editor**, and **Ollama**. It combines an autonomous **3-Panel Coding Agent**, instant **Scratchpad Vibe Coding**, **local semantic RAG + smart log compression**, **E2E-encrypted P2P / Swarm distributed inference**, and **LoRA / QLoRA fine-tuning** — with **zero personal data** collected.
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.55`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.56`**).
 
 ---
 

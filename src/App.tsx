@@ -19,6 +19,9 @@ import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { TRANSLATIONS } from './i18n/translations';
+import { Badge } from './components/ui/badge';
+import { Button } from './components/ui/button';
+import { SegmentedControl } from './components/ui/segmented-control';
 import { syndNetworkClient } from './services/syndNetworkClient';
 import {
   checkAppUpdate,
@@ -358,55 +361,56 @@ export const App: React.FC = () => {
       )}
 
       {/* Barra superiore dell'applicazione */}
-      <header className="grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-slate-800/80 bg-slate-950/90 px-4">
-        <div className="flex items-center gap-2.5 justify-self-start">
+      <header className="grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-slate-800/90 bg-[#060911] px-3">
+        <div className="flex items-center gap-2 justify-self-start">
           <img
             src="/logo.png"
             alt="Syndicate AI"
-            className="h-8 w-8 rounded-lg object-contain drop-shadow-[0_0_8px_rgba(139,92,246,0.35)]"
+            className="h-6 w-6 rounded object-contain"
           />
-          <div className="flex items-baseline gap-2">
-            <h1 className="text-sm font-bold tracking-tight text-white">
+          <div className="flex items-center gap-2">
+            <h1 className="text-xs font-semibold tracking-tight text-slate-100">
               Syndicate AI
             </h1>
-            <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-500/25">
+            <Badge variant="accent" className="font-mono">
               v{__APP_VERSION__}
-            </span>
-            <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline">
+            </Badge>
+            <span className="hidden text-[11px] text-slate-500 xl:inline">
               {t.header.subtitle}
             </span>
           </div>
         </div>
 
-        {/* Bottone centrale Donate + Sharing rapido + alert aggiornamento */}
-        <div className="justify-self-center flex items-center gap-2">
-          <button
+        {/* Gruppo centrale sobrio: Donate · Share GPU · Aggiornamento */}
+        <div className="justify-self-center flex items-center gap-1.5">
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             onClick={() => setIsDonateOpen(true)}
             title={t.header.donateTooltip}
-            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-3 py-1 text-xs font-semibold text-rose-200 transition hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-white"
+            className="text-slate-300 hover:text-slate-100"
           >
-            <Heart className="h-3 w-3 fill-rose-400/30 text-rose-400" />
+            <Heart className="h-3.5 w-3.5 text-rose-400" />
             <span>{t.header.donateBtn}</span>
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant={isSharing ? 'success' : 'secondary'}
+            size="sm"
             disabled={isTogglingShare}
             onClick={() => void toggleSharingMode()}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:opacity-60 ${
-              isSharing
-                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.22)] hover:bg-emerald-500/30'
-                : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-200'
-            }`}
           >
             <Power className="h-3 w-3" />
             <span>{isSharing ? t.agent.headerShareOn : t.agent.headerShareOff}</span>
-          </button>
+          </Button>
 
           {updateInfo?.updateAvailable && (
-            <button
+            <Button
               type="button"
+              variant="warning"
+              size="sm"
               disabled={isUpdatingApp}
               onClick={() => void handleApplyUpdate()}
               title={
@@ -426,12 +430,11 @@ export const App: React.FC = () => {
                       updateInfo.remoteVersion ? `v${updateInfo.remoteVersion}` : 'latest'
                     )
               }
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-1 text-xs font-semibold text-amber-200 shadow-[0_0_18px_rgba(245,158,11,0.28)] transition hover:border-amber-300 hover:bg-amber-500/30 hover:text-white disabled:cursor-wait disabled:opacity-75"
             >
               {isUpdatingApp ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-200" />
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Download className="h-3.5 w-3.5 animate-bounce text-amber-300" />
+                <Download className="h-3.5 w-3.5" />
               )}
               <span>
                 {isUpdatingApp
@@ -441,29 +444,31 @@ export const App: React.FC = () => {
                     ? t.header.updateAvailableVersion(updateInfo.remoteVersion)
                     : t.header.updateAvailable}
               </span>
-            </button>
+            </Button>
           )}
         </div>
 
-        {/* Indicatori di stato rapidi + switch lingua IT/EN */}
-        <div className="flex items-center gap-2 justify-self-end">
-          <div
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-              ollamaStatus.running
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-            }`}
-          >
+        {/* Indicatori di stato + Network + Lingua + Debug + Settings */}
+        <div className="flex items-center gap-1.5 justify-self-end">
+          <div className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 ollamaStatus.running ? 'bg-emerald-400' : 'bg-amber-400'
               }`}
             />
-            {ollamaStatus.running
-              ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : t.header.ollamaActive}`
-              : t.header.ollamaOffline}
+            <span>
+              {ollamaStatus.running
+                ? `Ollama ${ollamaStatus.version ? `v${ollamaStatus.version}` : t.header.ollamaActive}`
+                : t.header.ollamaOffline}
+            </span>
             {ollamaStatus.running && ollamaStatus.cpuOffloadActive && (
-              <span
+              <Badge
+                variant={
+                  (hardwareSpecs?.gpuVramGb || 0) < 4 &&
+                  !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
+                    ? 'muted'
+                    : 'warning'
+                }
                 title={
                   (hardwareSpecs?.gpuVramGb || 0) < 4 &&
                   !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
@@ -474,102 +479,75 @@ export const App: React.FC = () => {
                       ? 'Ollama /api/ps reports a loaded model spilling to CPU (<90% in VRAM). Consider a smaller 3B/4B model or Q8 KV cache.'
                       : 'Ollama /api/ps rileva un modello che sfora dalla VRAM verso la CPU (<90% in GPU). Consigliato modello 3B/4B o KV cache Q8.'
                 }
-                className={`rounded px-1 py-0.5 font-mono text-[9px] font-semibold ${
-                  (hardwareSpecs?.gpuVramGb || 0) < 4 &&
-                  !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
-                    ? 'bg-slate-700/70 text-slate-300'
-                    : 'bg-amber-500/20 text-amber-300'
-                }`}
+                className="font-mono text-[9px]"
               >
                 {(hardwareSpecs?.gpuVramGb || 0) < 4 &&
                 !(ollamaStatus.loadedModels || []).some((m) => m.vramPercent > 0)
-                  ? 'CPU Only'
-                  : 'CPU Offload'}
-              </span>
+                  ? 'CPU'
+                  : 'Offload'}
+              </Badge>
             )}
           </div>
 
-          <button
+          <Button
             type="button"
+            variant={activeMainView === 'network' ? 'outline' : 'secondary'}
+            size="sm"
             onClick={() =>
               switchMainView(activeMainView === 'network' ? 'workspace' : 'network')
             }
             title={t.header.networkTabTooltip}
             aria-pressed={activeMainView === 'network'}
-            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] transition ${
+            className={
               activeMainView === 'network'
-                ? 'border-cyan-400/70 bg-cyan-500/15 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
-                : 'border-slate-800 bg-slate-900 hover:border-cyan-500/45 hover:bg-slate-800/90'
-            }`}
+                ? 'border-cyan-500/70 bg-cyan-500/10 text-cyan-200'
+                : ''
+            }
           >
             <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="font-semibold text-slate-200">Tier {tier}</span>
-            <span className="text-slate-600">|</span>
-            <span className="font-mono font-semibold text-emerald-300">
-              {credits.toFixed(4)} SYND
+            <span className="font-medium text-slate-200">T{tier}</span>
+            <span className="text-slate-600">·</span>
+            <span className="font-mono text-slate-300">
+              {credits.toFixed(2)} SYND
             </span>
-            {isSharing && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-            )}
-          </button>
+          </Button>
 
-          {/* Selettore rapido lingua IT / EN */}
-          <div
-            className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-[11px]"
-            role="group"
-            aria-label="Language switcher"
-          >
-            <Globe className="mx-1.5 h-3.5 w-3.5 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => setLanguage('it')}
-              className={`rounded-md px-2 py-0.5 font-semibold transition ${
-                language === 'it'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              IT
-            </button>
-            <button
-              type="button"
-              onClick={() => setLanguage('en')}
-              className={`rounded-md px-2 py-0.5 font-semibold transition ${
-                language === 'en'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              EN
-            </button>
+          <div className="flex items-center gap-1">
+            <Globe className="hidden h-3 w-3 text-slate-500 sm:block" />
+            <SegmentedControl
+              value={language}
+              onChange={(lang) => setLanguage(lang)}
+              options={[
+                { value: 'it', label: 'IT' },
+                { value: 'en', label: 'EN' },
+              ]}
+            />
           </div>
 
-          <button
+          <Button
             type="button"
+            variant={debugErrorCount > 0 ? 'destructive' : 'ghost'}
+            size={debugErrorCount > 0 ? 'sm' : 'icon'}
             onClick={toggleDebugOpen}
             title={t.debug.headerTooltip}
-            className={`relative inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
-              debugErrorCount > 0
-                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
-                : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white'
-            }`}
           >
             <Bug className="h-3.5 w-3.5" />
             {debugErrorCount > 0 && (
-              <span className="rounded-full bg-rose-500 px-1.5 text-[9px] font-bold text-white">
+              <span className="font-mono text-[10px] font-bold">
                 {debugErrorCount}
               </span>
             )}
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white"
+            title={t.header.settings}
           >
             <Settings className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{t.header.settings}</span>
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -709,9 +687,9 @@ export const App: React.FC = () => {
       {/* Finestra Debug & Console Errori (Cmd+Shift+D) */}
       <DebugConsoleModal />
 
-      {/* Modale Tech-Noir consigliere motore al primo avvio (dopo lo splash) */}
+      {/* Modale consigliere motore al primo avvio (dopo lo splash) */}
       {!showSplash && showEngineAdvisorModal && engineRecommendation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div className="w-full max-w-xl">
             <EngineRecommendationCard
               variant="modal"

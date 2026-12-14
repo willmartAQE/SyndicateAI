@@ -19,6 +19,7 @@ import {
   Search,
   Send,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -28,6 +29,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { SegmentedControl } from '../ui/segmented-control';
 import { ctxClear, ctxSearch, ctxStats, isTauriRuntime } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -511,45 +517,35 @@ export const AgentChatTerminalPane: React.FC = () => {
   return (
     <aside
       ref={chatAsideRef}
-      className="flex h-full min-h-0 flex-col border-l border-slate-800/80 bg-slate-900/65"
+      className="flex h-full min-h-0 flex-col border-l border-slate-800/90 bg-[#070b14]"
     >
       {/* Header Chat Unificata */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-500/20 text-violet-300">
-            <Bot className="h-3.5 w-3.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-xs font-bold text-slate-100">{t.chatTitle}</h2>
-              <span
-                className={`shrink-0 rounded px-1.5 py-0.2 text-[9px] font-bold uppercase ${
-                  hasProject
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-cyan-500/15 text-cyan-300'
-                }`}
-              >
-                {hasProject ? agentProjectOverview?.projectName : t.chatScratchpadModeBadge}
-              </span>
-            </div>
-            <p className="truncate text-[10px] text-slate-400">{t.chatSubtitle}</p>
-          </div>
+          <Bot className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+          <h2 className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {t.chatTitle}
+          </h2>
+          <Badge variant={hasProject ? 'success' : 'muted'} className="max-w-[130px] truncate">
+            {hasProject ? agentProjectOverview?.projectName : t.chatScratchpadModeBadge}
+          </Badge>
         </div>
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={handleClearActiveChat}
           disabled={isBusy}
-          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40"
           title={tc.clearTooltip}
         >
           <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </div>
 
-      {/* Controlli Modello + Routing (Local/Auto/Net/Swarm) + Deep Loop + Permessi */}
-      <div className="shrink-0 space-y-1.5 border-b border-slate-800/60 bg-slate-950/50 px-3 py-2 text-[11px]">
-        <div className="flex items-center gap-2">
-          <Cpu className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+      {/* Barra compatta Modello + Popover Routing / DeepLoop / Permessi */}
+      <div className="shrink-0 space-y-1.5 border-b border-slate-800/90 bg-[#060911] px-2.5 py-2 text-[11px]">
+        <div className="flex items-center gap-1.5">
+          <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500" />
           <select
             value={selectedModel}
             title={activeModelLabel}
@@ -557,7 +553,7 @@ export const AgentChatTerminalPane: React.FC = () => {
             onMouseDown={handleModelDropdownRefresh}
             onChange={(e) => setSelectedModel(e.target.value)}
             disabled={isBusy}
-            className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-cyan-500"
+            className="h-7 min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] text-slate-200 outline-none focus:border-cyan-500"
           >
             {modelOptions.map((opt) => (
               <option key={opt.name} value={opt.name}>
@@ -565,103 +561,93 @@ export const AgentChatTerminalPane: React.FC = () => {
               </option>
             ))}
           </select>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-1.5" title={tc.routingTooltip}>
-          <div className="inline-flex items-center gap-1">
-            <Globe className="h-3 w-3 text-cyan-400" />
-            <div className="inline-flex rounded border border-slate-800 bg-slate-900 p-0.5 text-[10px]">
-              {routingOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                title={tc.routingTooltip}
+                className="shrink-0 gap-1.5 px-2 text-[10px]"
+              >
+                <SlidersHorizontal className="h-3 w-3 text-cyan-400" />
+                <span>
+                  {routingOptions.find((o) => o.value === routingMode)?.label ?? routingMode}
+                </span>
+                {isAuditEnabled && (
+                  <span className="text-slate-400">
+                    · {auditOptions.find((o) => o.value === deepLoopLevel)?.label}
+                  </span>
+                )}
+                {hasProject && agentPermissionMode === 'full-auto' && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                )}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 space-y-3 bg-slate-900">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                    <Globe className="h-3 w-3 text-cyan-400" />
+                    Routing
+                  </span>
+                  {readyWorkerCount > 0 && (
+                    <Badge variant="accent">
+                      {tc.routingReadyWorkers(readyWorkerCount)}
+                    </Badge>
+                  )}
+                </div>
+                <SegmentedControl
+                  value={routingMode}
+                  onChange={(val) => setRoutingMode(val as RoutingMode)}
                   disabled={isBusy}
-                  onClick={() => setRoutingMode(opt.value)}
-                  className={`rounded px-1.5 py-0.5 font-semibold ${
-                    routingMode === opt.value
-                      ? opt.value === 'swarm'
-                        ? 'bg-violet-500 text-white'
-                        : opt.value === 'network'
-                          ? 'bg-cyan-500 text-slate-950'
-                          : opt.value === 'auto'
-                            ? 'bg-emerald-500 text-slate-950'
-                            : 'bg-slate-700 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  } disabled:opacity-50`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {readyWorkerCount > 0 && (
-            <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-[9px] font-medium text-cyan-300">
-              {tc.routingReadyWorkers(readyWorkerCount)}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="inline-flex items-center gap-1" title={tc.deepLoopTooltip}>
-            <Repeat className={`h-3 w-3 ${isAuditEnabled ? 'text-emerald-400' : 'text-slate-500'}`} />
-            <span className="text-[10px] text-slate-400">{tc.deepLoopLabel}</span>
-            <div className="inline-flex rounded border border-slate-800 bg-slate-900 p-0.5 text-[10px]">
-              {auditOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => setDeepLoopLevel(opt.value)}
-                  className={`rounded px-1.5 py-0.5 font-semibold ${
-                    opt.active
-                      ? opt.value === 'off'
-                        ? 'bg-slate-700 text-white'
-                        : 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200'
-                  } disabled:opacity-50`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {hasProject && (
-            <div className="inline-flex items-center gap-1">
-              <Shield className="h-3 w-3 text-amber-300" />
-              <div className="inline-flex rounded border border-slate-800 bg-slate-900 p-0.5 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setAgentPermissionMode('semi-auto')}
-                  className={`rounded px-1.5 py-0.5 font-semibold ${
-                    agentPermissionMode === 'semi-auto'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {t.semiAutoLabel}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAgentPermissionMode('full-auto')}
-                  className={`rounded px-1.5 py-0.5 font-semibold ${
-                    agentPermissionMode === 'full-auto'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {t.fullAutoLabel}
-                </button>
+                  options={routingOptions}
+                  className="w-full justify-between"
+                />
               </div>
-            </div>
-          )}
+
+              <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                  <Repeat className="h-3 w-3 text-cyan-400" />
+                  {tc.deepLoopLabel}
+                </span>
+                <SegmentedControl
+                  value={deepLoopLevel}
+                  onChange={(val) => setDeepLoopLevel(val as DeepLoopLevel)}
+                  disabled={isBusy}
+                  options={auditOptions.map((o) => ({ value: o.value, label: o.label }))}
+                  className="w-full justify-between"
+                />
+              </div>
+
+              {hasProject && (
+                <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                    <Shield className="h-3 w-3 text-amber-400" />
+                    Agent Permissions
+                  </span>
+                  <SegmentedControl
+                    value={agentPermissionMode}
+                    onChange={(val) =>
+                      setAgentPermissionMode(val as 'semi-auto' | 'full-auto')
+                    }
+                    options={[
+                      { value: 'semi-auto', label: t.semiAutoLabel },
+                      { value: 'full-auto', label: t.fullAutoLabel },
+                    ]}
+                    className="w-full justify-between"
+                  />
+                </div>
+              )}
+            </PopoverContent>
+          </Popover>
         </div>
 
         {hasProject && agentPermissionMode === 'full-auto' && (
-          <div className="flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+          <div className="flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
             <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-            <span>{t.fullAutoWarning}</span>
+            <span className="truncate">{t.fullAutoWarning}</span>
           </div>
         )}
       </div>
@@ -1100,7 +1086,7 @@ export const AgentChatTerminalPane: React.FC = () => {
           }`}
         >
           {mentionSuggestions.length > 0 && (
-            <div className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-52 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900/95 p-1 shadow-2xl backdrop-blur">
+            <div className="absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-52 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl">
               {mentionSuggestions.map((item, idx) => {
                 const isSelected = idx === mentionHighlightIdx;
                 return (
@@ -1247,142 +1233,140 @@ export const AgentChatTerminalPane: React.FC = () => {
                 {tc.shiftEnterHint}
               </span>
               {isBusy ? (
-                <button
+                <Button
                   type="button"
+                  variant="destructive"
+                  size="sm"
                   onClick={() => void stopGeneration()}
                   title={tc.stop}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-500/25 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 ring-1 ring-rose-500/40 transition hover:bg-rose-500/35"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   <span>{tc.stop}</span>
-                </button>
+                </Button>
               ) : (
-                <button
+                <Button
                   type="submit"
+                  variant="default"
+                  size="sm"
                   disabled={!chatInput.trim() && pendingAttachments.length === 0}
-                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
                 >
                   <Send className="h-3 w-3" />
-                </button>
+                </Button>
               )}
             </div>
           </div>
         </div>
       </form>
 
-      {ctxModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
-          onClick={() => setCtxModalOpen(false)}
-        >
-          <div
-            className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-cyan-500/35 bg-slate-900 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2.5">
-              <div className="flex items-center gap-2">
-                <Package className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-xs font-semibold text-slate-100">
-                  {language === 'en' ? 'Local Context Index Search' : 'Ricerca Context Index Locale'}
-                </h3>
-                {ctxStatsInfo && (
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                    {(ctxStatsInfo.totalIndexedBytes / 1024).toFixed(1)} KB •{' '}
-                    {ctxStatsInfo.chunkCount} chunks
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                {ctxStatsInfo && ctxStatsInfo.chunkCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void ctxClear().then(async () => {
-                        setCtxSearchResults([]);
-                        setCtxStatsInfo(await ctxStats().catch(() => null));
-                      });
-                    }}
-                    title={language === 'en' ? 'Clear context index' : 'Svuota indice'}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCtxModalOpen(false)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <form
-              onSubmit={(e) => void runCtxModalSearch(e)}
-              className="flex items-center gap-2 border-b border-slate-800 px-3.5 py-2.5"
-            >
-              <input
-                type="text"
-                value={ctxQueryInput}
-                onChange={(e) => setCtxQueryInput(e.target.value)}
-                placeholder={
-                  language === 'en'
-                    ? 'Search logs, stacktraces, long files, fetched docs...'
-                    : 'Cerca in log, errori test, file lunghi o docs...'
-                }
-                autoFocus
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
-              />
-              <button
-                type="submit"
-                disabled={ctxSearching || !ctxQueryInput.trim()}
-                className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-45"
-              >
-                {ctxSearching ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Search className="h-3.5 w-3.5" />
-                )}
-                <span>{language === 'en' ? 'Search' : 'Cerca'}</span>
-              </button>
-            </form>
-
-            <div className="min-h-[160px] flex-1 space-y-2 overflow-y-auto p-3.5">
-              {ctxSearchResults.length === 0 ? (
-                <p className="text-center text-xs text-slate-400">
-                  {ctxSearching
-                    ? language === 'en'
-                      ? 'Searching...'
-                      : 'Ricerca in corso...'
-                    : language === 'en'
-                      ? 'Type keywords above (or run /ctx-search in chat) to query compressed outputs.'
-                      : 'Inserisci parole chiave sopra (o usa /ctx-search in chat) per interrogare gli output compressi.'}
-                </p>
-              ) : (
-                ctxSearchResults.map((hit) => (
-                  <div
-                    key={hit.chunkId}
-                    className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 text-[11px]"
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
-                      <span className="truncate font-mono font-semibold text-cyan-300">
-                        {hit.source} (L{hit.startLine}-{hit.endLine})
-                      </span>
-                      <span className="shrink-0 font-mono text-slate-400">
-                        score {hit.score}
-                      </span>
-                    </div>
-                    <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-200">
-                      {hit.snippet}
-                    </pre>
-                  </div>
-                ))
+      <Dialog open={ctxModalOpen} onOpenChange={setCtxModalOpen}>
+        <DialogContent className="max-h-[80vh] max-w-xl border-slate-800 bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Package className="h-4 w-4 text-cyan-400" />
+              <DialogTitle className="text-xs font-semibold text-slate-100">
+                {language === 'en' ? 'Local Context Index Search' : 'Ricerca Context Index Locale'}
+              </DialogTitle>
+              {ctxStatsInfo && (
+                <Badge variant="accent" className="font-mono">
+                  {(ctxStatsInfo.totalIndexedBytes / 1024).toFixed(1)} KB ·{' '}
+                  {ctxStatsInfo.chunkCount} chunks
+                </Badge>
               )}
             </div>
+            <div className="flex items-center gap-1">
+              {ctxStatsInfo && ctxStatsInfo.chunkCount > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => {
+                    void ctxClear().then(async () => {
+                      setCtxSearchResults([]);
+                      setCtxStatsInfo(await ctxStats().catch(() => null));
+                    });
+                  }}
+                  title={language === 'en' ? 'Clear context index' : 'Svuota indice'}
+                  className="hover:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setCtxModalOpen(false)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+
+          <form
+            onSubmit={(e) => void runCtxModalSearch(e)}
+            className="flex items-center gap-2 border-b border-slate-800 px-4 py-2.5"
+          >
+            <input
+              type="text"
+              value={ctxQueryInput}
+              onChange={(e) => setCtxQueryInput(e.target.value)}
+              placeholder={
+                language === 'en'
+                  ? 'Search logs, stacktraces, long files, fetched docs...'
+                  : 'Cerca in log, errori test, file lunghi o docs...'
+              }
+              autoFocus
+              className="h-8 flex-1 rounded-md border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+            />
+            <Button
+              type="submit"
+              variant="default"
+              size="default"
+              disabled={ctxSearching || !ctxQueryInput.trim()}
+            >
+              {ctxSearching ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Search className="h-3.5 w-3.5" />
+              )}
+              <span>{language === 'en' ? 'Search' : 'Cerca'}</span>
+            </Button>
+          </form>
+
+          <div className="min-h-[160px] flex-1 space-y-2 overflow-y-auto p-4">
+            {ctxSearchResults.length === 0 ? (
+              <p className="text-center text-xs text-slate-400">
+                {ctxSearching
+                  ? language === 'en'
+                    ? 'Searching...'
+                    : 'Ricerca in corso...'
+                  : language === 'en'
+                    ? 'Type keywords above (or run /ctx-search in chat) to query compressed outputs.'
+                    : 'Inserisci parole chiave sopra (o usa /ctx-search in chat) per interrogare gli output compressi.'}
+              </p>
+            ) : (
+              ctxSearchResults.map((hit) => (
+                <div
+                  key={hit.chunkId}
+                  className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 text-[11px]"
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                    <span className="truncate font-mono font-semibold text-cyan-300">
+                      {hit.source} (L{hit.startLine}-{hit.endLine})
+                    </span>
+                    <span className="shrink-0 font-mono text-slate-400">
+                      score {hit.score}
+                    </span>
+                  </div>
+                  <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-200">
+                    {hit.snippet}
+                  </pre>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 };

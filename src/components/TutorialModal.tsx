@@ -82,7 +82,7 @@ export const TutorialGuideContent: React.FC<TutorialGuideContentProps> = ({
       >
         {activeStep === 'manifesto' && (
           <>
-            <div className="relative overflow-hidden rounded-xl border border-violet-500/40 bg-gradient-to-br from-violet-950/40 via-slate-950 to-cyan-950/30 p-5">
+            <div className="relative overflow-hidden rounded-xl border border-violet-500/35 bg-slate-900/90 p-5">
               <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-violet-300">
                 {t.manifestoSlogan}
               </p>
@@ -321,24 +321,24 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({ isOpen, onClose })
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="synd-tutorial-title"
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#060912] shadow-[0_0_50px_rgba(6,182,212,0.16)]"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#060912] shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Intestazione Modale */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800/90 px-6 py-4">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-500/40 bg-cyan-500/15 text-cyan-300">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300">
               <BookOpen className="h-4 w-4" />
             </div>
             <div>
-              <span className="inline-flex items-center rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-cyan-300">
+              <span className="inline-flex items-center rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-cyan-300">
                 {t.badge}
               </span>
               <h2

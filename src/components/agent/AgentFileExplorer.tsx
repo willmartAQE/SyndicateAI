@@ -13,6 +13,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
 import { useAppStore } from '../../store/useAppStore';
 import { AgentPendingChange, ProjectTreeNode } from '../../types';
 
@@ -150,50 +152,51 @@ export const AgentFileExplorer: React.FC = () => {
   };
 
   return (
-    <aside className="flex h-full flex-col border-r border-slate-800/80 bg-slate-900/65">
+    <aside className="flex h-full flex-col border-r border-slate-800/90 bg-[#070b14]">
       {/* Header Explorer */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2.5">
-        <div className="min-w-0">
-          <p className="truncate text-xs font-bold text-slate-100">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 px-3">
+        <div className="min-w-0 flex items-center gap-1.5">
+          <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             {agentProjectOverview ? agentProjectOverview.projectName : t.explorerTitle}
           </p>
           {agentProjectOverview && (
-            <p className="flex items-center gap-1.5 text-[10px] text-slate-400">
-              <span>
-                {agentProjectOverview.totalFiles} {t.filesLabel} • {agentProjectOverview.totalLines} {t.linesLabel}
-              </span>
-              {justRefreshed && (
-                <span className="font-semibold text-emerald-300">• {t.refreshedBadge}</span>
-              )}
-            </p>
+            <span className="hidden shrink-0 font-mono text-[10px] text-slate-500 xl:inline">
+              {agentProjectOverview.totalFiles}f
+              {justRefreshed ? ` · ${t.refreshedBadge}` : ''}
+            </span>
           )}
         </div>
 
         <div className="flex items-center gap-1">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => void openAgentProject()}
             disabled={agentIsBusy}
-            className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+            title={t.openProject}
+            className="text-slate-300 hover:text-cyan-300"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            <span>{t.openProject}</span>
-          </button>
+          </Button>
           {agentProjectOverview && (
             <>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 onClick={() => void handleManualRefresh()}
                 disabled={agentIsRefreshing || agentIsBusy}
                 title={t.refreshTree}
-                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-wait disabled:text-cyan-300"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${agentIsRefreshing ? 'animate-spin text-cyan-300' : ''}`}
                 />
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 onClick={() => {
                   if (
                     Object.values(agentPendingChanges).some((change) => change.status === 'pending') &&
@@ -206,10 +209,10 @@ export const AgentFileExplorer: React.FC = () => {
                 disabled={agentIsBusy || agentIsRefreshing}
                 title={t.closeProject}
                 aria-label={t.closeProject}
-                className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50"
+                className="hover:text-rose-300"
               >
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </>
           )}
         </div>
@@ -297,19 +300,23 @@ export const AgentFileExplorer: React.FC = () => {
             )}
 
             <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
-              <FolderOpen className="mb-2 h-8 w-8 text-cyan-400/70" />
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-cyan-400">
+                <FolderOpen className="h-5 w-5" />
+              </div>
               <p className="text-xs font-semibold text-slate-200">{t.emptyExplorerTitle}</p>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
                 {t.emptyExplorerDesc}
               </p>
-              <button
+              <Button
                 type="button"
+                variant="default"
+                size="sm"
                 onClick={() => void openAgentProject()}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
+                className="mt-3"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 {t.openProject}
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
@@ -329,25 +336,19 @@ export const AgentFileExplorer: React.FC = () => {
       </div>
 
       {agentProjectOverview && (
-        <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[10px]">
+        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-slate-800/90 bg-[#060911] px-2.5 text-[10px]">
           <div className="flex min-w-0 items-center gap-1.5 text-slate-400">
             <Database className="h-3 w-3 shrink-0 text-cyan-400" />
             {ragIndexing ? (
               <span className="truncate text-cyan-300">{t.ragIndexingLabel}</span>
             ) : (
-              <span className="flex min-w-0 items-center gap-1 truncate">
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
                 <span className="font-mono text-slate-300">
                   RAG {ragStatus?.totalChunks ?? 0} {t.ragChunksLabel}
                 </span>
-                <span
-                  className={`rounded px-1 py-0.5 text-[9px] font-semibold ${
-                    ragStatus?.semanticEnabled
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
+                <Badge variant={ragStatus?.semanticEnabled ? 'success' : 'muted'}>
                   {ragStatus?.semanticEnabled ? t.ragSemanticBadge : t.ragBm25Badge}
-                </span>
+                </Badge>
               </span>
             )}
           </div>

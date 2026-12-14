@@ -19,6 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
+import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
+import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
 import { useAppStore } from '../store/useAppStore';
 import { Language, NodeTier } from '../types';
 import { getTierCreditsPerMinute } from '../utils/codeExtractor';
@@ -135,9 +138,9 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl transition-all ${
+    <Dialog open onOpenChange={(open) => { if (!open) setSettingsOpen(false); }}>
+      <DialogContent
+        className={`max-h-[90vh] w-full bg-slate-900 transition-all ${
           activeTab === 'tutorial'
             ? 'max-w-3xl'
             : activeTab === 'training'
@@ -146,76 +149,50 @@ export const SettingsModal: React.FC = () => {
         }`}
       >
         {/* Header modale */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-800 bg-slate-950 text-cyan-400">
               <Settings className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-slate-100">{t.title}</h3>
-              <p className="text-[11px] text-slate-400">{t.subtitle}</p>
+              <DialogTitle>{t.title}</DialogTitle>
+              <DialogDescription>{t.subtitle}</DialogDescription>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={() => setSettingsOpen(false)}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
           >
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
-        {/* Tab switcher Generale / Profilo */}
-        <div className="flex gap-1 border-b border-slate-800 bg-slate-950/40 px-5 py-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('general')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'general'
-                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Settings className="h-3.5 w-3.5" />
-            {t.tabGeneral}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('profile')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'profile'
-                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <User className="h-3.5 w-3.5" />
-            {t.tabProfile}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('training')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'training'
-                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Flame className="h-3.5 w-3.5" />
-            {t.tabTraining}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('tutorial')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'tutorial'
-                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            {t.tabTutorial}
-          </button>
-        </div>
+        {/* Tab switcher shadcn/Radix */}
+        <Tabs
+          value={activeTab}
+          onValueChange={(val) => setActiveTab(val as 'general' | 'profile' | 'training' | 'tutorial')}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <TabsList className="w-full justify-start">
+            <TabsTrigger value="general">
+              <Settings className="h-3.5 w-3.5" />
+              {t.tabGeneral}
+            </TabsTrigger>
+            <TabsTrigger value="profile">
+              <User className="h-3.5 w-3.5" />
+              {t.tabProfile}
+            </TabsTrigger>
+            <TabsTrigger value="training">
+              <Flame className="h-3.5 w-3.5" />
+              {t.tabTraining}
+            </TabsTrigger>
+            <TabsTrigger value="tutorial">
+              <BookOpen className="h-3.5 w-3.5" />
+              {t.tabTutorial}
+            </TabsTrigger>
+          </TabsList>
 
         {activeTab === 'tutorial' ? (
           <TutorialGuideContent compact onFinish={() => setSettingsOpen(false)} />
@@ -493,26 +470,29 @@ export const SettingsModal: React.FC = () => {
             )}
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
-            <button
+          <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+            <Button
               type="button"
+              variant="outline"
+              size="default"
               onClick={() => setSettingsOpen(false)}
-              className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
             >
               {t.cancel}
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="default"
+              size="default"
               disabled={isSaving}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               {isSaving ? t.saving : t.save}
-            </button>
+            </Button>
           </div>
         </form>
         )}
-      </div>
-    </div>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
   );
 };

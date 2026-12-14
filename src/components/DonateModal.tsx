@@ -1,6 +1,9 @@
 import React, { useEffect } from 'react';
 import { ExternalLink, Heart, Server, Code2, X } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
 import { openExternalUrl } from '../services/tauriBridge';
 import { useAppStore } from '../store/useAppStore';
 
@@ -119,34 +122,30 @@ export const DonateModal: React.FC<DonateModalProps> = ({ isOpen, onClose }) => 
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="max-w-xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 text-rose-400">
-              <Heart className="h-4 w-4 fill-rose-400/30" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-800 bg-slate-950 text-rose-400">
+              <Heart className="h-4 w-4" />
             </div>
             <div>
-              <span className="inline-block rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+              <Badge variant="default" className="mb-0.5 text-rose-300">
                 {t.badge}
-              </span>
-              <h3 className="mt-1 text-sm font-bold text-slate-100">{t.title}</h3>
+              </Badge>
+              <DialogTitle className="mt-0.5">{t.title}</DialogTitle>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={onClose}
             aria-label={t.close}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
           >
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Body */}
@@ -210,16 +209,17 @@ export const DonateModal: React.FC<DonateModalProps> = ({ isOpen, onClose }) => 
 
         {/* Footer */}
         <div className="flex justify-end border-t border-slate-800 bg-slate-950/60 px-5 py-3">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="default"
             onClick={onClose}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
           >
             {t.close}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 };
 

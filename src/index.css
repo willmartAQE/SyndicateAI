@@ -5,12 +5,48 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --synd-bg-app: #020617;
+    --synd-bg-panel: #0b0f19;
+    --synd-bg-elevated: #0f172a;
+    --synd-border: rgba(30, 41, 59, 0.9);
+    --synd-text: #f1f5f9;
+    --synd-muted: #94a3b8;
+    --synd-accent: #06b6d4;
+  }
+
+  html[data-theme='light'] {
+    --synd-bg-app: #f8fafc;
+    --synd-bg-panel: #ffffff;
+    --synd-bg-elevated: #f1f5f9;
+    --synd-border: rgba(203, 213, 225, 0.9);
+    --synd-text: #0f172a;
+    --synd-muted: #475569;
+    --synd-accent: #0284c7;
+  }
+
   html,
   body,
   #root {
     height: 100%;
-    background-color: #020617;
-    color: #f1f5f9;
+    background-color: var(--synd-bg-app);
+    color: var(--synd-text);
+  }
+}
+
+@layer components {
+  .synd-panel {
+    background-color: var(--synd-bg-panel);
+    border: 1px solid var(--synd-border);
+  }
+
+  .synd-surface {
+    background-color: var(--synd-bg-elevated);
+    border: 1px solid var(--synd-border);
+  }
+
+  .synd-btn-ide {
+    @apply inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60;
   }
 }
 

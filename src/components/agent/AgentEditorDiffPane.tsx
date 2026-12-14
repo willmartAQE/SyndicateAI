@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../../i18n/translations';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
 import { saveCodeFile } from '../../services/tauriBridge';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -435,19 +437,23 @@ export const AgentEditorDiffPane: React.FC = () => {
     ) {
       return (
         <main className="flex h-full flex-col items-center justify-center bg-[#0b0f19] px-6 text-center">
-          <FilePlus2 className="mb-3 h-10 w-10 text-cyan-400/60" />
-          <h3 className="text-sm font-bold text-slate-100">{t.scratchpadEmptyTitle}</h3>
-          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg border border-slate-800 bg-slate-900 text-cyan-400">
+            <FilePlus2 className="h-5 w-5" />
+          </div>
+          <h3 className="text-sm font-semibold text-slate-100">{t.scratchpadEmptyTitle}</h3>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
             {t.scratchpadEmptyDesc}
           </p>
-          <button
+          <Button
             type="button"
+            variant="default"
+            size="default"
             onClick={() => void openAgentProject()}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-cyan-400"
+            className="mt-4"
           >
             <FolderOpen className="h-3.5 w-3.5" />
             {t.openProjectCta}
-          </button>
+          </Button>
         </main>
       );
     }
@@ -486,22 +492,19 @@ export const AgentEditorDiffPane: React.FC = () => {
         )}
 
         {/* Header Scratchpad Monaco */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
+        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-[#090d16] px-3">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-mono text-xs font-semibold text-slate-100">
+            <span className="truncate font-mono text-xs font-medium text-slate-200">
               {activeScratchBlock ? scratchFilename : tc.emptyTitle}
             </span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
+            <Badge variant="accent" className="font-mono uppercase">
               {scratchMonacoLang}
-            </span>
+            </Badge>
             {isGenerating && (
-              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                {tc.streamingBadge}
-              </span>
+              <Badge variant="success">{tc.streamingBadge}</Badge>
             )}
             {scratchSavedPath && (
-              <span className="truncate text-[11px] font-semibold text-emerald-300">
+              <span className="truncate text-[11px] font-medium text-emerald-300">
                 {scratchSavedPath}
               </span>
             )}
@@ -510,43 +513,46 @@ export const AgentEditorDiffPane: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
+          <div className="flex items-center gap-1">
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={openInlineEditBar}
               disabled={!scratchCode || isGenerating || inlineEditBusy}
-              className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-40"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3 w-3 text-cyan-400" />
               {t.inlineEditBtn}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="secondary"
+              size="xs"
               onClick={() => void handleCopyScratch()}
               disabled={!scratchCode}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
             >
               {scratchCopied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <Check className="h-3 w-3 text-emerald-400" />
                   {tc.copied}
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3 w-3" />
                   {tc.copy}
                 </>
               )}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="default"
+              size="xs"
               onClick={() => void handleSaveScratch()}
               disabled={!scratchCode}
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-40"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3 w-3" />
               {tc.save}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -704,22 +710,16 @@ export const AgentEditorDiffPane: React.FC = () => {
       </div>
 
       {/* Header file attivo + azioni approvazione/diff */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/60 px-3 py-2">
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#090d16] px-3 py-1">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-mono text-xs font-semibold text-slate-100">
+          <span className="truncate font-mono text-xs font-medium text-slate-200">
             {activePath}
           </span>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
+          <Badge variant="accent" className="font-mono uppercase">
             {monacoLang}
-          </span>
+          </Badge>
           {pending && (
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                pending.status === 'pending'
-                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40'
-                  : 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
-              }`}
-            >
+            <Badge variant={pending.status === 'pending' ? 'warning' : 'success'} className="uppercase">
               {pending.action === 'create'
                 ? t.statusNewFile
                 : pending.action === 'delete'
@@ -727,7 +727,7 @@ export const AgentEditorDiffPane: React.FC = () => {
                   : pending.status === 'pending'
                     ? t.statusPending
                     : t.statusAccepted}
-            </span>
+            </Badge>
           )}
           {savedNoticePath === activePath && (
             <span className="text-[11px] font-semibold text-emerald-300">{t.savedLabel}</span>

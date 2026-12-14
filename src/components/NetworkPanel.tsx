@@ -101,7 +101,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
   const leaderboardLimit = isDashboard ? 20 : 10;
 
   const creditsCard = (
-    <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-900 to-cyan-500/10 p-4">
+    <div className="rounded-xl border border-emerald-500/35 bg-slate-900/90 p-4">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
               <Coins className="h-4 w-4" />
@@ -242,7 +242,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
   );
 
   const livePowerCard = (
-    <div className="rounded-xl border border-cyan-500/30 bg-gradient-to-br from-cyan-500/10 via-slate-950/90 to-violet-500/10 p-3.5">
+    <div className="rounded-xl border border-cyan-500/35 bg-slate-900/90 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
               <Zap className="h-4 w-4 text-cyan-400" />
@@ -315,15 +315,15 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
   );
 
   const liveTasksCard = (
-    <div className="rounded-xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-slate-950/90 to-cyan-500/10 p-3.5">
+    <div className="rounded-xl border border-amber-500/35 bg-slate-900/90 p-3.5">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
-          <Activity className={`h-3.5 w-3.5 text-amber-400 ${sortedActiveJobs.length > 0 ? 'animate-pulse' : ''}`} />
+          <Activity className="h-3.5 w-3.5 text-amber-400" />
           {t.liveTasksTitle}
         </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+        <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
           {sortedActiveJobs.length > 0 && (
-            <span className="h-1.5 w-1.5 animate-ping rounded-full bg-amber-400" />
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
           )}
           {sortedActiveJobs.length}
         </span>

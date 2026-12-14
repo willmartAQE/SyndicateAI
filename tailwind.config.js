@@ -6,6 +6,15 @@ export default {
     extend: {
       colors: {
         obsidian: '#0b0f19',
+        synd: {
+          bg: 'var(--synd-bg-app)',
+          panel: 'var(--synd-bg-panel)',
+          elevated: 'var(--synd-bg-elevated)',
+          border: 'var(--synd-border)',
+          fg: 'var(--synd-text)',
+          muted: 'var(--synd-muted)',
+          accent: 'var(--synd-accent)',
+        },
       },
       fontFamily: {
         mono: [

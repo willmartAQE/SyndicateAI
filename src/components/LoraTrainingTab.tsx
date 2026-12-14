@@ -484,7 +484,7 @@ export const LoraTrainingTab: React.FC = () => {
               type="button"
               disabled={(datasetStats?.totalExamples ?? 0) === 0}
               onClick={() => void handleStartTraining()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow hover:brightness-110 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-40"
             >
               <Play className="h-3.5 w-3.5" />
               {isEn ? 'Start Fine-Tuning' : 'Avvia Training'}
@@ -520,7 +520,7 @@ export const LoraTrainingTab: React.FC = () => {
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
               <div
-                className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300"
+                className="h-full bg-cyan-400 transition-all duration-300"
                 style={{ width: `${pct}%` }}
               />
             </div>

@@ -74,29 +74,28 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
           ? 'ready'
           : 'recommended';
 
-  // Tech-Noir accent tokens: green = Ready, blue = Downloading, orange = Recommended, red = Ollama missing
   const cardBorderClass =
     statusState === 'offline'
-      ? 'border-rose-500/50 shadow-[0_0_28px_rgba(244,63,94,0.16)]'
+      ? 'border-rose-500/45'
       : statusState === 'downloading'
-        ? 'border-sky-500/60 shadow-[0_0_32px_rgba(56,189,248,0.2)]'
+        ? 'border-sky-500/55'
         : statusState === 'ready'
-          ? 'border-emerald-500/50 shadow-[0_0_28px_rgba(16,185,129,0.16)]'
-          : 'border-orange-500/45 shadow-[0_0_30px_rgba(249,115,22,0.16)]';
+          ? 'border-emerald-500/45'
+          : 'border-amber-500/45';
 
   const statusPillClass =
     statusState === 'downloading'
       ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
       : statusState === 'ready'
         ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-        : 'border-orange-400/50 bg-orange-500/15 text-orange-300';
+        : 'border-amber-400/50 bg-amber-500/15 text-amber-300';
 
   const statusDotClass =
     statusState === 'downloading'
-      ? 'bg-sky-400 animate-ping'
+      ? 'bg-sky-400'
       : statusState === 'ready'
         ? 'bg-emerald-400'
-        : 'bg-orange-400 animate-pulse';
+        : 'bg-amber-400';
 
   const statusText =
     statusState === 'downloading'
@@ -115,39 +114,26 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border bg-[#060912] p-5 text-slate-100 ${cardBorderClass}`}
+      className={`relative overflow-hidden rounded-xl border bg-[#060912] p-5 text-slate-100 ${cardBorderClass}`}
     >
-      {/* Bagliore Tech-Noir sullo sfondo */}
-      <div
-        className={`pointer-events-none absolute -right-14 -top-14 h-44 w-44 rounded-full blur-3xl ${
-          statusState === 'offline'
-            ? 'bg-rose-600/15'
-            : statusState === 'downloading'
-              ? 'bg-sky-500/20'
-              : statusState === 'ready'
-                ? 'bg-emerald-500/15'
-                : 'bg-orange-500/15'
-        }`}
-      />
-
       {/* Intestazione */}
       <div className="relative flex items-start justify-between gap-3">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${statusPillClass}`}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider ${statusPillClass}`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
               {statusText}
             </span>
 
-            <span className="inline-flex items-center gap-1 rounded-full border border-orange-500/35 bg-orange-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-orange-300">
+            <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
               <Sparkles className="h-3 w-3" />
               {t.bestMatchBadge}
             </span>
 
             {engineRecommendation.isProNode && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+              <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
                 <Zap className="h-3 w-3" />
                 {t.proNodeBadge}
               </span>
@@ -234,7 +220,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
                   href="https://ollama.com/download"
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-2 text-xs font-bold text-white shadow-[0_0_16px_rgba(244,63,94,0.35)] transition hover:bg-rose-400"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
                 >
                   <Download className="h-3.5 w-3.5" />
                   {t.downloadOllama}
@@ -270,9 +256,9 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
                 </span>
               </div>
 
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-900 ring-1 ring-sky-500/30">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900 ring-1 ring-sky-500/30">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-400 to-blue-400 shadow-[0_0_12px_rgba(56,189,248,0.75)] transition-all duration-200"
+                  className="h-full rounded-full bg-sky-400 transition-all duration-200"
                   style={{ width: `${Math.max(percent, 4)}%` }}
                 />
               </div>
@@ -304,7 +290,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
           {/* Pulsante principale */}
           <div className="flex flex-wrap items-center gap-2.5">
             {isActive ? (
-              <div className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-300">
+              <div className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300">
                 <CheckCircle2 className="h-4 w-4" />
                 {t.readyBadge} ({selectedModel})
               </div>
@@ -312,7 +298,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
               <button
                 type="button"
                 onClick={activateRecommendedEngine}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-[0_0_20px_rgba(16,185,129,0.35)] transition hover:bg-emerald-400"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
               >
                 <Zap className="h-4 w-4" />
                 {t.activateNow}
@@ -322,7 +308,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
                 type="button"
                 disabled={isInstallingEngine}
                 onClick={() => void installAndActivateRecommendedEngine()}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-[0_0_22px_rgba(249,115,22,0.35)] transition hover:from-orange-400 hover:to-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Download className="h-4 w-4" />
                 {isInstallingEngine ? `${t.downloadingBadge}...` : t.installAndActivate}
@@ -333,7 +319,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
               <button
                 type="button"
                 onClick={onDismiss}
-                className="rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-slate-300 transition hover:border-slate-600 hover:text-white"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
               >
                 {t.continueToApp}
               </button>
