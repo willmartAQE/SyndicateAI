@@ -108,19 +108,19 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 - **SYND Credits**: New nodes start with **+2.0 SYND**. Local mode is always **0 SYND**; Sharing Mode earns Time-for-Compute credits based on tier (`Tier S`: `>= 64 GB RAM` or `>= 24 GB VRAM`, down to `Tier C`).
 
 <details>
-<summary>Official Release SHA-256 Checksums (v0.1.55) & Project Layout</summary>
+<summary>Official Release SHA-256 Checksums (v0.1.56) & Project Layout</summary>
 
 | Platform | Installer Asset | SHA-256 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.55_aarch64.dmg` | `76c1fb3bca1f5d8a66f58ec8cfa9ed4c621847f68fd8c410cc3941e89b744342` |
-| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.55_aarch64.pkg` | `131a739411648766e6a5d5cef9892797b8cfb23b39bdb18fc2c99a6921e70fc6` |
-| **macOS (Intel)** | `Syndicate.AI_0.1.55_x64.dmg` | `cb868f9aa6ad2049a58303188a2577faa1882ba94b64d0d2bab683a2c3b91989` |
-| **macOS (Intel pkg)** | `Syndicate.AI_0.1.55_x64.pkg` | `f50013afae8a5002cec6d027c1f4c7506930c698c646f4cb250c6a654485efed` |
-| **Windows (NSIS)** | `Syndicate.AI_0.1.55_x64-setup.exe` | `be4f120fc082b21120e69ce7abcbddd3436e0417412b2502e49bf1516e14d2d2` |
-| **Windows (MSI)** | `Syndicate.AI_0.1.55_x64_en-US.msi` | `3d285134a5fe8e8f6a763d79ff6667b0673b66f1a8d978e888375e37ab565745` |
-| **Linux (AppImage)** | `Syndicate.AI_0.1.55_amd64.AppImage` | `64da11bd5c5654ccd317f69fa21fad56808d690f2b97f49e206d1b65c3c478db` |
-| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.55_amd64.deb` | `d0d6320dfe591d4526b043ec54261bfcd35a512bd52724499ae8f19aff850a5c` |
-| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.55-1.x86_64.rpm` | `772858ee5d576d771e961e8722a56e04875a3377895e6ddbfcc7db2cd39bf26c` |
+| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.56_aarch64.dmg` | `92daca83489df4b4d0965bb92f031408d6afe1f90210a6c29e2ae067dd39370e` |
+| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.56_aarch64.pkg` | `549b8f9171bd46107ea1fdffc18207791348aa24219b26106ce810870ab310fa` |
+| **macOS (Intel)** | `Syndicate.AI_0.1.56_x64.dmg` | `0e38b3197d6f5c2b0af81c4d7072ce02338beaef471582042d0a1864e6ada150` |
+| **macOS (Intel pkg)** | `Syndicate.AI_0.1.56_x64.pkg` | `40923ba81af7e328449d31fca235c389059502fb680495194c04cc2529c3f640` |
+| **Windows (NSIS)** | `Syndicate.AI_0.1.56_x64-setup.exe` | `26820842ec9fe51d907d24349ba9b287c24a493b5d233a388d142ac362ddac11` |
+| **Windows (MSI)** | `Syndicate.AI_0.1.56_x64_en-US.msi` | `0a008066e058ce4e4ce807751d2fa7e3af3d80a77cbbbecc13222a507d6fbb9d` |
+| **Linux (AppImage)** | `Syndicate.AI_0.1.56_amd64.AppImage` | `2a2b4f163efad944ebfc337ad916168fdd1798802921ca2b87513dc33f11c09b` |
+| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.56_amd64.deb` | `6b0f803461bf171a351851e1315285b8347841e4e363a1a6881653668fa3f99a` |
+| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.56-1.x86_64.rpm` | `b2f0203d3ca5c62bc02f477a189df6ca97cc318f017131490828bcc9d9d5ac91` |
 
 ```text
 SyndicateAI/
