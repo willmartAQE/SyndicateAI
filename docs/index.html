@@ -1044,17 +1044,17 @@
         <div class="cards-2" style="margin-bottom: 18px">
           <article class="card">
             <span class="badge b-orange" data-i18n="agt4Badge">Rust Sandbox &amp; Fail-Closed Auth</span>
-            <h3 data-i18n="agt4Title">Confined Paths, Command Allowlist &amp; Revocation Guard</h3>
+            <h3 data-i18n="agt4Title">Confined Paths, Sensitive Block &amp; Loop Guard</h3>
             <p data-i18n="agt4Desc">
-              File ops are jailed to project_root (blocking .. traversal and .git writes), terminal spawns whitelisted dev tools without a shell, and IPC auth stops background sharing on revocation.
+              Rust blocks .git, .env*, .pem, .key, SSH keys &amp; secrets pre/post-symlink, whitelists dev CLIs, guards active cursor context, and halts A→B→A agent loops in &lt;0.05ms.
             </p>
           </article>
 
           <article class="card">
             <span class="badge b-amber" data-i18n="agt5Badge">Web Reader, Git &amp; Debug</span>
-            <h3 data-i18n="agt5Title">Cached Web/GitHub Reader, Git Checkpoints &amp; Cmd+Shift+D</h3>
+            <h3 data-i18n="agt5Title">Markdown Web Reader, Git Checkpoints &amp; Cmd+Shift+D</h3>
             <p data-i18n="agt5Desc">
-              Paste GitHub repo/file/issue URLs or docs to fetch cached Markdown context safely (5-min TTL, SSRF blocked), roll back via Git checkpoints, and debug via Cmd+Shift+D.
+              Auto-reads bare domains &amp; GitHub URLs into clean &lt;main&gt;/&lt;article&gt; Markdown (5-min TTL, SSRF blocked, anti-hallucination guard), Git rollback, and Cmd+Shift+D console.
             </p>
           </article>
         </div>
@@ -1066,16 +1066,16 @@
           </div>
           <div class="cards-3" style="gap: 14px">
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Local Semantic RAG Index</h3>
-              <p style="font-size:12.5px" data-i18n="rel1Desc">Hybrid Rust embedding + BM25 codebase index stored per project in .syndai/rag-index.json with incremental hashing, @mentions, and zero cloud uploads.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel1Title">Local Semantic RAG &amp; Smart Logs</h3>
+              <p style="font-size:12.5px" data-i18n="rel1Desc">Hybrid Rust embedding + BM25 index plus <=4KB Head+Errors±2+Tail log summaries with ctx_search pointer and zero cloud uploads.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">Multi-GPU Server &amp; Headless CLI</h3>
-              <p style="font-size:12.5px" data-i18n="rel2Desc">Linear multi-GPU nvidia-smi VRAM/TFLOPS calibration, vLLM / SGLang / OpenAI SSE streaming, HuggingFace↔Ollama model matching, and Linux headless CLI worker.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel2Title">SystemOne Pre-Router &amp; Multi-GPU</h3>
+              <p style="font-size:12.5px" data-i18n="rel2Desc">Sub-millisecond intent/budget router (read-only mode, surgical patches, adaptive RAG), linear nvidia-smi calibration, vLLM SSE &amp; headless CLI.</p>
             </div>
             <div>
-              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">E2E LoRA / QLoRA Fine-Tuning</h3>
-              <p style="font-size:12.5px" data-i18n="rel3Desc">Train LoRA/QLoRA locally (CUDA/MPS → Ollama) or dispatch E2E encrypted fine-tuning to P2P GPUs with VRAM mutual exclusion, cached GitHub reader, and IIFE workers.</p>
+              <h3 style="margin-top:0; font-size:14px" data-i18n="rel3Title">E2E LoRA SHA-256 &amp; Replay Guard</h3>
+              <p style="font-size:12.5px" data-i18n="rel3Desc">CUDA/MPS or P2P E2E LoRA training with dataset/archive SHA-256 checks, chunk verification, worker replay guard, and built-in Donate dialog.</p>
             </div>
           </div>
         </div>
@@ -1357,6 +1357,51 @@
             </p>
           </div>
         </div>
+
+        <div class="table-wrap" style="margin-top: 20px">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="shaColPlat">Official Release v0.1.55 Asset</th>
+                <th>SHA-256 Checksum</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>macOS Apple Silicon</strong> (<span class="mono">Syndicate.AI_0.1.55_aarch64.dmg</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">76c1fb3bca1f5d8a66f58ec8cfa9ed4c621847f68fd8c410cc3941e89b744342</td>
+              </tr>
+              <tr>
+                <td><strong>macOS Intel</strong> (<span class="mono">Syndicate.AI_0.1.55_x64.dmg</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">cb868f9aa6ad2049a58303188a2577faa1882ba94b64d0d2bab683a2c3b91989</td>
+              </tr>
+              <tr>
+                <td><strong>Windows NSIS</strong> (<span class="mono">Syndicate.AI_0.1.55_x64-setup.exe</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">be4f120fc082b21120e69ce7abcbddd3436e0417412b2502e49bf1516e14d2d2</td>
+              </tr>
+              <tr>
+                <td><strong>Linux AppImage</strong> (<span class="mono">Syndicate.AI_0.1.55_amd64.AppImage</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">64da11bd5c5654ccd317f69fa21fad56808d690f2b97f49e206d1b65c3c478db</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Support & Donate -->
+      <section id="donate">
+        <div class="card" style="border-color: rgba(251, 146, 60, 0.35); background: linear-gradient(135deg, rgba(20, 14, 24, 0.94), rgba(10, 15, 29, 0.96))">
+          <span class="badge b-orange" data-i18n="donBadge">100% Open Source &amp; Independent</span>
+          <h2 style="margin-top:10px; font-size:22px" data-i18n="donTitle">Keep Syndicate AI Free &amp; Independent</h2>
+          <p style="margin-top:8px; color:var(--muted); max-width:740px" data-i18n="donDesc">
+            Syndicate AI will always remain free, open-source, and free from tracking. Every contribution goes directly toward software maintenance and dedicated hardware for the community P2P Data Center.
+          </p>
+          <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px">
+            <a class="btn btn-primary" href="https://ko-fi.com/williammartin18336" target="_blank" rel="noreferrer">Ko-fi →</a>
+            <a class="btn btn-ghost" href="https://buymeacoffee.com/syndicateai" target="_blank" rel="noreferrer">Buy Me a Coffee →</a>
+            <a class="btn btn-ghost" href="https://thanks.dev/u/gh/willmartaqe" target="_blank" rel="noreferrer">thanks.dev →</a>
+          </div>
+        </div>
       </section>
     </main>
 
@@ -1444,24 +1489,24 @@
           agt3Desc:
             'Local, Auto, Net, and Swarm modes with @file / @git-diff / @terminal / @rules autocomplete, Sandboxed Terminal, and live worker monitoring (tok/s, timer, SYND cost, TFLOPS).',
           agt4Badge: 'Rust Sandbox & Fail-Closed Auth',
-          agt4Title: 'Confined Paths, Command Allowlist & Revocation Guard',
+          agt4Title: 'Confined Paths, Sensitive Block & Loop Guard',
           agt4Desc:
-            'File ops are jailed to project_root (blocking .. traversal and .git writes), terminal spawns whitelisted dev tools without a shell, and IPC auth stops background sharing on revocation.',
+            'Rust blocks .git, .env*, .pem, .key, SSH keys & secrets pre/post-symlink, whitelists dev CLIs, guards active cursor context, and halts A→B→A agent loops in <0.05ms.',
           agt5Badge: 'Web Reader, Git & Debug',
-          agt5Title: 'Cached Web/GitHub Reader, Git Checkpoints & Cmd+Shift+D',
+          agt5Title: 'Markdown Web Reader, Git Checkpoints & Cmd+Shift+D',
           agt5Desc:
-            'Paste GitHub repo/file/issue URLs or docs to fetch cached Markdown context safely (5-min TTL, SSRF blocked), roll back via Git checkpoints, and debug via Cmd+Shift+D.',
+            'Auto-reads bare domains & GitHub URLs into clean <main>/<article> Markdown (5-min TTL, SSRF blocked, anti-hallucination guard), Git rollback, and Cmd+Shift+D console.',
           relBadge: 'What’s New · v0.1.34 – Release v0.1.55',
           relLatest: 'Release v0.1.55',
-          rel1Title: 'Local Semantic RAG Index',
+          rel1Title: 'Local Semantic RAG & Smart Logs',
           rel1Desc:
-            'Hybrid Rust embedding + BM25 codebase index stored per project in .syndai/rag-index.json with incremental hashing, @mentions, and zero cloud uploads.',
-          rel2Title: 'Multi-GPU Server & Headless CLI',
+            'Hybrid Rust embedding + BM25 index plus <=4KB Head+Errors±2+Tail log summaries with ctx_search pointer and zero cloud uploads.',
+          rel2Title: 'SystemOne Pre-Router & Multi-GPU',
           rel2Desc:
-            'Linear multi-GPU nvidia-smi VRAM/TFLOPS calibration, vLLM / SGLang / OpenAI SSE streaming, HuggingFace↔Ollama model matching, and Linux headless CLI worker.',
-          rel3Title: 'E2E LoRA / QLoRA Fine-Tuning',
+            'Sub-millisecond intent/budget router (read-only mode, surgical patches, adaptive RAG), linear nvidia-smi calibration, vLLM SSE & headless CLI.',
+          rel3Title: 'E2E LoRA SHA-256 & Replay Guard',
           rel3Desc:
-            'Train LoRA/QLoRA locally (CUDA/MPS → Ollama) or dispatch E2E encrypted fine-tuning to P2P GPUs with VRAM mutual exclusion, cached GitHub reader, and IIFE workers.',
+            'CUDA/MPS or P2P E2E LoRA training with dataset/archive SHA-256 checks, chunk verification, worker replay guard, and built-in Donate dialog.',
           engKicker: 'Smart Onboarding',
           engTitle: 'Intelligent Engine Suggestion & Radical Privacy',
           engSub:
@@ -1523,6 +1568,11 @@
           copiedBtn: 'Copied!',
           instFullGuide: 'Need step-by-step system prerequisites (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Read the setup guide on GitHub →',
+          shaColPlat: 'Official Release v0.1.55 Asset',
+          donBadge: '100% Open Source & Independent',
+          donTitle: 'Keep Syndicate AI Free & Independent',
+          donDesc:
+            'Syndicate AI will always remain free, open-source, and free from tracking. Every contribution goes directly toward software maintenance and dedicated hardware for the community P2P Data Center.',
           footLicense: 'PolyForm Noncommercial License 1.0.0',
           footVisitors: 'Unique Visitors:',
         },
@@ -1575,24 +1625,24 @@
           agt3Desc:
             'Modalità Local, Auto, Net e Swarm con autocomplete @file / @git-diff / @terminal / @rules, Terminale Sandbox e stato nodi live (tok/s, timer, costo SYND, TFLOPS).',
           agt4Badge: 'Sandbox Rust & Auth Fail-Closed',
-          agt4Title: 'Path Confinati, Allowlist Comandi & Guardia Token',
+          agt4Title: 'Path Confinati, Blocco Sensibili & Loop Guard',
           agt4Desc:
-            'Ogni operazione sui file è confinata a project_root (bloccando traversal .. e scritture .git), il terminale avvia tool consentiti senza shell e l’auth IPC ferma la condivisione se revocata.',
+            'Rust blocca .git, .env*, .pem, .key, chiavi SSH e secret pre/post-symlink, autorizza solo tool dev, gestisce il cursore attivo e ferma cicli A→B→A in <0.05ms.',
           agt5Badge: 'Web Reader, Git & Debug',
-          agt5Title: 'Link Reader Anti-SSRF con Cache, Checkpoint Git & Cmd+Shift+D',
+          agt5Title: 'Web Reader Markdown, Checkpoint Git & Cmd+Shift+D',
           agt5Desc:
-            'Incolla URL GitHub o docs per ottenere Markdown reale con cache 5 min e rate-limit GitHub chiaro (IP privati bloccati), rollback Git e Console Cmd+Shift+D.',
+            'Legge domini nudi e URL GitHub in Markdown pulito (<main>/<article>, cache 5 min, anti-SSRF, anti-allucinazioni), rollback Git e Console Cmd+Shift+D.',
           relBadge: 'Novità · v0.1.34 – Release v0.1.55',
           relLatest: 'Release v0.1.55',
-          rel1Title: 'Indice RAG Semantico Locale',
+          rel1Title: 'RAG Semantico Locale & Log Compatti',
           rel1Desc:
-            'Ricerca ibrida embedding + BM25 in Rust salvata localmente su .syndai/rag-index.json con hashing incrementale, @mentions e zero invio codice al cloud.',
-          rel2Title: 'Worker Multi-GPU & CLI Headless',
+            'Indice ibrido embedding + BM25 in Rust più sintesi log <=4KB (Head+Errori±2+Tail) con ricerca ctx_search e zero invio codice al cloud.',
+          rel2Title: 'Pre-Router SystemOne & Multi-GPU',
           rel2Desc:
-            'Calibrazione VRAM/TFLOPS lineare Multi-GPU, streaming nativo vLLM / SGLang / OpenAI, match modelli HuggingFace↔Ollama e worker headless Linux.',
-          rel3Title: 'Fine-Tuning LoRA / QLoRA E2E',
+            'Classificatore <1ms (sola lettura, patch chirurgiche, RAG adattivo), calibrazione nvidia-smi multi-GPU, streaming vLLM e CLI headless.',
+          rel3Title: 'LoRA E2E con SHA-256 & Anti-Replay',
           rel3Desc:
-            'Addestra LoRA/QLoRA in locale (CUDA/MPS → Ollama) o su GPU P2P cifrate E2E con mutua esclusione VRAM, reader GitHub con cache e worker IIFE stabili.',
+            'Training LoRA/QLoRA locale o P2P cifrato E2E con verifica SHA-256 dataset/archivio, guardia anti-replay worker e modale Donate.',
           engKicker: 'Consigliere Intelligente',
           engTitle: 'Motore AI Su Misura & Privacy Radicale',
           engSub:
@@ -1654,6 +1704,11 @@
           copiedBtn: 'Copiato!',
           instFullGuide: 'Ti servono i comandi completi per i requisiti (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Leggi la guida completa su GitHub →',
+          shaColPlat: 'Installer Ufficiale Release v0.1.55',
+          donBadge: '100% Open Source & Indipendente',
+          donTitle: 'Mantieni Syndicate AI Libero e Indipendente',
+          donDesc:
+            'Syndicate AI rimarrà sempre gratuito, open-source e senza tracciamento. Ogni donazione va direttamente nello sviluppo software e nell’acquisto hardware per il Data Center P2P della community.',
           footLicense: 'Licenza PolyForm Noncommercial 1.0.0',
           footVisitors: 'Visitatori Unici:',
         },
