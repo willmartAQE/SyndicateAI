@@ -237,6 +237,8 @@ for f in server/test-*.mjs; do node "$f" || exit 1; done
 
 ---
 
+<a href="https://ai.lounge.ai/tools/syndicate-ai#reviews" target="_blank" rel="noopener"><img src="https://ai.lounge.ai/api/review-badge/tool/syndicate-ai" alt="Syndicate AI reviews on AI Lounge" height="54" /></a>
+
 ## Support & Donate
 
 **Keep Syndicate AI Free & Independent** — Syndicate AI will always remain free, open-source, and free from tracking. Every contribution goes directly toward software maintenance and dedicated hardware for the community P2P Data Center:
