@@ -947,8 +947,8 @@
             <img
               id="gallery-main-img"
               class="gallery-main-img"
-              src="./screenshots/2.png"
-              alt="Syndicate AI live local code generation with syntax-highlighted Code Workspace"
+              src="./screenshots/agent-chat.gif"
+              alt="Syndicate AI live Agent Mode editing inside the 3-panel Monaco IDE"
             />
             <button type="button" class="gallery-nav-btn gallery-prev" id="gallery-prev" aria-label="Previous screenshot">‹</button>
             <button type="button" class="gallery-nav-btn gallery-next" id="gallery-next" aria-label="Next screenshot">›</button>
@@ -1433,7 +1433,7 @@
     <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot Zoom">
       <div class="lightbox-inner">
         <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close">×</button>
-        <img id="lightbox-img" src="./screenshots/2.png" alt="Syndicate AI zoomed screenshot" />
+        <img id="lightbox-img" src="./screenshots/agent-chat.gif" alt="Syndicate AI zoomed screenshot" />
         <div class="lightbox-cap" id="lightbox-cap"></div>
       </div>
     </div>
@@ -1752,22 +1752,27 @@
 
       const SCREENSHOTS = [
         {
-          src: './screenshots/2.png',
+          src: './screenshots/agent-chat.gif',
           en: {
-            short: 'Code Generation',
-            title: 'Live Local Code Generation (0 SYND)',
-            desc: 'Prompt on the left, real-time syntax-highlighted Code Workspace in the center, and live SYND Credits on the right.',
+            short: 'Agent Mode Demo',
+            title: 'Autonomous 3-Panel Agent Mode (Local Ollama / Swarm)',
+            desc: 'Explorer, offline Monaco Editor with live diffs, sandboxed terminal, and streamlined Agent chat working together locally.',
           },
           it: {
-            short: 'Generazione Codice',
-            title: 'Generazione Codice Locale in Tempo Reale (0 SYND)',
-            desc: 'Chat a sinistra, Code Workspace con colori sintattici al centro e Crediti SYND aggiornati live a destra.',
+            short: 'Demo Agent Mode',
+            title: 'Agent Mode Autonoma a 3 Pannelli (Ollama Locale / Swarm)',
+            desc: 'Explorer, Monaco Editor offline con diff live, terminale sandboxato e chat Agent in un unico workspace locale.',
           },
         },
         {
-          src: './screenshots/1.png',
+          src: './screenshots/agent-workspace.png',
           en: {
-            short: 'Workspace & Power',
+            short: 'IDE & Terminal',
+            title: '3-Panel Workspace, RAG Index & Sandboxed Test Runner',
+            desc: 'Clean shadcn/ui IDE layout with local semantic RAG chunks, Monaco multi-tab editing, and live test verification.',
+          },
+          it: {
+            short: 'IDE & Terminale',
             title: '3-Column Workspace & Real CPU/GPU Compute Power',
             desc: 'Live Rust FP32 CPU benchmark, calibrated TFLOPS, active Sharing Mode (+0.60 SYND/min Tier B), and model selector.',
           },

@@ -53,12 +53,12 @@ Native prebuilt installers (`.dmg`, `.pkg`, `.exe`, `.msi`, `.rpm`, `.deb`, `.Ap
 ## Screenshots
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/2.png" alt="Syndicate AI — Live Code Workspace" width="100%" />
+  <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/agent-chat.gif" alt="Syndicate AI — Live Agent Mode Demo" width="100%" />
 </p>
 
-| Workspace & Live Compute Power | Distributed Routing & Assembly Line |
+| 3-Panel Agent IDE & Terminal Tests | Live Local Chat Demo |
 | :---: | :---: |
-| <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/1.png" alt="3-Column Workspace" width="100%" /> | <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/6.png" alt="Local / Auto / Net / Swarm Guide" width="100%" /> |
+| <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/agent-workspace.png" alt="3-Panel Agent IDE Workspace" width="100%" /> | <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/docs/screenshots/chat-video.gif" alt="Live Local Chat Demo" width="100%" /> |
 
 ---
 
