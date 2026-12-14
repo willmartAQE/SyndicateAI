@@ -716,6 +716,21 @@ Options:
   const activeAborts = new Map();
   const pendingTrainingAssignments = new Map();
   const activeTrainingAborts = new Map();
+  const processedJobIds = new Map();
+
+  const claimHeadlessJobId = (jobId) => {
+    const nowMono = performance.now();
+    const seenAt = processedJobIds.get(jobId);
+    if (typeof seenAt === 'number' && nowMono - seenAt < 15 * 60_000) {
+      return false;
+    }
+    processedJobIds.set(jobId, nowMono);
+    if (processedJobIds.size > 500) {
+      const oldest = processedJobIds.keys().next().value;
+      if (oldest) processedJobIds.delete(oldest);
+    }
+    return true;
+  };
 
   const sendHello = () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -765,6 +780,16 @@ Options:
       }
       if (msg.type === 'worker-training-assign' && msg.jobId) {
         const jobId = String(msg.jobId);
+        if (!claimHeadlessJobId(jobId)) {
+          ws?.send(
+            JSON.stringify({
+              type: 'worker-training-error',
+              jobId,
+              error: 'Replay bloccato: training jobId già processato da questo worker.',
+            })
+          );
+          return;
+        }
         if (activeAborts.size > 0 || activeTrainingAborts.size > 0 || pendingTrainingAssignments.size > 0) {
           ws?.send(
             JSON.stringify({
@@ -905,6 +930,16 @@ Options:
       if (msg.type !== 'worker-task-assign' || !msg.jobId) return;
 
       const jobId = String(msg.jobId);
+      if (!claimHeadlessJobId(jobId)) {
+        ws?.send(
+          JSON.stringify({
+            type: 'worker-task-error',
+            jobId,
+            error: 'Replay bloccato: jobId già eseguito da questo worker.',
+          })
+        );
+        return;
+      }
       if (activeTrainingAborts.size > 0 || pendingTrainingAssignments.size > 0) {
         ws?.send(
           JSON.stringify({

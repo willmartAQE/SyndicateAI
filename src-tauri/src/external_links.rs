@@ -1032,47 +1032,80 @@ fn extract_html_meta_summary(html: &str) -> (Option<String>, Vec<String>) {
     (og_title, lines)
 }
 
-/// Estrae titolo e testo leggibile da una pagina HTML rimuovendo script, stili e markup.
-pub fn extract_readable_html(html: &str) -> (String, String) {
-    let without_comments = strip_html_comments(html);
-    let (meta_title, meta_lines) = extract_html_meta_summary(&without_comments);
-    let mut cleaned = strip_tag_blocks_ci(&without_comments, "script");
-    for tag in ["style", "noscript", "svg"] {
-        cleaned = strip_tag_blocks_ci(&cleaned, tag);
-    }
+fn extract_tag_inner_ci<'a>(html: &'a str, tag_name: &str) -> Option<&'a str> {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag_name.to_ascii_lowercase());
+    let close_pat = format!("</{}>", tag_name.to_ascii_lowercase());
 
-    let lower = cleaned.to_ascii_lowercase();
-    let title = if let (Some(t_open), Some(t_close)) = (lower.find("<title"), lower.find("</title>")) {
-        if let Some(gt) = cleaned[t_open..].find('>') {
-            let start = t_open + gt + 1;
-            if start <= t_close {
-                decode_html_entities(cleaned[start..t_close].trim())
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&open_pat) {
+        let start = search_from + rel;
+        let after_name = start + open_pat.len();
+        let next_ch = lower[after_name..].chars().next();
+        let boundary_ok = matches!(next_ch, Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('\r'));
+        if !boundary_ok {
+            search_from = after_name;
+            continue;
         }
-    } else {
-        String::new()
-    };
-    let effective_title = if !title.trim().is_empty() {
-        title
-    } else {
-        meta_title.unwrap_or_default()
-    };
-
-    // Rimuove blocchi di navigazione/sidebar rumorosi solo dopo aver estratto il <title>
-    for tag in ["nav", "footer", "aside"] {
-        cleaned = strip_tag_blocks_ci(&cleaned, tag);
+        let Some(rel_gt) = html[after_name..].find('>') else {
+            return None;
+        };
+        let content_start = after_name + rel_gt + 1;
+        let mut depth = 1usize;
+        let mut cursor = content_start;
+        while cursor < html.len() {
+            let next_open = lower[cursor..].find(&open_pat).map(|p| cursor + p);
+            let next_close = lower[cursor..].find(&close_pat).map(|p| cursor + p);
+            match (next_open, next_close) {
+                (_, None) => return Some(&html[content_start..]),
+                (Some(op), Some(cl)) if op < cl => {
+                    let after_op = op + open_pat.len();
+                    let ok = matches!(
+                        lower[after_op..].chars().next(),
+                        Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('\r')
+                    );
+                    if ok {
+                        depth += 1;
+                    }
+                    cursor = after_op;
+                }
+                (_, Some(cl)) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(&html[content_start..cl]);
+                    }
+                    cursor = cl + close_pat.len();
+                }
+            }
+        }
+        return Some(&html[content_start..]);
     }
+    None
+}
 
-    let mut text = String::with_capacity(cleaned.len() / 2);
+fn is_navigable_markdown_href(href: &str) -> bool {
+    let h = href.trim();
+    if h.is_empty() || h.starts_with('#') || h.len() > 240 {
+        return false;
+    }
+    let low = h.to_ascii_lowercase();
+    if low.starts_with("javascript:") || low.starts_with("mailto:") || low.starts_with("tel:") || low.starts_with("data:") {
+        return false;
+    }
+    low.starts_with("http://")
+        || low.starts_with("https://")
+        || h.starts_with('/')
+        || h.starts_with("./")
+}
+
+fn render_html_fragment_to_markdown(html_fragment: &str) -> Vec<String> {
+    let mut text = String::with_capacity(html_fragment.len() / 2);
     let mut in_tag = false;
     let mut tag_buf = String::new();
     let mut in_pre = false;
+    let mut active_link: Option<(usize, String)> = None;
 
-    for ch in cleaned.chars() {
+    for ch in html_fragment.chars() {
         if ch == '<' {
             in_tag = true;
             tag_buf.clear();
@@ -1091,6 +1124,25 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
 
             if is_closing {
                 match tag_lower.as_str() {
+                    "a" => {
+                        if let Some((start_idx, href)) = active_link.take() {
+                            if start_idx <= text.len() && text.is_char_boundary(start_idx) {
+                                let label_raw = text[start_idx..].to_string();
+                                let label = decode_html_entities(&label_raw)
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                if !label.is_empty()
+                                    && label.chars().count() >= 2
+                                    && label.chars().count() <= 100
+                                    && label != href
+                                {
+                                    text.truncate(start_idx);
+                                    text.push_str(&format!("[{}]({})", label, href));
+                                }
+                            }
+                        }
+                    }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "p" | "div" | "section"
                     | "article" | "tr" | "blockquote" => {
                         if !text.ends_with('\n') {
@@ -1111,6 +1163,13 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
                 }
             } else {
                 match tag_lower.as_str() {
+                    "a" => {
+                        if let Some(href) = extract_attr_ci(raw_tag, "href") {
+                            if is_navigable_markdown_href(&href) {
+                                active_link = Some((text.len(), href));
+                            }
+                        }
+                    }
                     "h1" => {
                         if !text.ends_with('\n') {
                             text.push('\n');
@@ -1167,7 +1226,7 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
             continue;
         }
         if in_tag {
-            if tag_buf.len() < 48 {
+            if tag_buf.len() < 512 {
                 tag_buf.push(ch);
             }
         } else {
@@ -1176,11 +1235,84 @@ pub fn extract_readable_html(html: &str) -> (String, String) {
     }
 
     let decoded = decode_html_entities(&text);
-    let normalized_lines: Vec<String> = decoded
-        .lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|l| !l.is_empty())
-        .collect();
+    let mut seen_short: HashMap<String, usize> = HashMap::new();
+    let mut lines = Vec::new();
+    let mut in_code_fence = false;
+
+    for raw_line in decoded.lines() {
+        let clean = raw_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            lines.push(clean);
+            continue;
+        }
+        if lines.last() == Some(&clean) {
+            continue;
+        }
+        if !in_code_fence && clean.len() < 36 && !clean.starts_with('#') && !clean.starts_with("- ") {
+            let count = seen_short.entry(clean.clone()).or_insert(0);
+            *count += 1;
+            if *count > 2 {
+                continue;
+            }
+        }
+        lines.push(clean);
+    }
+    lines
+}
+
+/// Estrae titolo e testo leggibile in Markdown compatto rimuovendo chrome (nav/header/footer/form/script),
+/// isolando `<main>`/`<article>` quando presenti e conservando link navigabili `[label](href)`.
+pub fn extract_readable_html(html: &str) -> (String, String) {
+    let without_comments = strip_html_comments(html);
+    let (meta_title, meta_lines) = extract_html_meta_summary(&without_comments);
+    let mut cleaned = strip_tag_blocks_ci(&without_comments, "script");
+    for tag in ["style", "noscript", "svg"] {
+        cleaned = strip_tag_blocks_ci(&cleaned, tag);
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    let title = if let (Some(t_open), Some(t_close)) = (lower.find("<title"), lower.find("</title>")) {
+        if let Some(gt) = cleaned[t_open..].find('>') {
+            let start = t_open + gt + 1;
+            if start <= t_close {
+                decode_html_entities(cleaned[start..t_close].trim())
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let effective_title = if !title.trim().is_empty() {
+        title
+    } else {
+        meta_title.unwrap_or_default()
+    };
+
+    // Rimuove blocchi rumorosi dopo aver estratto <title> e <meta>
+    for tag in ["nav", "footer", "aside", "form", "dialog", "iframe"] {
+        cleaned = strip_tag_blocks_ci(&cleaned, tag);
+    }
+
+    // Priorità al contenuto principale (<main> poi <article>); se assente o troppo scarno, usa body pulito senza <header>
+    let main_lines = extract_tag_inner_ci(&cleaned, "main")
+        .or_else(|| extract_tag_inner_ci(&cleaned, "article"))
+        .map(render_html_fragment_to_markdown)
+        .filter(|lines| lines.iter().map(|l| l.len()).sum::<usize>() >= 80);
+
+    let normalized_lines = match main_lines {
+        Some(lines) => lines,
+        None => {
+            let without_header = strip_tag_blocks_ci(&cleaned, "header");
+            render_html_fragment_to_markdown(&without_header)
+        }
+    };
 
     let mut final_lines: Vec<String> = Vec::new();
     let body_char_count: usize = normalized_lines.iter().map(|l| l.len()).sum();
@@ -1745,6 +1877,34 @@ mod tests {
         assert!(content.contains("Sito: Take'N'Go"));
         assert!(content.contains("piattaforma SaaS per ricevere ordini online dal tuo ristorante"));
         assert!(content.contains("Client-Side SPA"));
+    }
+
+    #[test]
+    fn extracts_main_article_links_and_strips_header_form_chrome() {
+        let html = r##"
+        <html>
+          <head><title>SDK Reference</title></head>
+          <body>
+            <header><a href="/pricing">Pricing Banner</a><form><input placeholder="Search docs" /></form></header>
+            <dialog>Accept all cookies</dialog>
+            <main>
+              <h1>Authentication</h1>
+              <p>Pass your bearer token and inspect the <a href="/docs/tokens">Token Guide</a> or <a href="https://example.org/oauth">OAuth Spec</a> for full details.</p>
+              <a href="#top">Back to top</a>
+            </main>
+            <footer>Copyright Acme 2026</footer>
+          </body>
+        </html>
+        "##;
+        let (title, md) = extract_readable_html(html);
+        assert_eq!(title, "SDK Reference");
+        assert!(md.contains("# Authentication"));
+        assert!(md.contains("[Token Guide](/docs/tokens)"));
+        assert!(md.contains("[OAuth Spec](https://example.org/oauth)"));
+        assert!(!md.contains("Pricing Banner"));
+        assert!(!md.contains("Accept all cookies"));
+        assert!(!md.contains("Copyright Acme"));
+        assert!(!md.contains("#top"));
     }
 }
 

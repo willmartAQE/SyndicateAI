@@ -361,6 +361,22 @@ class SyndNetworkClient {
     { aesKey: CryptoKey; baseModelHf: string }
   >();
   private activeWorkerTrainingJobs = new Set<string>();
+  // Protezione anti-replay mono-direzionale per jobId già processati sullo stesso worker (zero clock skew)
+  private processedWorkerJobIds = new Map<string, number>();
+
+  private claimWorkerJobId(jobId: string): boolean {
+    const nowMono = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const seenAt = this.processedWorkerJobIds.get(jobId);
+    if (typeof seenAt === 'number' && nowMono - seenAt < 15 * 60_000) {
+      return false;
+    }
+    this.processedWorkerJobIds.set(jobId, nowMono);
+    if (this.processedWorkerJobIds.size > 500) {
+      const oldestKey = this.processedWorkerJobIds.keys().next().value;
+      if (oldestKey) this.processedWorkerJobIds.delete(oldestKey);
+    }
+    return true;
+  }
 
   connect(serverUrl: string, handlers: NetworkSnapshotHandlers): () => void {
     this.serverUrl = serverUrl.replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
@@ -1702,6 +1718,14 @@ class SyndNetworkClient {
     const model = String(msg.model || '');
     const isE2e = msg.e2e === true;
     if (!jobId || !model) return;
+    if (!this.claimWorkerJobId(jobId)) {
+      this.sendJson({
+        type: 'worker-task-error',
+        jobId,
+        error: 'Replay bloccato: jobId già eseguito da questo worker.',
+      });
+      return;
+    }
 
     if (
       !this.capabilities.isSharing ||
@@ -2018,6 +2042,14 @@ class SyndNetworkClient {
   private async handleIncomingWorkerTrainingAssign(msg: Record<string, unknown>) {
     const jobId = String(msg.jobId || '');
     if (!jobId) return;
+    if (!this.claimWorkerJobId(jobId)) {
+      this.sendJson({
+        type: 'worker-training-error',
+        jobId,
+        error: 'Replay bloccato: training jobId già processato da questo worker.',
+      });
+      return;
+    }
     if (
       this.capabilities.localTrainingActive ||
       this.activeWorkerJobs.size > 0 ||

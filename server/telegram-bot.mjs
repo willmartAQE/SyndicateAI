@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import cron from 'node-cron';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const CHANNEL_USERNAME = '@synd_ai'; // Il tuo canale Telegram
+const CHANNEL_USERNAME = '@synd_ai';
 
 if (!BOT_TOKEN) {
   console.warn('[Telegram Bot] TELEGRAM_BOT_TOKEN not found. Bot disabled.');
@@ -19,13 +19,14 @@ if (!BOT_TOKEN) {
 
     const bot = new Telegraf(BOT_TOKEN);
 
-    // Main menu keyboard
+    // Main menu keyboard (Aggiunto il pulsante SPONSOR)
     const mainMenu = Markup.keyboard([
       ['📊 STATUS', '🖥️ NODES'],
-      ['💰 ECONOMY', '🔗 LINKS']
+      ['💰 ECONOMY', '🔗 LINKS'],
+      ['❤️ SPONSOR']
     ]).resize();
 
-    // Simple rate limiting (3 seconds)
+    // Rate limiting (3 seconds)
     const rateLimits = new Map();
     bot.use((ctx, next) => {
       const userId = ctx.from.id;
@@ -36,9 +37,9 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-    // --- FUNZIONE PER GENERARE LO STATUS (riutilizzabile) ---
+    // --- FUNZIONE PER GENERARE LO STATUS ---
     function generateStatusMessage() {
-      const cutoff = Date.now() - 300000; // 5 minutes
+      const cutoff = Date.now() - 300000;
       const stats = db.prepare(`
         SELECT 
           COUNT(*) as node_count, 
@@ -61,8 +62,7 @@ if (!BOT_TOKEN) {
       );
     }
 
-    // --- CRON JOB: Invia lo status al canale ogni giorno alle 11:00 (ora Italia) ---
-    // '0 11 * * *' significa: minuto 0, ora 11, ogni giorno, ogni mese, ogni giorno della settimana
+    // --- CRON JOB: Daily status at 11:00 AM Rome time ---
     cron.schedule('0 11 * * *', async () => {
       console.log('[Telegram Bot] 🕒 Running daily status cron job...');
       try {
@@ -72,9 +72,7 @@ if (!BOT_TOKEN) {
       } catch (error) {
         console.error('[Telegram Bot] ❌ Error posting daily status to channel:', error.message);
       }
-    }, {
-      timezone: "Europe/Rome" // Assicura che siano le 11:00 ora italiana, non UTC
-    });
+    }, { timezone: "Europe/Rome" });
 
     // /start command
     bot.start((ctx) => {
@@ -119,7 +117,7 @@ if (!BOT_TOKEN) {
           const days = Math.floor(hours / 24);
           let timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
           
-          const isLive = diffMs < 7200000; // 2 hours
+          const isLive = diffMs < 7200000;
           const statusIcon = isLive ? '🟢' : '⚪';
           
           response += `${statusIcon} <b>${node.name}</b> [Tier ${node.tier}]\n`;
@@ -160,9 +158,26 @@ if (!BOT_TOKEN) {
       ctx.replyWithHTML(
         `<b>🔗 Syndicate AI Useful Links</b>\n\n` +
         `💻 <b>GitHub Repo:</b>\nhttps://github.com/willmartAQE/SyndicateAI\n\n` +
-        
+        `🌐 <b>Live Coordinator:</b>\nhttps://synd-ai-wm-01.fly.dev\n\n` +
         `<i>Join the network and become a Tier S node!</i>`,
         mainMenu
+      );
+    });
+
+    // 🆕 Button: SPONSOR
+    bot.hears('❤️ SPONSOR', (ctx) => {
+      const sponsorKeyboard = Markup.inlineKeyboard([
+        [Markup.button.url('☕ Support on Ko-fi', 'https://ko-fi.com/williammartin18336')],
+        [Markup.button.url('☕ Buy Me a Coffee', 'https://buymeacoffee.com/syndicateai')],
+        [Markup.button.url('🛠️ Support via Thanks.dev', 'https://thanks.dev/u/gh/willmartaqe')]
+      ]);
+
+      ctx.replyWithHTML(
+        `<b>❤️ Mantieni Syndicate AI Libero e Indipendente</b>\n\n` +
+        `Syndicate AI rimarrà sempre <b>gratuito, open-source e senza tracciamento</b>. Ma l'indipendenza ha un costo.\n\n` +
+        `Stiamo costruendo un <b>Data Center dedicato</b> alla rete e mantenendo l'infrastruttura P2P attiva 24/7. Se credi in un futuro del coding nelle mani degli sviluppatori, considera un contributo.\n\n` +
+        `Ogni donazione va direttamente allo sviluppo e all'hardware della community. Grazie per aver scelto l'indipendenza! 🛡️`,
+        sponsorKeyboard
       );
     });
 
@@ -171,6 +186,7 @@ if (!BOT_TOKEN) {
     bot.command('nodes', (ctx) => ctx.reply('Please use the 🖥️ NODES button below!', mainMenu));
     bot.command('economy', (ctx) => ctx.reply('Please use the 💰 ECONOMY button below!', mainMenu));
     bot.command('links', (ctx) => ctx.reply('Please use the 🔗 LINKS button below!', mainMenu));
+    bot.command('sponsor', (ctx) => ctx.reply('Please use the ❤️ SPONSOR button below!', mainMenu));
 
     // Launch bot
     bot.launch().then(() => {

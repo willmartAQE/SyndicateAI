@@ -6,12 +6,14 @@ import {
   Download,
   ExternalLink,
   Globe,
+  Heart,
   Power,
   RefreshCw,
   Settings,
 } from 'lucide-react';
 import { AgentWorkspace } from './components/agent/AgentWorkspace';
 import { DebugConsoleModal } from './components/DebugConsoleModal';
+import { DonateModal } from './components/DonateModal';
 import { EngineRecommendationCard } from './components/EngineRecommendationCard';
 import { NetworkPanel } from './components/NetworkPanel';
 import { SettingsModal } from './components/SettingsModal';
@@ -78,6 +80,7 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
   const [debugErrorCount, setDebugErrorCount] = useState(0);
+  const [isDonateOpen, setIsDonateOpen] = useState(false);
   const [activeMainView, setActiveMainView] = useState<'workspace' | 'network'>('workspace');
 
   const switchMainView = (nextView: 'workspace' | 'network') => {
@@ -375,8 +378,18 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottone centrale Sharing rapido + alert aggiornamento */}
+        {/* Bottone centrale Donate + Sharing rapido + alert aggiornamento */}
         <div className="justify-self-center flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsDonateOpen(true)}
+            title={t.header.donateTooltip}
+            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-3 py-1 text-xs font-semibold text-rose-200 transition hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-white"
+          >
+            <Heart className="h-3 w-3 fill-rose-400/30 text-rose-400" />
+            <span>{t.header.donateBtn}</span>
+          </button>
+
           <button
             type="button"
             disabled={isTogglingShare}
@@ -686,6 +699,9 @@ export const App: React.FC = () => {
           onBackToWorkspace={() => switchMainView('workspace')}
         />
       )}
+
+      {/* Modale Donate */}
+      <DonateModal isOpen={isDonateOpen} onClose={() => setIsDonateOpen(false)} />
 
       {/* Modale Impostazioni */}
       <SettingsModal />

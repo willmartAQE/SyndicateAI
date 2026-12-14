@@ -11,6 +11,100 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
+/// Blocca l'accesso a file/cartelle sensibili (.git, .env, .pem, .key, chiavi SSH, secret/credentials)
+/// senza creare falsi positivi su normali file sorgente (es. keyboard.ts, .env.example).
+pub fn is_sensitive_path(path: &str) -> bool {
+    let clean = path.trim().replace('\\', "/").to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+
+    let is_safe_env_template = |name: &str| {
+        matches!(
+            name,
+            ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+        )
+    };
+
+    for seg in clean.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if matches!(seg, ".git" | ".ssh" | ".aws" | ".gnupg" | ".envrc") {
+            return true;
+        }
+        if seg == ".env" || (seg.starts_with(".env.") && !is_safe_env_template(seg)) {
+            return true;
+        }
+    }
+
+    let base = clean
+        .rsplit('/')
+        .next()
+        .unwrap_or(clean.as_str());
+    if base.ends_with(".pem")
+        || base.ends_with(".key")
+        || base.ends_with(".p12")
+        || base.ends_with(".pfx")
+        || base.ends_with(".jks")
+        || base.ends_with(".keystore")
+        || base.ends_with(".kdbx")
+        || base == "credentials.json"
+        || base == "authorized_keys"
+        || base == "known_hosts"
+        || base.starts_with("id_rsa")
+        || base.starts_with("id_ed25519")
+        || base.starts_with("id_ecdsa")
+        || base.starts_with("id_dsa")
+        || base.starts_with("service-account")
+        || base.contains("secret")
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Verifica se un argomento CLI punta o fa riferimento a un file sensibile bloccato.
+fn is_sensitive_command_arg(normalized_prog: &str, arg: &str) -> bool {
+    let trimmed = arg.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let value_part = if let Some((_, rhs)) = trimmed.split_once('=') {
+        rhs.trim().trim_matches('"').trim_matches('\'')
+    } else {
+        trimmed
+    };
+
+    if is_sensitive_path(trimmed) || is_sensitive_path(value_part) {
+        return true;
+    }
+
+    // Blocca riferimenti diretti a .env/.pem/.git anche dentro snippet inline (es. python -c "open('.env')")
+    let low = trimmed.to_ascii_lowercase();
+    let is_script_runner = matches!(normalized_prog, "python" | "python3" | "node");
+    let mentions_env = (low.contains(".env")
+        && !low.contains(".env.example")
+        && !low.contains(".env.sample")
+        && !low.contains(".env.template"))
+        || low.contains(".envrc");
+
+    if mentions_env
+        || low.contains(".pem")
+        || low.contains(".git/")
+        || low.contains("\\.git\\")
+        || low.contains("id_rsa")
+        || low.contains("id_ed25519")
+    {
+        return true;
+    }
+
+    if is_script_runner && (low.contains(".key") || low.contains("secret")) {
+        return true;
+    }
+
+    false
+}
+
 pub(crate) const EXCLUDED_DIRS: &[&str] = &[
     ".git",
     ".syndai",
@@ -332,6 +426,12 @@ pub fn resolve_sandboxed_path(
     if trimmed.contains('\0') {
         return Err("Percorso non valido (null byte).".to_string());
     }
+    if is_sensitive_path(trimmed) {
+        return Err(format!(
+            "Security Policy: Access to sensitive path '{}' is blocked by Syndicate AI.",
+            trimmed
+        ));
+    }
 
     let canonical_root = project_root
         .canonicalize()
@@ -379,6 +479,12 @@ pub fn resolve_sandboxed_path(
             .strip_prefix(&canonical_root)
             .map(normalize_rel_path)
             .unwrap_or_default();
+        if is_sensitive_path(&rel) {
+            return Err(format!(
+                "Security Policy: Access to sensitive path '{}' is blocked by Syndicate AI.",
+                rel
+            ));
+        }
         return Ok((canonical_target, rel));
     }
 
@@ -414,6 +520,12 @@ pub fn resolve_sandboxed_path(
         .strip_prefix(&canonical_root)
         .map(normalize_rel_path)
         .unwrap_or_default();
+    if is_sensitive_path(&rel) {
+        return Err(format!(
+            "Security Policy: Access to sensitive path '{}' is blocked by Syndicate AI.",
+            rel
+        ));
+    }
     Ok((resolved, rel))
 }
 
@@ -740,6 +852,12 @@ pub fn parse_and_validate_command(raw_cmd: &str) -> Result<(String, Vec<String>)
         }
         if arg.contains("..") {
             return Err("Argomenti con `..` bloccati dalla sandbox.".to_string());
+        }
+        if is_sensitive_command_arg(&normalized_prog, arg) {
+            return Err(format!(
+                "Security Policy: Command argument '{}' targets a blocked sensitive file.",
+                arg
+            ));
         }
     }
 
@@ -1418,7 +1536,7 @@ pub async fn build_project_context(
             if total_snippet_chars >= 14_000 || main_files.len() >= 10 {
                 break;
             }
-            if !added_paths.insert(rel.clone()) {
+            if !added_paths.insert(rel.clone()) || is_sensitive_path(&rel) {
                 continue;
             }
             let full = project_path.join(&rel);
@@ -2225,6 +2343,9 @@ fn search_project_files_blocking(
                 .strip_prefix(root)
                 .map(normalize_rel_path)
                 .unwrap_or_else(|_| name.clone());
+            if is_sensitive_path(&rel_path) {
+                continue;
+            }
 
             for (idx, line) in text.lines().enumerate() {
                 let lower_line = line.to_ascii_lowercase();
@@ -2282,6 +2403,11 @@ mod tests {
         assert!(parse_and_validate_command("bash -c 'echo hi'").is_err());
         assert!(parse_and_validate_command("node ../outside.js").is_err());
         assert!(parse_and_validate_command("git push --force").is_err());
+        assert!(parse_and_validate_command("cat .env").is_err());
+        assert!(parse_and_validate_command("cat certs/server.pem").is_err());
+        assert!(parse_and_validate_command("python3 -c \"print(open('.env').read())\"").is_err());
+        assert!(parse_and_validate_command("npm test -- --testNamePattern=hotkey").is_ok());
+        assert!(parse_and_validate_command("cargo test keyboard").is_ok());
     }
 
     #[test]
@@ -2289,9 +2415,13 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("synd_sandbox_test_{}", std::process::id()));
         let _ = fs::create_dir_all(tmp.join("src"));
         let _ = fs::write(tmp.join("src").join("index.js"), "console.log('ok');");
+        let _ = fs::write(tmp.join("src").join("keyboard.ts"), "export const k = 1;");
+        let _ = fs::write(tmp.join(".env.example"), "PORT=3001\n");
 
         let ok_existing = resolve_sandboxed_path(&tmp, "src/index.js", false);
         assert!(ok_existing.is_ok());
+        assert!(resolve_sandboxed_path(&tmp, "src/keyboard.ts", false).is_ok());
+        assert!(resolve_sandboxed_path(&tmp, ".env.example", false).is_ok());
 
         let ok_new = resolve_sandboxed_path(&tmp, "src/auth/jwt.js", false);
         assert!(ok_new.is_ok());
@@ -2299,6 +2429,11 @@ mod tests {
         assert!(resolve_sandboxed_path(&tmp, "../etc/passwd", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, "/etc/passwd", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, ".git/config", false).is_err());
+        assert!(resolve_sandboxed_path(&tmp, ".env", false).is_err());
+        assert!(resolve_sandboxed_path(&tmp, "config/.env.production", false).is_err());
+        assert!(resolve_sandboxed_path(&tmp, "certs/private.pem", false).is_err());
+        assert!(resolve_sandboxed_path(&tmp, "ssh/id_rsa", false).is_err());
+        assert!(resolve_sandboxed_path(&tmp, "config/secrets.json", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, "", false).is_err());
         assert!(resolve_sandboxed_path(&tmp, "", true).is_ok());
 

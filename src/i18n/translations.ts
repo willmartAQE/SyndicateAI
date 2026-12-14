@@ -29,6 +29,23 @@ export interface TranslationDict {
     networkTabBtn: string;
     networkTabTooltip: string;
     backToIdeBtn: string;
+    donateBtn: string;
+    donateTooltip: string;
+  };
+  donate: {
+    badge: string;
+    title: string;
+    paragraph1: string;
+    paragraph2: string;
+    paragraph3: string;
+    listTitle: string;
+    listItem1: string;
+    listItem2: string;
+    platformsTitle: string;
+    kofiDesc: string;
+    bmcDesc: string;
+    thanksDesc: string;
+    close: string;
   };
   chat: {
     title: string;
@@ -418,6 +435,26 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       networkTabBtn: 'Rete & Crediti',
       networkTabTooltip: 'Apri o chiudi la scheda dedicata di Sharing Mode, Crediti SYND, Potenza Live e Classifica',
       backToIdeBtn: 'Torna all’IDE',
+      donateBtn: 'Donate',
+      donateTooltip: 'Supporta Syndicate AI e il Data Center della community',
+    },
+    donate: {
+      badge: '100% Open Source & Indipendente',
+      title: 'Mantieni Syndicate AI Libero e Indipendente',
+      paragraph1:
+        "Syndicate AI rimarrà sempre gratuito, open-source e senza tracciamento. Ma l'indipendenza ha un costo.",
+      paragraph2:
+        "Lo sviluppo continuo e il mantenimento dell'infrastruttura P2P richiedono tempo e risorse concrete. Inoltre, stiamo costruendo un piccolo Data Center dedicato esclusivamente alla rete Syndicate, per garantire massima velocità, resilienza e zero dipendenze dalle Big Tech.",
+      paragraph3:
+        'Se credi in un futuro del coding nelle mani degli sviluppatori, considera un contributo.',
+      listTitle: 'Ogni donazione va direttamente in:',
+      listItem1: 'Sviluppo e manutenzione del software.',
+      listItem2: 'Acquisto hardware per il Data Center della community.',
+      platformsTitle: 'Scegli una piattaforma per contribuire',
+      kofiDesc: 'Supporto rapido o mensile senza commissioni sul creatore',
+      bmcDesc: 'Offri un caffè per sostenere sviluppo e server P2P',
+      thanksDesc: 'Sponsorizzazione diretta per progetti open-source',
+      close: 'Chiudi',
     },
     chat: {
       title: 'Vibe Coding Chat',
@@ -889,6 +926,26 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       networkTabBtn: 'Network & Credits',
       networkTabTooltip: 'Open or close the dedicated Sharing Mode, SYND Credits, Live Power & Leaderboard view',
       backToIdeBtn: 'Back to IDE',
+      donateBtn: 'Donate',
+      donateTooltip: 'Support Syndicate AI & the community Data Center',
+    },
+    donate: {
+      badge: '100% Open Source & Independent',
+      title: 'Keep Syndicate AI Free & Independent',
+      paragraph1:
+        'Syndicate AI will always remain free, open-source, and free from tracking. But independence has a cost.',
+      paragraph2:
+        'Continuous development and maintaining the P2P infrastructure require time and real resources. In addition, we are building a small Data Center dedicated exclusively to the Syndicate network to guarantee maximum speed, resilience, and zero Big Tech dependencies.',
+      paragraph3:
+        "If you believe in a future where coding stays in developers' hands, please consider contributing.",
+      listTitle: 'Every donation goes directly toward:',
+      listItem1: 'Software development and maintenance.',
+      listItem2: 'Hardware purchases for the community Data Center.',
+      platformsTitle: 'Choose a platform to contribute',
+      kofiDesc: 'Quick one-time or monthly support with 0% platform fee',
+      bmcDesc: 'Buy us a coffee to support development and P2P servers',
+      thanksDesc: 'Direct open-source ecosystem sponsorship',
+      close: 'Close',
     },
     chat: {
       title: 'Vibe Coding Chat',
