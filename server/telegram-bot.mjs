@@ -19,7 +19,7 @@ if (!BOT_TOKEN) {
 
     const bot = new Telegraf(BOT_TOKEN);
 
-    // Main menu keyboard (Aggiunto il pulsante SPONSOR)
+    // Main menu keyboard
     const mainMenu = Markup.keyboard([
       ['📊 STATUS', '🖥️ NODES'],
       ['💰 ECONOMY', '🔗 LINKS'],
@@ -37,7 +37,7 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-    // --- FUNZIONE PER GENERARE LO STATUS ---
+    // --- FUNCTION TO GENERATE STATUS ---
     function generateStatusMessage() {
       const cutoff = Date.now() - 300000;
       const stats = db.prepare(`
@@ -164,7 +164,7 @@ if (!BOT_TOKEN) {
       );
     });
 
-    // 🆕 Button: SPONSOR
+    // 🆕 Button: SPONSOR (ENGLISH VERSION)
     bot.hears('❤️ SPONSOR', (ctx) => {
       const sponsorKeyboard = Markup.inlineKeyboard([
         [Markup.button.url('☕ Support on Ko-fi', 'https://ko-fi.com/williammartin18336')],
@@ -173,10 +173,10 @@ if (!BOT_TOKEN) {
       ]);
 
       ctx.replyWithHTML(
-        `<b>❤️ Mantieni Syndicate AI Libero e Indipendente</b>\n\n` +
-        `Syndicate AI rimarrà sempre <b>gratuito, open-source e senza tracciamento</b>. Ma l'indipendenza ha un costo.\n\n` +
-        `Stiamo costruendo un <b>Data Center dedicato</b> alla rete e mantenendo l'infrastruttura P2P attiva 24/7. Se credi in un futuro del coding nelle mani degli sviluppatori, considera un contributo.\n\n` +
-        `Ogni donazione va direttamente allo sviluppo e all'hardware della community. Grazie per aver scelto l'indipendenza! 🛡️`,
+        `<b>❤️ Keep Syndicate AI Free & Independent</b>\n\n` +
+        `Syndicate AI will always remain <b>free, open-source, and zero-tracking</b>. But independence has a cost.\n\n` +
+        `We are building a <b>dedicated Data Center</b> for the network and keeping the P2P infrastructure running 24/7. If you believe the future of coding should be in developers' hands, please consider contributing.\n\n` +
+        `Every donation goes directly to software development and community hardware. Thank you for choosing independence! 🛡️`,
         sponsorKeyboard
       );
     });
