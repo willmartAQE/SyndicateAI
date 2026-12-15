@@ -102,6 +102,7 @@ import {
   filterFastSwarmWorkers,
   getEffectiveWorkerSpeed,
   isFimCompletionOnlyModel,
+  recommendBestAvailableModelForTask,
   resolveBestFitModelForHardware,
   selectAgentP2pRoute,
 } from '../utils/modelAvailability';
@@ -120,6 +121,7 @@ import {
   enforceBookPdfAssemblyPlan,
   parseAgentPlanResponse,
   parseAgentToolActions,
+  reviewStaticContent,
   sanitizeAgentCommands,
   SurgicalEditBlock,
   validateFrontendProjectIntegrity,
@@ -142,6 +144,7 @@ import {
   isDestructiveAgentPlan,
   PreRouteChoice,
   recordPreRouteCalibration,
+  TaskCategory,
 } from '../utils/preRouter';
 import {
   ActiveFileSnippet,
@@ -497,7 +500,8 @@ function resolveLocalBestFitModel(
   models: OllamaModel[],
   hardwareSpecs: HardwareSpecs | null,
   preferredModel: string,
-  requireVision = false
+  requireVision = false,
+  taskCategory: TaskCategory = 'coding'
 ): string {
   if (requireVision) {
     const localVision = models.find((m) => isVisionCapableModel(m.name));
@@ -508,8 +512,83 @@ function resolveLocalBestFitModel(
     gpuVramGb: hardwareSpecs?.gpuVramGb || 0,
     ramGb: hardwareSpecs?.ramGb || 0,
     preferredModel,
+    taskCategory,
   });
   return bestFit || models[0]?.name || preferredModel;
+}
+
+const TASK_CATEGORY_LABELS: Record<TaskCategory, { it: string; en: string }> = {
+  book_document: { it: 'Libro / Testo lungo', en: 'Book / Long-form writing' },
+  coding: { it: 'Coding', en: 'Coding' },
+  analysis: { it: 'Analisi / Docs', en: 'Analysis / Docs' },
+  conversation: { it: 'Chat', en: 'Chat' },
+  greeting: { it: 'Saluto', en: 'Greeting' },
+};
+
+function buildTaskModelSuggestionMessage(params: {
+  taskCategory: TaskCategory;
+  selectedModel: string;
+  models: OllamaModel[];
+  leaderboard: LeaderboardEntry[];
+  nodeId: string | null;
+  routingMode: RoutingMode;
+  hardwareSpecs: HardwareSpecs | null;
+  language: Language;
+  recentContents: string[];
+}): string | null {
+  const {
+    taskCategory,
+    selectedModel,
+    models,
+    leaderboard,
+    nodeId,
+    routingMode,
+    hardwareSpecs,
+    language,
+    recentContents,
+  } = params;
+  if (taskCategory === 'greeting') return null;
+
+  const remoteModels = leaderboard
+    .filter(
+      (w) =>
+        w.nodeId !== nodeId &&
+        w.isOnline &&
+        w.isSharing &&
+        w.workerReady &&
+        (w.models || []).length > 0
+    )
+    .flatMap((w) => w.models || []);
+
+  const rec = recommendBestAvailableModelForTask({
+    taskCategory,
+    installedModels: models.map((m) => m.name),
+    remoteModels,
+    selectedModel,
+    gpuVramGb: hardwareSpecs?.gpuVramGb || 0,
+    ramGb: hardwareSpecs?.ramGb || 0,
+    allowRemote: routingMode !== 'local',
+  });
+  if (!rec.recommendedModel) return null;
+
+  const taskLabel = TASK_CATEGORY_LABELS[taskCategory][language];
+  const sourceLabel =
+    rec.source === 'network'
+      ? language === 'en'
+        ? 'online worker'
+        : 'rete P2P'
+      : language === 'en'
+        ? 'local'
+        : 'locale';
+  const msg =
+    language === 'en'
+      ? `💡 Recommended model for **${taskLabel}**: \`${rec.recommendedModel}\` (${sourceLabel}) is a stronger fit than \`${selectedModel}\` — you can select it in the model dropdown above.`
+      : `💡 Modello consigliato per **${taskLabel}**: \`${rec.recommendedModel}\` (${sourceLabel}) è molto più adatto di \`${selectedModel}\` — puoi selezionarlo dal menu in alto.`;
+
+  if (recentContents.slice(-4).some((c) => c.includes(rec.recommendedModel!))) {
+    return null;
+  }
+  return msg;
 }
 
 function mergeActiveNetworkJobs(
@@ -539,6 +618,8 @@ async function dispatchRemoteWithRetry(params: {
   language: Language;
   systemOverride?: string;
   temperature: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   maxTokens: number;
   numCtx?: number;
   images?: string[];
@@ -570,6 +651,8 @@ async function dispatchRemoteWithRetry(params: {
       language: params.language,
       systemOverride: params.systemOverride,
       temperature: params.temperature,
+      repeatPenalty: params.repeatPenalty,
+      repeatLastN: params.repeatLastN,
       maxTokens: params.maxTokens,
       numCtx: params.numCtx,
       phase: params.phase,
@@ -599,6 +682,8 @@ async function dispatchRemoteWithRetry(params: {
       language: params.language,
       systemOverride: params.systemOverride,
       temperature: params.temperature,
+      repeatPenalty: params.repeatPenalty,
+      repeatLastN: params.repeatLastN,
       maxTokens: params.maxTokens,
       numCtx: params.numCtx,
       phase: params.phase,
@@ -1303,7 +1388,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     recordDebugLog({
       level: 'info',
       source: 'PreRouter',
-      message: `chat choice=${chatRoute.choice} score=${chatRoute.complexityScore} tier=${chatRoute.preferredModelTier} numCtx=${chatRoute.recommendedNumCtx} maxTokens=${chatRoute.recommendedMaxTokens} conf=${chatRoute.confidence.toFixed(2)} sem=${chatRoute.semanticFallbackChoice || 'none'} web=${chatRoute.shouldFetchWeb} code=${codeGenerationRequested} swarm=${chatRoute.allowSwarmDecomposition}`,
+      message: `chat choice=${chatRoute.choice} task=${chatRoute.taskCategory} temp=${chatRoute.samplingProfile.temperature} rep=${chatRoute.samplingProfile.repeatPenalty}/${chatRoute.samplingProfile.repeatLastN} score=${chatRoute.complexityScore} tier=${chatRoute.preferredModelTier} numCtx=${chatRoute.recommendedNumCtx} maxTokens=${chatRoute.recommendedMaxTokens} conf=${chatRoute.confidence.toFixed(2)}`,
     });
     const effectiveChatNumCtx = Math.max(
       chatRoute.recommendedNumCtx,
@@ -1327,6 +1412,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       hasImages && !isVisionCapableModel(selectedModel)
         ? localVisionModel || remoteVisionModel || selectedModel
         : selectedModel;
+    const chatModelAdvice = !hasImages
+      ? buildTaskModelSuggestionMessage({
+          taskCategory: chatRoute.taskCategory,
+          selectedModel: effectiveSelectedModel,
+          models,
+          leaderboard,
+          nodeId,
+          routingMode,
+          hardwareSpecs: get().hardwareSpecs,
+          language,
+          recentContents: get().messages.map((m) => m.content),
+        })
+      : null;
 
     const buildNoVisionError = () =>
       new Error(
@@ -1416,7 +1514,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     set((state) => ({
-      messages: [...state.messages, userMessage],
+      messages: [
+        ...state.messages,
+        userMessage,
+        ...(chatModelAdvice
+          ? [
+              {
+                id: `model-advice-${Date.now()}`,
+                role: 'system' as const,
+                content: chatModelAdvice,
+                timestamp: Date.now(),
+              },
+            ]
+          : []),
+      ],
       isGenerating: true,
       isCancelled: false,
       streamingContent: '',
@@ -1617,7 +1728,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 model: swarmModel,
                 language,
                 systemOverride: chatResponsePolicy,
-                temperature: 0.2,
+                temperature: chatRoute.samplingProfile.temperature,
+                repeatPenalty: chatRoute.samplingProfile.repeatPenalty,
+                repeatLastN: chatRoute.samplingProfile.repeatLastN,
                 maxTokens: chatRoute.recommendedMaxTokens,
                 numCtx: effectiveChatNumCtx,
                 phase: 'draft',
@@ -1681,7 +1794,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ollamaUrl,
               language,
               systemOverride: chatResponsePolicy,
-              temperature: 0.2,
+              temperature: chatRoute.samplingProfile.temperature,
+              repeatPenalty: chatRoute.samplingProfile.repeatPenalty,
+              repeatLastN: chatRoute.samplingProfile.repeatLastN,
               maxTokens: chatRoute.recommendedMaxTokens,
               numCtx: effectiveChatNumCtx,
               emitStream: true,
@@ -2463,6 +2578,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       passNumber: number;
       systemOverride?: string;
       temperature: number;
+      repeatPenalty?: number;
+      repeatLastN?: number;
       maxTokens: number;
       numCtx?: number;
       emitStream: boolean;
@@ -2497,6 +2614,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             systemOverride: opts.systemOverride,
             temperature: opts.temperature,
+            repeatPenalty: opts.repeatPenalty,
+            repeatLastN: opts.repeatLastN,
             maxTokens: opts.maxTokens,
             numCtx: opts.numCtx,
             images: opts.images,
@@ -2558,7 +2677,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               models,
               get().hardwareSpecs,
               effectiveSelectedModel,
-              hasImages
+              hasImages,
+              chatRoute.taskCategory
             );
             resolvedModelName = fallbackLocalModel;
             return generateCode({
@@ -2568,6 +2688,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: opts.systemOverride,
               temperature: opts.temperature,
+              repeatPenalty: opts.repeatPenalty,
+              repeatLastN: opts.repeatLastN,
               maxTokens: opts.maxTokens,
               numCtx: opts.numCtx,
               emitStream: opts.emitStream,
@@ -2593,7 +2715,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             models,
             get().hardwareSpecs,
             effectiveSelectedModel,
-            hasImages
+            hasImages,
+            chatRoute.taskCategory
           );
       resolvedModelName = localExecutionModel;
       return generateCode({
@@ -2603,6 +2726,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language,
         systemOverride: opts.systemOverride,
         temperature: opts.temperature,
+        repeatPenalty: opts.repeatPenalty,
+        repeatLastN: opts.repeatLastN,
         maxTokens: opts.maxTokens,
         numCtx: opts.numCtx,
         emitStream: opts.emitStream,
@@ -2616,13 +2741,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     };
 
     try {
-      // Pass 1: Bozza iniziale veloce a bassa temperatura (code-first)
+      // Pass 1: Bozza iniziale adattiva per categoria task (code vs prose/analisi)
       const draftResponse = await runPass({
         passPrompt: promptForModel,
         phase: 'draft',
         passNumber: 1,
         systemOverride: chatResponsePolicy,
-        temperature: 0.2,
+        temperature: chatRoute.samplingProfile.temperature,
+        repeatPenalty: chatRoute.samplingProfile.repeatPenalty,
+        repeatLastN: chatRoute.samplingProfile.repeatLastN,
         maxTokens: chatRoute.recommendedMaxTokens,
         numCtx: effectiveChatNumCtx,
         emitStream: true,
@@ -3617,13 +3744,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     recordDebugLog({
       level: 'info',
       source: 'PreRouter',
-      message: `agent choice=${agentRoute.choice} score=${agentRoute.complexityScore} sem=${agentRoute.semanticFallbackChoice || 'none'} rag=${agentRoute.ragBudget} surgical=${agentRoute.preferSurgicalPatch} autoExec=${agentRoute.allowAutoExecution} tier=${agentRoute.preferredModelTier} numCtx=${agentRoute.recommendedNumCtx}`,
+      message: `agent choice=${agentRoute.choice} task=${agentRoute.taskCategory} temp=${agentRoute.samplingProfile.temperature} rep=${agentRoute.samplingProfile.repeatPenalty}/${agentRoute.samplingProfile.repeatLastN} score=${agentRoute.complexityScore} rag=${agentRoute.ragBudget} surgical=${agentRoute.preferSurgicalPatch} autoExec=${agentRoute.allowAutoExecution}`,
     });
     const localVisionAgentModel = models.find((m) => isVisionCapableModel(m.name))?.name || null;
     const effectiveAgentModel =
       agentHasImages && !isVisionCapableModel(selectedModel) && localVisionAgentModel
         ? localVisionAgentModel
         : selectedModel;
+    const agentModelAdvice = !agentHasImages
+      ? buildTaskModelSuggestionMessage({
+          taskCategory: agentRoute.taskCategory,
+          selectedModel: effectiveAgentModel,
+          models,
+          leaderboard,
+          nodeId,
+          routingMode,
+          hardwareSpecs: get().hardwareSpecs,
+          language,
+          recentContents: get().agentMessages.map((m) => m.content),
+        })
+      : null;
 
     const userMsg: AgentChatMessage = {
       id: `agent-u-${Date.now()}`,
@@ -3632,7 +3772,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       timestamp: Date.now(),
       attachments: attachments.length > 0 ? attachments : undefined,
     };
-    set((state) => ({ agentMessages: [...state.agentMessages, userMsg] }));
+    set((state) => ({
+      agentMessages: [
+        ...state.agentMessages,
+        userMsg,
+        ...(agentModelAdvice
+          ? [
+              {
+                id: `agent-model-advice-${Date.now()}`,
+                role: 'system' as const,
+                content: agentModelAdvice,
+                timestamp: Date.now(),
+              },
+            ]
+          : []),
+      ],
+    }));
 
     // Saluto puro in Agent Mode (valutato dal pre-router SystemOne): risponde subito in chat senza creare piani o file
     if (agentRoute.choice === 'pure_greeting') {
@@ -4059,7 +4214,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               model: effectiveAgentModel,
               language,
               systemOverride: readOnlySystem,
-              temperature: 0.2,
+              temperature: agentRoute.samplingProfile.temperature,
+              repeatPenalty: agentRoute.samplingProfile.repeatPenalty,
+              repeatLastN: agentRoute.samplingProfile.repeatLastN,
               maxTokens: agentRoute.recommendedMaxTokens,
               numCtx: readOnlyCtx,
               phase: 'draft',
@@ -4096,7 +4253,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ollamaUrl,
                 language,
                 systemOverride: readOnlySystem,
-                temperature: 0.2,
+                temperature: agentRoute.samplingProfile.temperature,
+                repeatPenalty: agentRoute.samplingProfile.repeatPenalty,
+                repeatLastN: agentRoute.samplingProfile.repeatLastN,
                 maxTokens: agentRoute.recommendedMaxTokens,
                 numCtx: readOnlyCtx,
                 emitStream: true,
@@ -4130,7 +4289,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ollamaUrl,
             language,
             systemOverride: readOnlySystem,
-            temperature: 0.2,
+            temperature: agentRoute.samplingProfile.temperature,
+            repeatPenalty: agentRoute.samplingProfile.repeatPenalty,
+            repeatLastN: agentRoute.samplingProfile.repeatLastN,
             maxTokens: agentRoute.recommendedMaxTokens,
             numCtx: readOnlyCtx,
             emitStream: true,
@@ -4555,6 +4716,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
 
       let patchErrorThisPass: string | undefined;
+      const reportedStaticReviewNotes = new Set<string>();
 
       const commitWriteToProject = async (
         filePath: string,
@@ -4577,6 +4739,63 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           patchErrorThisPass = `Write for "${filePath}" was truncated before <<<END_SYND_WRITE>>> (${nextContent.length} chars emitted). Use compact <<<SYND_EDIT>>> patches or close <<<END_SYND_WRITE>>> properly so existing code is not truncated.`;
           return false;
         }
+
+        const staticFindings = reviewStaticContent(nextContent);
+        const criticalFindings = staticFindings.filter((f) => f.severity === 'critical');
+        const warningFindings = staticFindings.filter((f) => f.severity === 'warning');
+
+        if (criticalFindings.length > 0) {
+          const reasonText = criticalFindings.map((f) => f.message).join(' ');
+          patchErrorThisPass = `Static review blocked write to "${filePath}": ${reasonText}`;
+          recordDebugLog({
+            level: 'error',
+            source: 'Static Review',
+            message: patchErrorThisPass,
+          });
+          const noteKey = `critical:${filePath}:${reasonText}`;
+          if (!reportedStaticReviewNotes.has(noteKey)) {
+            reportedStaticReviewNotes.add(noteKey);
+            set((state) => ({
+              agentMessages: [
+                ...state.agentMessages,
+                {
+                  id: `agent-static-block-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  role: 'system',
+                  content:
+                    language === 'en'
+                      ? `Blocked \`${filePath}\` before diff: ${reasonText}`
+                      : `Modifica bloccata per \`${filePath}\` prima del diff: ${reasonText}`,
+                  timestamp: Date.now(),
+                  isError: true,
+                },
+              ],
+            }));
+          }
+          return false;
+        }
+
+        if (warningFindings.length > 0) {
+          const warnText = warningFindings.map((f) => f.message).join(' ');
+          const noteKey = `warning:${filePath}:${warnText}`;
+          if (!reportedStaticReviewNotes.has(noteKey)) {
+            reportedStaticReviewNotes.add(noteKey);
+            set((state) => ({
+              agentMessages: [
+                ...state.agentMessages,
+                {
+                  id: `agent-static-warn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  role: 'system',
+                  content:
+                    language === 'en'
+                      ? `Static review note (${filePath}): ${warnText}`
+                      : `Nota verifica statica (${filePath}): ${warnText}`,
+                  timestamp: Date.now(),
+                },
+              ],
+            }));
+          }
+        }
+
         const prevRunContent = previousAttemptFileContents.get(filePath);
         if (prevRunContent === nextContent) {
           writtenFilesThisPlan.add(filePath);
@@ -4680,6 +4899,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return `${rawPrompt.slice(0, headBudget)}\n\n... [contesto intermedio compresso per rientrare nella finestra di contesto ${targetCtx} token] ...\n\n${rawPrompt.slice(-tailBudget)}`;
       };
 
+      const execSampling = evaluatePromptRoute({
+        prompt: plan.prompt,
+        mode: 'agent',
+      }).samplingProfile;
+
       const runExecutionModel = async (params: {
         sessionTag: string;
         promptText: string;
@@ -4687,6 +4911,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         numCtx: number;
         emitStream: boolean;
       }): Promise<string> => {
+        const phaseTemperature =
+          params.phase === 'audit'
+            ? execSampling.category === 'book_document'
+              ? 0.4
+              : 0.1
+            : execSampling.temperature;
+        const phaseRepeatPenalty = execSampling.repeatPenalty;
+        const phaseRepeatLastN = execSampling.repeatLastN;
         if (shouldUseP2PExec && nodeId && eligibleWorkers.length > 0) {
           const requestedP2pCtx = Math.min(params.numCtx, execMaxCtx);
           const fittedPrompt = trimPromptToFitCtx(
@@ -4703,7 +4935,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               model: selectedModel,
               language,
               systemOverride: systemPrompt,
-              temperature: 0.1,
+              temperature: phaseTemperature,
+              repeatPenalty: phaseRepeatPenalty,
+              repeatLastN: phaseRepeatLastN,
               maxTokens: execMaxTokens,
               numCtx: requestedP2pCtx,
               phase: params.phase,
@@ -4747,7 +4981,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   model: selectedModel,
                   language,
                   systemOverride: systemPrompt,
-                  temperature: 0.1,
+                  temperature: phaseTemperature,
+                  repeatPenalty: phaseRepeatPenalty,
+                  repeatLastN: phaseRepeatLastN,
                   maxTokens: compactMaxTokens,
                   numCtx: retryCtx,
                   phase: params.phase,
@@ -4766,7 +5002,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               const execModel = resolveLocalBestFitModel(
                 models,
                 get().hardwareSpecs,
-                selectedModel
+                selectedModel,
+                false,
+                execSampling.category
               );
               const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
               return generateCode({
@@ -4775,7 +5013,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ollamaUrl,
                 language,
                 systemOverride: systemPrompt,
-                temperature: 0.1,
+                temperature: phaseTemperature,
+                repeatPenalty: phaseRepeatPenalty,
+                repeatLastN: phaseRepeatLastN,
                 maxTokens: localSafeTokens,
                 numCtx: targetLocalCtx,
                 emitStream: params.emitStream,
@@ -4787,7 +5027,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const execModel = resolveLocalBestFitModel(
           models,
           get().hardwareSpecs,
-          selectedModel
+          selectedModel,
+          false,
+          execSampling.category
         );
         const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
         return generateCode({
@@ -4796,7 +5038,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ollamaUrl,
           language,
           systemOverride: systemPrompt,
-          temperature: 0.1,
+          temperature: phaseTemperature,
+          repeatPenalty: phaseRepeatPenalty,
+          repeatLastN: phaseRepeatLastN,
           maxTokens: localSafeTokens,
           numCtx: targetLocalCtx,
           emitStream: params.emitStream,
@@ -5445,7 +5689,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 model: selectedModel,
                 language,
                 systemOverride: systemPrompt,
-                temperature: 0.1,
+                temperature: execSampling.category === 'book_document' ? 0.35 : 0.1,
+                repeatPenalty: execSampling.repeatPenalty,
+                repeatLastN: execSampling.repeatLastN,
                 maxTokens: 6144,
                 numCtx: adaptiveAuditCtx,
                 phase: 'audit',
@@ -5469,7 +5715,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   ollamaUrl,
                   language,
                   systemOverride: systemPrompt,
-                  temperature: 0.1,
+                  temperature: execSampling.category === 'book_document' ? 0.35 : 0.1,
+                  repeatPenalty: execSampling.repeatPenalty,
+                  repeatLastN: execSampling.repeatLastN,
                   maxTokens: 6144,
                   numCtx: adaptiveAuditCtx,
                   emitStream: true,
@@ -5488,7 +5736,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ollamaUrl,
               language,
               systemOverride: systemPrompt,
-              temperature: 0.1,
+              temperature: execSampling.category === 'book_document' ? 0.35 : 0.1,
+              repeatPenalty: execSampling.repeatPenalty,
+              repeatLastN: execSampling.repeatLastN,
               maxTokens: 6144,
               numCtx: adaptiveAuditCtx,
               emitStream: true,
@@ -5507,13 +5757,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             let auditWrote = false;
             for (const act of auditActions) {
               if (act.type === 'write_file') {
-                await commitWriteToProject(act.path, act.content, nextPendingMap);
-                auditWrote = true;
+                if (await commitWriteToProject(act.path, act.content, nextPendingMap)) {
+                  auditWrote = true;
+                }
               } else if (act.type === 'edit_file') {
                 const patchRes = await resolveSurgicalPatchContent(act.path, act.edits);
                 if (patchRes.ok) {
-                  await commitWriteToProject(act.path, patchRes.nextContent, nextPendingMap);
-                  auditWrote = true;
+                  if (await commitWriteToProject(act.path, patchRes.nextContent, nextPendingMap)) {
+                    auditWrote = true;
+                  }
                 }
               }
             }

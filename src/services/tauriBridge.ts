@@ -261,6 +261,8 @@ export interface GenerateCodeOptions {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   emitStream?: boolean;
   images?: string[];
   onBrowserChunk?: (payload: OllamaStreamPayload) => void;
@@ -277,6 +279,8 @@ export interface ExecuteWorkerTaskOptions {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   images?: string[];
   onChunk?: (payload: WorkerJobChunkPayload) => void;
 }
@@ -329,6 +333,8 @@ export async function executeWorkerTask(
     temperature = 0.2,
     maxTokens = 1024,
     numCtx,
+    repeatPenalty,
+    repeatLastN,
     images,
     onChunk,
   } = options;
@@ -351,6 +357,8 @@ export async function executeWorkerTask(
       temperature,
       maxTokens,
       numCtx: resolvedNumCtx,
+      repeatPenalty: repeatPenalty ?? null,
+      repeatLastN: repeatLastN ?? null,
       images: images && images.length > 0 ? images : null,
       engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
     });
@@ -382,7 +390,8 @@ export async function executeWorkerTask(
       options: {
         temperature,
         top_p: 0.9,
-        repeat_penalty: 1.12,
+        repeat_penalty: repeatPenalty ?? (temperature >= 0.45 ? 1.15 : 1.08),
+        repeat_last_n: repeatLastN ?? (temperature >= 0.45 ? 256 : 128),
         num_ctx: resolvedNumCtx,
         num_predict: maxTokens,
       },
@@ -553,6 +562,8 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     temperature = 0.2,
     maxTokens = 1024,
     numCtx,
+    repeatPenalty,
+    repeatLastN,
     emitStream = true,
     images,
     onBrowserChunk,
@@ -568,6 +579,8 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       temperature,
       maxTokens,
       numCtx: numCtx ?? null,
+      repeatPenalty: repeatPenalty ?? null,
+      repeatLastN: repeatLastN ?? null,
       emitStream,
       images: images && images.length > 0 ? images : null,
       engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
@@ -599,7 +612,8 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       options: {
         temperature,
         top_p: 0.9,
-        repeat_penalty: 1.12,
+        repeat_penalty: repeatPenalty ?? (temperature >= 0.45 ? 1.15 : 1.08),
+        repeat_last_n: repeatLastN ?? (temperature >= 0.45 ? 256 : 128),
         num_ctx: numCtx ?? 4096,
         num_predict: maxTokens,
       },
@@ -743,19 +757,23 @@ export function recommendEngineFallback(specs: HardwareSpecs): EngineRecommendat
         : `${specs.gpuName} · ${specs.ramGb.toFixed(1)} GB RAM`
       : `CPU Only (${specs.cpuCores} core) · ${specs.ramGb.toFixed(1)} GB RAM`;
 
-  let profile: 'pro' | 'balanced' | 'light' = 'light';
+  let profile: 'pro' | 'performance' | 'balanced' | 'light' = 'light';
   let isProNode = false;
 
   if (isAppleSilicon) {
     if (specs.ramGb >= 64) {
       profile = 'pro';
       isProNode = true;
+    } else if (specs.ramGb >= 32) {
+      profile = 'performance';
     } else if (specs.ramGb >= 16) {
       profile = 'balanced';
     }
   } else if (specs.gpuVramGb >= 24 || specs.ramGb >= 64) {
     profile = 'pro';
     isProNode = true;
+  } else if (specs.gpuVramGb >= 12) {
+    profile = 'performance';
   } else if (specs.gpuVramGb >= 8 || (specs.ramGb >= 16 && specs.gpuVramGb > 0)) {
     profile = 'balanced';
   }
@@ -769,6 +787,21 @@ export function recommendEngineFallback(specs: HardwareSpecs): EngineRecommendat
       estimatedSizeGb: 16.0,
       estimatedSizeLabel: '~16 GB',
       tierProfile: 'pro',
+      isProNode,
+      isAppleSilicon,
+      hardwareSummary,
+    };
+  }
+
+  if (profile === 'performance') {
+    return {
+      modelId: 'qwen2.5-coder:14b',
+      displayName: 'Qwen 2.5 Coder:14b',
+      rationaleIt: 'Alta precisione in Agent Mode, patch chirurgiche e ragionamento multi-file interamente in VRAM.',
+      rationaleEn: 'High coding precision for Agent Mode, surgical patches, and multi-file edits inside VRAM.',
+      estimatedSizeGb: 9.0,
+      estimatedSizeLabel: '~9.0 GB',
+      tierProfile: 'performance',
       isProNode,
       isAppleSilicon,
       hardwareSummary,
@@ -791,12 +824,12 @@ export function recommendEngineFallback(specs: HardwareSpecs): EngineRecommendat
   }
 
   return {
-    modelId: 'starcoder2:3b',
-    displayName: 'StarCoder2:3b',
-    rationaleIt: 'Leggero, reattivo e veloce: perfetto per snippet su CPU o RAM ridotta.',
-    rationaleEn: 'Lightweight, fast, and ideal for rapid snippets on CPU or compact RAM.',
-    estimatedSizeGb: 2.0,
-    estimatedSizeLabel: '~2.0 GB',
+    modelId: 'qwen2.5-coder:3b',
+    displayName: 'Qwen 2.5 Coder:3b',
+    rationaleIt: 'Leggero, instruct e reattivo: compatibile con Agent Mode su CPU o RAM ridotta.',
+    rationaleEn: 'Lightweight instruct model: fast and Agent-compatible on CPU or compact RAM.',
+    estimatedSizeGb: 1.9,
+    estimatedSizeLabel: '~1.9 GB',
     tierProfile: 'light',
     isProNode,
     isAppleSilicon,
@@ -852,11 +885,15 @@ export async function installRecommendedModel(options: {
   const displayName =
     targetModel === 'deepseek-coder-v2:16b'
       ? 'DeepSeek-Coder-V2:Lite'
-      : targetModel === 'qwen2.5-coder:7b'
-        ? 'Qwen 2.5 Coder:7b'
-        : targetModel === 'starcoder2:3b'
-          ? 'StarCoder2:3b'
-          : targetModel;
+      : targetModel === 'qwen2.5-coder:14b'
+        ? 'Qwen 2.5 Coder:14b'
+        : targetModel === 'qwen2.5-coder:7b'
+          ? 'Qwen 2.5 Coder:7b'
+          : targetModel === 'qwen2.5-coder:3b'
+            ? 'Qwen 2.5 Coder:3b'
+            : targetModel === 'starcoder2:3b'
+              ? 'StarCoder2:3b'
+              : targetModel;
 
   browserModelInstallAbortController?.abort();
   browserModelInstallAbortController = new AbortController();

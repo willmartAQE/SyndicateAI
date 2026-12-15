@@ -37,9 +37,11 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-    // --- FUNCTION TO GENERATE STATUS ---
+        // --- FUNCTION TO GENERATE STATUS ---
     function generateStatusMessage() {
-      const cutoff = Date.now() - 300000;
+      const cutoff = Date.now() - 300000; // 5 minutes
+
+      // Query 1: Live stats (last 5 minutes)
       const stats = db.prepare(`
         SELECT 
           COUNT(*) as node_count, 
@@ -50,9 +52,13 @@ if (!BOT_TOKEN) {
         FROM nodes WHERE last_heartbeat > ?
       `).get(cutoff);
 
+      // Query 2: Total registered nodes (all time)
+      const totalNodes = db.prepare(`SELECT COUNT(*) as total_registered FROM nodes`).get();
+
       return (
         `<b>🟢 Syndicate AI Daily Network Status</b>\n\n` +
         `🖥️ <b>Live Nodes:</b> ${stats.node_count}\n` +
+        `🌐 <b>Total Registered:</b> ${totalNodes.total_registered}\n` +
         `🟢 <b>Sharing Mode:</b> ${stats.sharing_nodes} active\n` +
         `⚡ <b>Total Power:</b> ${parseFloat(stats.total_tflops).toFixed(2)} TFLOPS\n` +
         `💾 <b>Total VRAM:</b> ${parseFloat(stats.total_vram).toFixed(1)} GB\n` +

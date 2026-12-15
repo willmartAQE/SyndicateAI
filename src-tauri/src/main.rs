@@ -770,6 +770,8 @@ fn build_ollama_generate_body_with_opts(
     include_num_gpu: bool,
     disable_thinking: bool,
     keep_alive: serde_json::Value,
+    repeat_penalty_override: Option<f64>,
+    repeat_last_n_override: Option<u32>,
 ) -> serde_json::Value {
     let ram_gb = system_ram_gb();
     let num_gpu = if include_num_gpu {
@@ -779,11 +781,25 @@ fn build_ollama_generate_body_with_opts(
         None
     };
 
-    let repeat_penalty = if temperature <= 0.15 { 1.02 } else { 1.05 };
+    let repeat_penalty = repeat_penalty_override
+        .filter(|v| v.is_finite() && *v >= 1.0 && *v <= 1.5)
+        .unwrap_or_else(|| {
+            if temperature <= 0.15 {
+                1.07
+            } else if temperature >= 0.45 {
+                1.15
+            } else {
+                1.10
+            }
+        });
+    let repeat_last_n = repeat_last_n_override
+        .map(|v| v.clamp(32, 512))
+        .unwrap_or_else(|| if temperature >= 0.45 { 256 } else { 128 });
     let mut options = serde_json::json!({
         "temperature": temperature,
         "top_p": 0.9,
         "repeat_penalty": repeat_penalty,
+        "repeat_last_n": repeat_last_n,
         "num_ctx": num_ctx,
         "num_predict": max_tokens
     });
@@ -838,6 +854,8 @@ fn build_ollama_generate_body(
         false,
         true,
         serde_json::json!("10m"),
+        None,
+        None,
     )
 }
 
@@ -861,6 +879,8 @@ fn build_ollama_worker_generate_body(
         false,
         true,
         recommended_ollama_keep_alive(system_ram_gb()),
+        None,
+        None,
     )
 }
 
@@ -1832,6 +1852,8 @@ async fn generate_code(
     temperature: Option<f64>,
     max_tokens: Option<u32>,
     num_ctx: Option<u32>,
+    repeat_penalty: Option<f64>,
+    repeat_last_n: Option<u32>,
     emit_stream: Option<bool>,
     images: Option<Vec<String>>,
     engine_api_key: Option<String>,
@@ -1880,7 +1902,7 @@ async fn generate_code(
             images.as_deref(),
         )
     } else {
-        build_ollama_generate_body(
+        build_ollama_generate_body_with_opts(
             &target_model,
             &prompt,
             &system_prompt,
@@ -1888,6 +1910,11 @@ async fn generate_code(
             resolved_max_tokens,
             resolved_num_ctx,
             images.as_deref(),
+            false,
+            true,
+            serde_json::json!("10m"),
+            repeat_penalty,
+            repeat_last_n,
         )
     };
 
@@ -2129,6 +2156,8 @@ async fn execute_worker_task(
     temperature: Option<f64>,
     max_tokens: Option<u32>,
     num_ctx: Option<u32>,
+    repeat_penalty: Option<f64>,
+    repeat_last_n: Option<u32>,
     images: Option<Vec<String>>,
     engine_api_key: Option<String>,
 ) -> Result<WorkerJobResult, String> {
@@ -2196,7 +2225,7 @@ async fn execute_worker_task(
             images.as_deref(),
         )
     } else {
-        build_ollama_worker_generate_body(
+        build_ollama_generate_body_with_opts(
             &target_model,
             &prompt,
             &system_prompt,
@@ -2204,6 +2233,11 @@ async fn execute_worker_task(
             resolved_max_tokens,
             resolved_worker_ctx,
             images.as_deref(),
+            false,
+            true,
+            recommended_ollama_keep_alive(system_ram_gb()),
+            repeat_penalty,
+            repeat_last_n,
         )
     };
 
@@ -2248,6 +2282,8 @@ async fn execute_worker_task(
                 false,
                 !lower_err.contains("think"),
                 recommended_ollama_keep_alive(system_ram_gb()),
+                repeat_penalty,
+                repeat_last_n,
             );
             let retry_resp = state
                 .http_client
@@ -4250,7 +4286,9 @@ async fn save_code_file(
 fn display_name_for_model(model_id: &str) -> String {
     match model_id {
         "deepseek-coder-v2:16b" => "DeepSeek-Coder-V2:Lite".to_string(),
+        "qwen2.5-coder:14b" => "Qwen 2.5 Coder:14b".to_string(),
         "qwen2.5-coder:7b" => "Qwen 2.5 Coder:7b".to_string(),
+        "qwen2.5-coder:3b" => "Qwen 2.5 Coder:3b".to_string(),
         "starcoder2:3b" => "StarCoder2:3b".to_string(),
         other => other.to_string(),
     }
@@ -4294,6 +4332,8 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
     let (profile, is_pro_node) = if is_apple_silicon {
         if specs.ram_gb >= 64.0 {
             ("pro", true)
+        } else if specs.ram_gb >= 32.0 {
+            ("performance", false)
         } else if specs.ram_gb >= 16.0 {
             ("balanced", false)
         } else {
@@ -4301,6 +4341,8 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
         }
     } else if specs.gpu_vram_gb >= 24.0 || specs.ram_gb >= 64.0 {
         ("pro", true)
+    } else if specs.gpu_vram_gb >= 12.0 {
+        ("performance", false)
     } else if specs.gpu_vram_gb >= 8.0 || (specs.ram_gb >= 16.0 && specs.gpu_vram_gb > 0.0) {
         ("balanced", false)
     } else {
@@ -4322,6 +4364,20 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             is_apple_silicon,
             hardware_summary,
         },
+        "performance" => EngineRecommendation {
+            model_id: "qwen2.5-coder:14b".to_string(),
+            display_name: "Qwen 2.5 Coder:14b".to_string(),
+            rationale_it: "Alta precisione in Agent Mode, patch chirurgiche e ragionamento multi-file interamente in VRAM."
+                .to_string(),
+            rationale_en: "High coding precision for Agent Mode, surgical patches, and multi-file edits inside VRAM."
+                .to_string(),
+            estimated_size_gb: 9.0,
+            estimated_size_label: "~9.0 GB".to_string(),
+            tier_profile: "performance".to_string(),
+            is_pro_node,
+            is_apple_silicon,
+            hardware_summary,
+        },
         "balanced" => EngineRecommendation {
             model_id: "qwen2.5-coder:7b".to_string(),
             display_name: "Qwen 2.5 Coder:7b".to_string(),
@@ -4337,14 +4393,14 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             hardware_summary,
         },
         _ => EngineRecommendation {
-            model_id: "starcoder2:3b".to_string(),
-            display_name: "StarCoder2:3b".to_string(),
-            rationale_it: "Leggero, reattivo e veloce: perfetto per snippet su CPU o RAM ridotta."
+            model_id: "qwen2.5-coder:3b".to_string(),
+            display_name: "Qwen 2.5 Coder:3b".to_string(),
+            rationale_it: "Leggero, instruct e reattivo: compatibile con Agent Mode su CPU o RAM ridotta."
                 .to_string(),
-            rationale_en: "Lightweight, fast, and ideal for rapid snippets on CPU or compact RAM."
+            rationale_en: "Lightweight instruct model: fast and Agent-compatible on CPU or compact RAM."
                 .to_string(),
-            estimated_size_gb: 2.0,
-            estimated_size_label: "~2.0 GB".to_string(),
+            estimated_size_gb: 1.9,
+            estimated_size_label: "~1.9 GB".to_string(),
             tier_profile: "light".to_string(),
             is_pro_node,
             is_apple_silicon,
@@ -4706,6 +4762,38 @@ mod tests {
     }
 
     #[test]
+    fn prioritizes_unified_ram_on_apple_silicon_32gb() {
+        let specs = mock_specs(
+            "Darwin 15.1",
+            "Apple M3 Pro",
+            32.0,
+            Some("Apple M3 Pro"),
+            24.0,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "qwen2.5-coder:14b");
+        assert_eq!(rec.display_name, "Qwen 2.5 Coder:14b");
+        assert_eq!(rec.tier_profile, "performance");
+        assert!(!rec.is_pro_node);
+        assert!(rec.is_apple_silicon);
+    }
+
+    #[test]
+    fn recommends_qwen_14b_for_12gb_vram_gpu() {
+        let specs = mock_specs(
+            "Windows 11",
+            "Intel Core i7-13700K",
+            32.0,
+            Some("NVIDIA GeForce RTX 4070"),
+            12.0,
+        );
+        let rec = recommend_engine(&specs);
+        assert_eq!(rec.model_id, "qwen2.5-coder:14b");
+        assert_eq!(rec.tier_profile, "performance");
+        assert!(!rec.is_pro_node);
+    }
+
+    #[test]
     fn recommends_qwen_7b_for_8gb_dedicated_gpu() {
         let specs = mock_specs(
             "Windows 11",
@@ -4720,15 +4808,15 @@ mod tests {
     }
 
     #[test]
-    fn recommends_starcoder2_3b_for_cpu_only_or_low_ram() {
+    fn recommends_qwen_3b_for_cpu_only_or_low_ram() {
         let cpu_only_16 = mock_specs("Linux 6.6", "Intel Core i5", 16.0, None, 0.0);
         let rec_cpu = recommend_engine(&cpu_only_16);
-        assert_eq!(rec_cpu.model_id, "starcoder2:3b");
-        assert_eq!(rec_cpu.display_name, "StarCoder2:3b");
+        assert_eq!(rec_cpu.model_id, "qwen2.5-coder:3b");
+        assert_eq!(rec_cpu.display_name, "Qwen 2.5 Coder:3b");
 
         let low_ram_mac = mock_specs("Darwin 14.5", "Apple M1", 8.0, Some("Apple M1"), 6.0);
         let rec_mac = recommend_engine(&low_ram_mac);
-        assert_eq!(rec_mac.model_id, "starcoder2:3b");
+        assert_eq!(rec_mac.model_id, "qwen2.5-coder:3b");
         assert!(rec_mac.is_apple_silicon);
     }
 
@@ -4879,6 +4967,25 @@ mod tests {
         assert_eq!(body.get("think"), Some(&serde_json::json!(false)));
         assert_eq!(body.get("keep_alive"), Some(&serde_json::json!("10m")));
         assert!(body.get("images").is_none());
+        assert_eq!(body["options"]["repeat_penalty"], serde_json::json!(1.1));
+        assert_eq!(body["options"]["repeat_last_n"], serde_json::json!(128));
+
+        let prose_body = build_ollama_generate_body_with_opts(
+            "qwen2.5:7b",
+            "Scrivi capitolo 1",
+            "System prompt",
+            0.62,
+            2048,
+            4096,
+            None,
+            false,
+            true,
+            serde_json::json!("10m"),
+            Some(1.16),
+            Some(256),
+        );
+        assert_eq!(prose_body["options"]["repeat_penalty"], serde_json::json!(1.16));
+        assert_eq!(prose_body["options"]["repeat_last_n"], serde_json::json!(256));
 
         let worker_body = build_ollama_worker_generate_body(
             "qwen3.5:4b",

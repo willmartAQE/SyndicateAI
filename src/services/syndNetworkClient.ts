@@ -177,6 +177,8 @@ export interface DispatchRemoteTaskOptions {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   excludeNodeIds?: string[];
   modelStrategy?: 'exact' | 'best-fit';
@@ -287,6 +289,8 @@ interface SealedTaskPayload {
   temperature?: number;
   maxTokens?: number;
   numCtx?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   images?: string[];
 }
 
@@ -699,6 +703,8 @@ class SyndNetworkClient {
       temperature: options.temperature,
       maxTokens: options.maxTokens,
       numCtx: options.numCtx,
+      ...(options.repeatPenalty !== undefined ? { repeatPenalty: options.repeatPenalty } : {}),
+      ...(options.repeatLastN !== undefined ? { repeatLastN: options.repeatLastN } : {}),
       ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
     };
 
@@ -1750,6 +1756,10 @@ class SyndNetworkClient {
       typeof msg.temperature === 'number' ? msg.temperature : undefined;
     let maxTokens = typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined;
     let numCtx = typeof msg.numCtx === 'number' ? msg.numCtx : undefined;
+    let repeatPenalty =
+      typeof msg.repeatPenalty === 'number' ? msg.repeatPenalty : undefined;
+    let repeatLastN =
+      typeof msg.repeatLastN === 'number' ? msg.repeatLastN : undefined;
     let images = Array.isArray(msg.images)
       ? msg.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
       : undefined;
@@ -1785,6 +1795,8 @@ class SyndNetworkClient {
         temperature = decrypted.temperature;
         maxTokens = decrypted.maxTokens;
         numCtx = decrypted.numCtx;
+        repeatPenalty = decrypted.repeatPenalty;
+        repeatLastN = decrypted.repeatLastN;
         images = Array.isArray(decrypted.images)
           ? decrypted.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
           : undefined;
@@ -1830,6 +1842,8 @@ class SyndNetworkClient {
         temperature,
         maxTokens,
         numCtx,
+        repeatPenalty,
+        repeatLastN,
         images,
         onChunk: (chunk) => {
           // Modalita' Web Preview: i chunk arrivano dal callback invece che dall'evento Tauri

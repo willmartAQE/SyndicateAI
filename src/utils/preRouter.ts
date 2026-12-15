@@ -1,4 +1,5 @@
 import { AgentActionPlan, DeepLoopLevel } from '../types';
+import { isBookPdfAssemblyRequest } from './agentPrompt';
 import {
   isExplicitCodeGenerationRequest,
   isPureGreetingPrompt,
@@ -19,6 +20,19 @@ export type PreRouteChoice =
 
 export type RagBudget = 'none' | 'light' | 'full';
 export type PreferredModelTier = 'fast_local' | 'balanced' | 'reasoning_heavy';
+export type TaskCategory =
+  | 'book_document'
+  | 'coding'
+  | 'analysis'
+  | 'conversation'
+  | 'greeting';
+
+export interface TaskSamplingProfile {
+  category: TaskCategory;
+  temperature: number;
+  repeatPenalty: number;
+  repeatLastN: number;
+}
 
 export interface PreRouteNoulScores {
   /** Probabilità [0..1] che il messaggio sia solo un saluto / ringraziamento conversazionale. */
@@ -70,6 +84,8 @@ export interface PreRouteDecision {
   semanticFallbackChoice?: PreRouteChoice;
   ragBudget: RagBudget;
   preferredModelTier: PreferredModelTier;
+  taskCategory: TaskCategory;
+  samplingProfile: TaskSamplingProfile;
   recommendedNumCtx: number;
   recommendedMaxTokens: number;
   recommendedMaxPasses: number;
@@ -347,6 +363,70 @@ function resolveUncertainIntentSemantically(
  * 2) assegna un punteggio ordinale di complessità (Score 1..3);
  * 3) restituisce budget RAG, numCtx, maxTokens, classe modello e protezioni conservative.
  */
+const BOOK_OR_PROSE_INTENT_RE =
+  /\b(?:libro|book|capitol[oi]|chapter|chapters|manuale|manual|romanzo|racconto|storia|saggio|ebook|prefazione|introduzione|scaletta|outline|narrative|prose|story|essay)\b/i;
+
+const WEB_APP_CLUE_RE =
+  /\b(?:html|css|sito\s*web|website|webpage|web\s*app|react|vue|tailwind|frontend|api|endpoint|server|database|typescript|javascript|python|rust)\b/i;
+
+const SAMPLING_PROFILES: Record<TaskCategory, Omit<TaskSamplingProfile, 'category'>> = {
+  book_document: { temperature: 0.62, repeatPenalty: 1.16, repeatLastN: 256 },
+  coding: { temperature: 0.12, repeatPenalty: 1.07, repeatLastN: 128 },
+  analysis: { temperature: 0.28, repeatPenalty: 1.1, repeatLastN: 192 },
+  conversation: { temperature: 0.5, repeatPenalty: 1.12, repeatLastN: 192 },
+  greeting: { temperature: 0.4, repeatPenalty: 1.08, repeatLastN: 64 },
+};
+
+export function resolveTaskSamplingProfile(params: {
+  prompt: string;
+  choice: PreRouteChoice;
+  shouldGenerateCode: boolean;
+  isReadOnlyInquiry: boolean;
+  preferSurgicalPatch?: boolean;
+}): TaskSamplingProfile {
+  const { prompt, choice, shouldGenerateCode, isReadOnlyInquiry, preferSurgicalPatch } = params;
+  const trimmed = prompt.trim();
+
+  if (choice === 'pure_greeting') {
+    return { category: 'greeting', ...SAMPLING_PROFILES.greeting };
+  }
+
+  const isPdfBuild = isBookPdfAssemblyRequest(trimmed);
+  if (isPdfBuild) {
+    return {
+      category: 'coding',
+      temperature: 0.1,
+      repeatPenalty: SAMPLING_PROFILES.coding.repeatPenalty,
+      repeatLastN: SAMPLING_PROFILES.coding.repeatLastN,
+    };
+  }
+
+  const isBookProse =
+    !isReadOnlyInquiry &&
+    BOOK_OR_PROSE_INTENT_RE.test(trimmed) &&
+    !WEB_APP_CLUE_RE.test(trimmed) &&
+    !CODE_SYNTAX_CLUE_RE.test(trimmed);
+
+  if (isBookProse) {
+    return { category: 'book_document', ...SAMPLING_PROFILES.book_document };
+  }
+
+  if (choice === 'read_only_inquiry' || choice === 'web_lookup_analysis' || isReadOnlyInquiry) {
+    return { category: 'analysis', ...SAMPLING_PROFILES.analysis };
+  }
+
+  if (shouldGenerateCode || choice === 'project_modification' || choice === 'code_generation') {
+    return {
+      category: 'coding',
+      temperature: preferSurgicalPatch ? 0.1 : SAMPLING_PROFILES.coding.temperature,
+      repeatPenalty: SAMPLING_PROFILES.coding.repeatPenalty,
+      repeatLastN: SAMPLING_PROFILES.coding.repeatLastN,
+    };
+  }
+
+  return { category: 'conversation', ...SAMPLING_PROFILES.conversation };
+}
+
 export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
   const trimmed = input.prompt.trim();
   const hasAttachments = Boolean(input.hasAttachments || input.hasImages);
@@ -390,6 +470,7 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
 
   let codeScore = 0.08 + cal.codeGeneration;
   if (explicitCodeReq) codeScore += 0.68;
+  if (isBookPdfAssemblyRequest(trimmed)) codeScore += 0.45;
   if (hasCodeClues) codeScore += 0.22;
   if (hasAttachments && !isAnalyticalQuestion) codeScore += 0.14;
   if (mode === 'agent' && !pureGreeting) codeScore += 0.12;
@@ -600,6 +681,15 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
     !isUncertain &&
     noul.destructiveOrBulkAction < ACTION_THRESHOLDS.destructiveOrBulkAction;
 
+  const samplingProfile = resolveTaskSamplingProfile({
+    prompt: trimmed,
+    choice,
+    shouldGenerateCode: resolvedShouldGenerateCode,
+    isReadOnlyInquiry: resolvedIsReadOnlyInquiry,
+    preferSurgicalPatch: resolvedPreferSurgicalPatch,
+  });
+  const taskCategory = samplingProfile.category;
+
   const recommendedMaxPasses =
     !resolvedShouldGenerateCode || complexityScore === 1 || deepLoopLevel === 'off'
       ? 1
@@ -631,6 +721,8 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
     semanticFallbackChoice,
     ragBudget,
     preferredModelTier,
+    taskCategory,
+    samplingProfile,
     recommendedNumCtx,
     recommendedMaxTokens,
     recommendedMaxPasses,

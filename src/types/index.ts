@@ -68,7 +68,7 @@ export interface EngineRecommendation {
   rationaleEn: string;
   estimatedSizeGb: number;
   estimatedSizeLabel: string;
-  tierProfile: 'pro' | 'balanced' | 'light' | string;
+  tierProfile: 'pro' | 'performance' | 'balanced' | 'light' | string;
   isProNode: boolean;
   isAppleSilicon: boolean;
   hardwareSummary: string;

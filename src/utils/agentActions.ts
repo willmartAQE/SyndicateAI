@@ -1015,3 +1015,130 @@ export function validateFrontendProjectIntegrity(
 
   return Array.from(new Set(issues));
 }
+
+export interface ReviewFinding {
+  severity: 'critical' | 'warning';
+  message: string;
+}
+
+const KNOWN_SECRET_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
+  { label: 'OpenAI/API key (sk-*)', pattern: /\bsk-[a-zA-Z0-9]{20,}/ },
+  { label: 'GitHub PAT (ghp_*)', pattern: /\bghp_[a-zA-Z0-9]{36}\b/ },
+  { label: 'Google API key (AIza*)', pattern: /\bAIza[a-zA-Z0-9_-]{35}\b/ },
+  { label: 'AWS Access Key (AKIA*)', pattern: /\bAKIA[A-Z0-9]{16}\b/ },
+];
+
+const GENERIC_SECRET_ASSIGN_RE =
+  /\b(api[_-]?key|secret|password|token)\s*[:=]\s*(['"])([^'"\n]{16,})\2/gi;
+
+function isPlaceholderSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) return true;
+  if (
+    lower.includes('placeholder') ||
+    lower.includes('changeme') ||
+    lower.includes('replace-me') ||
+    lower.includes('replace_me') ||
+    lower.includes('example') ||
+    lower.includes('sample') ||
+    lower.includes('dummy') ||
+    lower.startsWith('your-') ||
+    lower.startsWith('your_') ||
+    lower.includes('your-key') ||
+    lower.includes('your_key') ||
+    lower.includes('your-token') ||
+    lower.includes('your_token') ||
+    lower.includes('insert_') ||
+    lower.includes('enter_') ||
+    /^(?:xxx+|test[-_]|demo[-_]|fake[-_])/.test(lower)
+  ) {
+    return true;
+  }
+  if (/^(.)\1+$/.test(trimmed) || /^[*•.-]+$/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Esegue una verifica statica deterministica (zero LLM token cost) sul contenuto
+ * generato prima di scriverlo su disco o proporre il diff.
+ */
+export function reviewStaticContent(content: string): ReviewFinding[] {
+  if (!content || !content.trim()) return [];
+
+  const findings: ReviewFinding[] = [];
+  let secretDetected = false;
+
+  for (const { label, pattern } of KNOWN_SECRET_PATTERNS) {
+    if (pattern.test(content)) {
+      findings.push({
+        severity: 'critical',
+        message: `Possible hardcoded secret detected (${label}). Move credentials to environment variables.`,
+      });
+      secretDetected = true;
+      break;
+    }
+  }
+
+  if (!secretDetected) {
+    GENERIC_SECRET_ASSIGN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = GENERIC_SECRET_ASSIGN_RE.exec(content)) !== null) {
+      const candidate = match[3] || '';
+      if (!isPlaceholderSecretValue(candidate)) {
+        findings.push({
+          severity: 'critical',
+          message: `Possible hardcoded ${match[1]} literal detected. Use environment variables instead of literal secrets.`,
+        });
+        break;
+      }
+    }
+  }
+
+  if (/\basync\s+(?:function\b|\()/.test(content) && !/try\s*\{|\.catch\s*\(/.test(content)) {
+    findings.push({
+      severity: 'warning',
+      message: 'Async function/callback without try/catch or .catch() error handling.',
+    });
+  }
+
+  const repeatedLine = detectDegenerateTextRepetition(content);
+  if (repeatedLine) {
+    findings.push({
+      severity: 'critical',
+      message: `Degenerate repetition loop detected (paragraph repeated ${repeatedLine.count} times). Regenerating with higher sampling diversity.`,
+    });
+  }
+
+  return findings;
+}
+
+function isLikelyCodeOrMarkupLine(trimmed: string): boolean {
+  if (/^(?:import|export|const|let|var|return|if|else|for|while|switch|case|break|continue|type|interface|class|def|fn|pub|use|#|\/\/|\/\*|\*|<|\{|\}|\[|\]|\|)/.test(trimmed)) {
+    return true;
+  }
+  return /[;{}]$/.test(trimmed) && !/[.!?]$/.test(trimmed);
+}
+
+function detectDegenerateTextRepetition(
+  content: string
+): { line: string; count: number } | null {
+  const counts = new Map<string, number>();
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length < 45 || !/\s/.test(trimmed)) continue;
+    if (isLikelyCodeOrMarkupLine(trimmed)) continue;
+    const normalized = trimmed.replace(/\s+/g, ' ').toLowerCase();
+    const next = (counts.get(normalized) || 0) + 1;
+    counts.set(normalized, next);
+    if (next >= 4) {
+      return { line: trimmed.slice(0, 80), count: next };
+    }
+  }
+  return null;
+}

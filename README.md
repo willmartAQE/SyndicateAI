@@ -28,7 +28,7 @@ npx syndicate-ai
 
 ## Install
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.56`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.57`**).
 
 ### 1. Prebuilt Desktop App (Recommended)
 
@@ -80,7 +80,8 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 
 | Capability | What it does | Source |
 | :--- | :--- | :--- |
-| **SystemOne Pre-Router** | `< 0.1ms` local intent & complexity router (`read_only_inquiry`, surgical patch enforcement, context budget) | [`src/utils/preRouter.ts`](./src/utils/preRouter.ts) |
+| **SystemOne Pre-Router** | `< 0.1ms` local intent, task-adaptive sampling (`temperature`/`repeat_penalty`), model advisor & context budget router | [`src/utils/preRouter.ts`](./src/utils/preRouter.ts) |
+| **Static Pre-Commit Review** | Zero-token guard blocking leaked API secrets and repetitive prose loops before disk writes | [`src/utils/agentActions.ts`](./src/utils/agentActions.ts) |
 | **State-Signature Loop Guard** | Dual-lane FNV-1a hashing (`< 0.05ms`) stops infinite retry / `A -> B -> A` oscillation loops | [`src/utils/agentContextGuard.ts`](./src/utils/agentContextGuard.ts) |
 | **Sandboxed FS & Commands** | Blocks `.env*`, `.git`, `.ssh`, `*.pem`, `*.key` + shell metacharacters with 1-click Git checkpoints | [`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs) |
 | **Local Semantic RAG** | Incremental embedding + BM25 code search (`< 10ms`) stored strictly on disk | [`src-tauri/src/rag.rs`](./src-tauri/src/rag.rs) |

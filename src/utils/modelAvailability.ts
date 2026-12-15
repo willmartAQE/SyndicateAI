@@ -4,6 +4,7 @@ import {
   NodeTier,
   OllamaModel,
 } from '../types';
+import type { TaskCategory } from './preRouter';
 
 export interface ModelAvailabilityOption {
   name: string;
@@ -244,6 +245,8 @@ function scoreCodingFamily(modelName: string): number {
     lower.includes('phi')
   ) {
     score = 68;
+  } else if (lower.includes('yi')) {
+    score = 46;
   } else if (lower.includes('starcoder')) {
     score = 35; // Base FIM completion fallback solo se non esistono modelli instruct
   }
@@ -251,19 +254,56 @@ function scoreCodingFamily(modelName: string): number {
   return score;
 }
 
-/**
- * Seleziona il modello coding migliore che entra nelle risorse VRAM/RAM locali senza offload pesante.
- */
-export function resolveBestFitModelForHardware(params: {
-  installedModels: string[];
-  gpuVramGb: number;
-  ramGb?: number;
-  preferredModel?: string;
-}): string | null {
-  const { installedModels, gpuVramGb, ramGb = 0, preferredModel } = params;
-  const unique = Array.from(new Set(installedModels.map((m) => m.trim()).filter(Boolean)));
-  if (unique.length === 0) return null;
+export function scoreModelForTask(modelName: string, taskCategory: TaskCategory): number {
+  if (taskCategory === 'coding') {
+    return scoreCodingFamily(modelName);
+  }
+  const lower = modelName.trim().toLowerCase();
+  if (isFimCompletionOnlyModel(lower)) {
+    return 15;
+  }
 
+  let score = 55;
+  if (taskCategory === 'book_document' || taskCategory === 'conversation') {
+    if (lower.includes('mistral-nemo') || lower.includes('gemma3') || lower.includes('gemma2')) {
+      score = 98;
+    } else if (
+      (lower.includes('qwen2.5') || lower.includes('qwen3')) &&
+      !lower.includes('coder')
+    ) {
+      score = 94;
+    } else if (lower.includes('llama3.3') || lower.includes('llama3.1') || lower.includes('llama3.2')) {
+      score = 90;
+    } else if (lower.includes('qwen2.5-coder') || lower.includes('qwen3-coder')) {
+      score = 74;
+    } else if (lower.includes('mistral') || lower.includes('llama')) {
+      score = 80;
+    } else if (lower.includes('yi')) {
+      score = 45;
+    }
+  } else if (taskCategory === 'analysis') {
+    if (lower.includes('deepseek-r1') || lower.includes('qwen3.5') || lower.includes('qwen3')) {
+      score = 96;
+    } else if (lower.includes('qwen2.5-coder') || lower.includes('mistral-nemo')) {
+      score = 90;
+    } else if (lower.includes('qwen2.5') || lower.includes('llama3') || lower.includes('gemma')) {
+      score = 84;
+    } else if (lower.includes('yi')) {
+      score = 48;
+    }
+  } else {
+    score = isCompactVramModel(lower) ? 85 : 70;
+  }
+
+  const paramsB = extractModelParamBillions(lower);
+  if (taskCategory === 'book_document' || taskCategory === 'analysis') {
+    if (paramsB >= 7 && paramsB <= 34) score += 6;
+    else if (paramsB < 3) score -= 12;
+  }
+  return score;
+}
+
+function resolveMaxSafeParams(gpuVramGb: number, ramGb: number): number {
   let maxSafeParams =
     gpuVramGb >= 64
       ? 74
@@ -284,6 +324,118 @@ export function resolveBestFitModelForHardware(params: {
   } else if (ramGb >= 16 && (gpuVramGb >= 4 || gpuVramGb === 0)) {
     maxSafeParams = Math.max(maxSafeParams, 8.5);
   }
+  return maxSafeParams;
+}
+
+/**
+ * Seleziona il modello migliore tra quelli disponibili per uno specifico task senza forzare cambi silenziosi
+ * quando l'utente ha già scelto un modello compatibile, ma consigliandolo se il divario qualitativo è netto.
+ */
+export function recommendBestAvailableModelForTask(params: {
+  taskCategory: TaskCategory;
+  installedModels: string[];
+  remoteModels?: string[];
+  selectedModel: string;
+  gpuVramGb?: number;
+  ramGb?: number;
+  allowRemote?: boolean;
+}): {
+  recommendedModel: string | null;
+  source: 'local' | 'network' | null;
+  scoreGain: number;
+} {
+  const {
+    taskCategory,
+    installedModels,
+    remoteModels = [],
+    selectedModel,
+    gpuVramGb = 0,
+    ramGb = 0,
+    allowRemote = false,
+  } = params;
+
+  const localPool = Array.from(
+    new Set(installedModels.map((m) => m.trim()).filter(Boolean))
+  ).filter((m) => !isFimCompletionOnlyModel(m));
+  const remotePool = allowRemote
+    ? Array.from(new Set(remoteModels.map((m) => m.trim()).filter(Boolean))).filter(
+        (m) => !isFimCompletionOnlyModel(m)
+      )
+    : [];
+
+  const maxSafeParams = resolveMaxSafeParams(gpuVramGb, ramGb);
+  const localSafe = localPool.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
+  const effectiveLocal = localSafe.length > 0 ? localSafe : localPool;
+
+  const candidates: Array<{ model: string; source: 'local' | 'network'; score: number; paramsB: number }> = [
+    ...effectiveLocal.map((m) => ({
+      model: m,
+      source: 'local' as const,
+      score: scoreModelForTask(m, taskCategory),
+      paramsB: extractModelParamBillions(m),
+    })),
+    ...remotePool
+      .filter((m) => !effectiveLocal.some((lm) => modelNameMatches(lm, m)))
+      .map((m) => ({
+        model: m,
+        source: 'network' as const,
+        score: scoreModelForTask(m, taskCategory),
+        paramsB: extractModelParamBillions(m),
+      })),
+  ];
+
+  if (candidates.length === 0) {
+    return { recommendedModel: null, source: null, scoreGain: 0 };
+  }
+
+  candidates.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (a.source === b.source ? b.paramsB - a.paramsB : a.source === 'local' ? -1 : 1)
+  );
+  const best = candidates[0];
+  if (!best || modelNameMatches(best.model, selectedModel)) {
+    return { recommendedModel: null, source: null, scoreGain: 0 };
+  }
+
+  const currentScore = scoreModelForTask(selectedModel, taskCategory);
+  const scoreGain = best.score - currentScore;
+  const selectedIsMissingEverywhere =
+    !localPool.some((m) => modelNameMatches(m, selectedModel)) &&
+    !remotePool.some((m) => modelNameMatches(m, selectedModel));
+
+  if (selectedIsMissingEverywhere || scoreGain >= 15) {
+    return {
+      recommendedModel: best.model,
+      source: best.source,
+      scoreGain,
+    };
+  }
+
+  return { recommendedModel: null, source: null, scoreGain: 0 };
+}
+
+/**
+ * Seleziona il modello coding migliore che entra nelle risorse VRAM/RAM locali senza offload pesante.
+ */
+export function resolveBestFitModelForHardware(params: {
+  installedModels: string[];
+  gpuVramGb: number;
+  ramGb?: number;
+  preferredModel?: string;
+  taskCategory?: TaskCategory;
+}): string | null {
+  const {
+    installedModels,
+    gpuVramGb,
+    ramGb = 0,
+    preferredModel,
+    taskCategory = 'coding',
+  } = params;
+  const unique = Array.from(new Set(installedModels.map((m) => m.trim()).filter(Boolean)));
+  if (unique.length === 0) return null;
+
+  const maxSafeParams = resolveMaxSafeParams(gpuVramGb, ramGb);
 
   const usable =
     preferredModel && isFimCompletionOnlyModel(preferredModel)
@@ -303,7 +455,8 @@ export function resolveBestFitModelForHardware(params: {
 
   return (
     [...pool].sort((a, b) => {
-      const famDiff = scoreCodingFamily(b) - scoreCodingFamily(a);
+      const famDiff =
+        scoreModelForTask(b, taskCategory) - scoreModelForTask(a, taskCategory);
       if (famDiff !== 0) return famDiff;
       const pa = extractModelParamBillions(a);
       const pb = extractModelParamBillions(b);
