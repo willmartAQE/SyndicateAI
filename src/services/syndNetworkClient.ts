@@ -19,6 +19,8 @@ import {
   getOrCreateWorkerE2eKeyPair,
   isE2eCryptoAvailable,
 } from '../utils/e2eCrypto';
+import { formatRedactionNotice, Redaction, redactSensitive } from '../utils/memoryDefense';
+import { recordDebugLog } from '../utils/debugLogger';
 import {
   cancelTrainingJob,
   cancelWorkerJob,
@@ -692,10 +694,23 @@ class SyndNetworkClient {
 
     const useE2e = isE2eCryptoAvailable();
     const e2eKeyPair = useE2e ? await generateEphemeralE2eKeyPair() : undefined;
-    const cleanPrompt = sanitizeUtf16ForJson(options.prompt);
-    const cleanSystemOverride = options.systemOverride
-      ? sanitizeUtf16ForJson(options.systemOverride)
-      : options.systemOverride;
+    const promptRedaction = redactSensitive(sanitizeUtf16ForJson(options.prompt));
+    const cleanPrompt = promptRedaction.redacted;
+    const sysRedaction = options.systemOverride
+      ? redactSensitive(sanitizeUtf16ForJson(options.systemOverride))
+      : null;
+    const cleanSystemOverride = sysRedaction ? sysRedaction.redacted : options.systemOverride;
+    const allRedactions: Redaction[] = [
+      ...promptRedaction.findings,
+      ...(sysRedaction?.findings ?? []),
+    ];
+    if (allRedactions.length > 0) {
+      recordDebugLog({
+        level: 'warn',
+        source: 'MemoryDefense',
+        message: `${formatRedactionNotice(allRedactions)} before P2P task dispatch`,
+      });
+    }
     const sealedPayload: SealedTaskPayload = {
       prompt: cleanPrompt,
       language: options.language,
@@ -746,10 +761,10 @@ class SyndNetworkClient {
               sessionId: options.sessionId,
               requesterNodeId: options.requesterNodeId,
               authToken: options.authToken ?? this.capabilities.authToken ?? undefined,
-              prompt: options.prompt,
+              prompt: cleanPrompt,
               model: options.model,
               language: options.language,
-              systemOverride: options.systemOverride,
+              systemOverride: cleanSystemOverride,
               temperature: options.temperature,
               maxTokens: options.maxTokens,
               numCtx: options.numCtx,
@@ -788,19 +803,39 @@ class SyndNetworkClient {
 
     const wireSubtasks: Array<Record<string, unknown> | SwarmSubtaskInput> = [];
     for (const sub of options.subtasks) {
+      const promptRes = redactSensitive(sanitizeUtf16ForJson(sub.prompt));
+      const sysRes = sub.systemOverride
+        ? redactSensitive(sanitizeUtf16ForJson(sub.systemOverride))
+        : null;
+      const swarmRedactions = [
+        ...promptRes.findings,
+        ...(sysRes?.findings ?? []),
+      ];
+      if (swarmRedactions.length > 0) {
+        recordDebugLog({
+          level: 'warn',
+          source: 'MemoryDefense',
+          message: `${formatRedactionNotice(swarmRedactions)} before Swarm subtask ${sub.subtaskId}`,
+        });
+      }
+      const cleanSub: SwarmSubtaskInput = {
+        ...sub,
+        prompt: promptRes.redacted,
+        ...(sysRes ? { systemOverride: sysRes.redacted } : {}),
+      };
       const e2eKeyPair = useE2e ? await generateEphemeralE2eKeyPair() : undefined;
-      subtaskMap.set(sub.subtaskId, { input: sub, e2eKeyPair });
+      subtaskMap.set(sub.subtaskId, { input: cleanSub, e2eKeyPair });
       wireSubtasks.push(
         e2eKeyPair
           ? {
-              subtaskId: sub.subtaskId,
-              ...(sub.microtaskHash ? { microtaskHash: sub.microtaskHash } : {}),
-              ...(sub.weight ? { weight: sub.weight } : {}),
-              label: sub.label,
-              phase: sub.phase,
+              subtaskId: cleanSub.subtaskId,
+              ...(cleanSub.microtaskHash ? { microtaskHash: cleanSub.microtaskHash } : {}),
+              ...(cleanSub.weight ? { weight: cleanSub.weight } : {}),
+              label: cleanSub.label,
+              phase: cleanSub.phase,
               requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
             }
-          : sub
+          : cleanSub
       );
     }
 

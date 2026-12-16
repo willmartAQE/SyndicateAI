@@ -85,10 +85,15 @@ function updateReadmeVersion(relPath, nextVersion) {
   const absPath = path.join(ROOT_DIR, relPath);
   if (!fs.existsSync(absPath)) return;
   const raw = fs.readFileSync(absPath, 'utf8');
-  const updated = raw.replace(
-    /(Latest official release:[^\n]*\(current version \*\*`v)\d+\.\d+\.\d+(`\*\*\))/g,
-    `$1${nextVersion}$2`
-  );
+  const updated = raw
+    .replace(
+      /(Latest official release:[^\n]*\(current version \*\*`v)\d+\.\d+\.\d+(`\*\*\))/g,
+      `$1${nextVersion}$2`
+    )
+    .replace(
+      /(### Known gaps \(honest, current as of v)\d+\.\d+\.\d+(\))/g,
+      `$1${nextVersion}$2`
+    );
   fs.writeFileSync(absPath, updated, 'utf8');
 }
 

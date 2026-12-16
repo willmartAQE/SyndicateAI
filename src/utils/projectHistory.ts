@@ -1,10 +1,11 @@
 import { AgentChatMessage } from '../types';
+import { redactSensitive } from './memoryDefense';
 
 const PROJECT_HISTORY_PREFIX = 'synd_ai_project_chat_v1_';
 const LAST_PROJECT_KEY = 'synd_ai_last_project_root_v1';
 const MAX_PERSISTED_MESSAGES = 60;
 
-function hashProjectPath(projectRoot: string): string {
+export function hashProjectPath(projectRoot: string): string {
   const normalized = projectRoot.trim().replace(/[\\/]+$/, '');
   let h = 2166136261;
   for (let i = 0; i < normalized.length; i += 1) {
@@ -15,23 +16,32 @@ function hashProjectPath(projectRoot: string): string {
 }
 
 function sanitizeMessageForStorage(msg: AgentChatMessage): AgentChatMessage {
-  const sanitizedAttachments = msg.attachments?.map((att) => ({
-    ...att,
-    previewUrl: undefined,
-    base64: undefined,
-    textContent:
-      att.textContent && att.textContent.length > 600
-        ? `${att.textContent.slice(0, 600)}...`
-        : att.textContent,
-  }));
+  const sanitizedAttachments = msg.attachments?.map((att) => {
+    const cleanAttText = att.textContent
+      ? redactSensitive(att.textContent).redacted
+      : att.textContent;
+    return {
+      ...att,
+      previewUrl: undefined,
+      base64: undefined,
+      textContent:
+        cleanAttText && cleanAttText.length > 600
+          ? `${cleanAttText.slice(0, 600)}...`
+          : cleanAttText,
+    };
+  });
+
+  const cleanPlanPrompt = msg.plan?.prompt
+    ? redactSensitive(msg.plan.prompt).redacted
+    : '';
 
   const sanitizedPlan = msg.plan
     ? {
         ...msg.plan,
         prompt:
-          msg.plan.prompt.length > 800
-            ? `${msg.plan.prompt.slice(0, 800)}...`
-            : msg.plan.prompt,
+          cleanPlanPrompt.length > 800
+            ? `${cleanPlanPrompt.slice(0, 800)}...`
+            : cleanPlanPrompt,
         status:
           msg.plan.status === 'executing'
             ? ('completed' as const)
@@ -39,9 +49,14 @@ function sanitizeMessageForStorage(msg: AgentChatMessage): AgentChatMessage {
       }
     : undefined;
 
+  const redactedContent = redactSensitive(msg.content).redacted;
+
   return {
     ...msg,
-    content: msg.content.length > 4000 ? `${msg.content.slice(0, 4000)}\n...` : msg.content,
+    content:
+      redactedContent.length > 4000
+        ? `${redactedContent.slice(0, 4000)}\n...`
+        : redactedContent,
     attachments: sanitizedAttachments,
     plan: sanitizedPlan,
   };

@@ -1634,25 +1634,87 @@ async fn list_models(
         .collect())
 }
 
-/// Rileva se la coda del testo ripete 3 volte di fila lo stesso blocco (>= 64 byte) per bloccare loop infiniti.
-fn detect_repetitive_loop(text: &str) -> Option<usize> {
+/// Rileva in tempo reale durante lo streaming (stile Carillon `LoopWatch`) se la coda del testo
+/// ripete consecutivamente lo stesso blocco fino a `max_pat` byte, filtrando i separatori banali
+/// e restituendo un indice di taglio sicuro al confine UTF-8 (mantenendo 1 copia pulita).
+fn find_repeated_tail_loop(
+    text: &str,
+    min_pat: usize,
+    max_pat: usize,
+    copies_for_small: usize,
+    large_pat_threshold: usize,
+    min_total_bytes: usize,
+) -> Option<usize> {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let max_pat = (len / 3).min(240);
-    for pat_len in 64..=max_pat {
-        let s3 = &bytes[len - pat_len..len];
-        let s2 = &bytes[len - 2 * pat_len..len - pat_len];
-        let s1 = &bytes[len - 3 * pat_len..len - 2 * pat_len];
-        if s3 == s2 && s2 == s1 {
-            // Restituisce il taglio sicuro al confine UTF-8 piu' vicino
-            let mut cut = len - pat_len;
-            while cut > 0 && !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            return Some(cut);
-        }
+    if len < min_total_bytes || len < min_pat * 3 || min_pat < 4 {
+        return None;
     }
+
+    let tail4 = &bytes[len - 4..len];
+    let max_candidate = (len / 3).min(max_pat);
+
+    for pat_len in min_pat..=max_candidate {
+        let copies_needed = if pat_len >= large_pat_threshold {
+            3
+        } else {
+            copies_for_small.max(3)
+        };
+        let total_span = pat_len.saturating_mul(copies_needed);
+        if total_span > len || total_span < min_total_bytes {
+            continue;
+        }
+
+        // Prefiltro O(1) sugli ultimi 4 byte del penultimo blocco per scartare >99.9% dei candidati
+        if &bytes[len - pat_len - 4..len - pat_len] != tail4 {
+            continue;
+        }
+
+        let tail_block = &bytes[len - pat_len..len];
+        let mut all_equal = true;
+        for copy_idx in 1..copies_needed {
+            let end = len - copy_idx * pat_len;
+            let start = end - pat_len;
+            if &bytes[start..end] != tail_block {
+                all_equal = false;
+                break;
+            }
+        }
+        if !all_equal {
+            continue;
+        }
+
+        // Evita falsi positivi su separatori o spazi ripetuti (es. "=====", "-----", spazi multipli)
+        let meaningful_bytes = tail_block
+            .iter()
+            .filter(|b| b.is_ascii_alphanumeric() || **b >= 0x80)
+            .count();
+        if meaningful_bytes < 8 {
+            continue;
+        }
+
+        // Taglia tutte le copie ridondanti lasciando la prima occorrenza sul confine UTF-8 valido
+        let mut cut = len - (copies_needed - 1) * pat_len;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        return Some(cut);
+    }
+
     None
+}
+
+/// Loop Brake sull'output principale:
+/// - Blocchi medi/lunghi (>= 160 byte, es. paragrafi/prose/blocchi codice): ferma alla 3a copia (fino a 4096 byte)
+/// - Blocchi brevi (64..159 byte, es. singole frasi ripetute): ferma alla 4a copia (evita falsi positivi su tabelle 3x)
+fn detect_repetitive_loop(text: &str) -> Option<usize> {
+    find_repeated_tail_loop(text, 64, 4096, 4, 160, 256)
+}
+
+/// Loop Brake dedicato al canale <think> dei modelli reasoning:
+/// soglia piu' reattiva (3 copie su blocchi >= 32 byte, minimo 96 byte totali, fino a 2048 byte).
+fn detect_thinking_loop(thinking: &str) -> Option<usize> {
+    find_repeated_tail_loop(thinking, 32, 2048, 3, 32, 96)
 }
 
 /// Interrompe immediatamente la generazione Ollama in corso.
@@ -1994,6 +2056,49 @@ async fn generate_code(
                 let thinking_chunk = parsed.thinking.unwrap_or_default();
                 if !thinking_chunk.is_empty() {
                     thinking_buffer.push_str(&thinking_chunk);
+                    if let Some(think_cut) = detect_thinking_loop(&thinking_buffer) {
+                        thinking_buffer.truncate(think_cut);
+                        if backend == "ollama" {
+                            spawn_ollama_unload(
+                                state.http_client.clone(),
+                                endpoint.clone(),
+                                target_model.clone(),
+                            );
+                        }
+                        if !has_visible_content(&full_response) {
+                            let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
+                            if has_visible_content(&recovered) {
+                                full_response = recovered;
+                                if should_emit {
+                                    let _ = app.emit(
+                                        "ollama-chunk",
+                                        OllamaStreamPayload {
+                                            token: full_response.clone(),
+                                            done: true,
+                                            model: target_model.clone(),
+                                        },
+                                    );
+                                }
+                            } else {
+                                let err_msg = format!(
+                                    "Loop Brake: il modello '{}' e' entrato in un loop ripetitivo nel ragionamento (<think>). Riprova o usa un modello non-thinking.",
+                                    target_model
+                                );
+                                let _ = app.emit("ollama-error", err_msg.clone());
+                                return Err(err_msg);
+                            }
+                        }
+                        if should_emit && !done_emitted {
+                            let _ = app.emit(
+                                "ollama-done",
+                                OllamaDonePayload {
+                                    full_response: full_response.clone(),
+                                    model: target_model.clone(),
+                                },
+                            );
+                        }
+                        return Ok(full_response);
+                    }
                 }
                 Some((
                     parsed.response.unwrap_or_default(),
@@ -2349,6 +2454,35 @@ async fn execute_worker_task(
                 if let Some(thinking_chunk) = parsed.thinking {
                     if !thinking_chunk.is_empty() {
                         thinking_buffer.push_str(&thinking_chunk);
+                        if let Some(think_cut) = detect_thinking_loop(&thinking_buffer) {
+                            thinking_buffer.truncate(think_cut);
+                            if backend == "ollama" {
+                                spawn_ollama_unload(
+                                    state.http_client.clone(),
+                                    endpoint.clone(),
+                                    target_model.clone(),
+                                );
+                            }
+                            if !has_visible_content(&full_response) {
+                                let recovered = recover_code_from_thinking(&full_response, &thinking_buffer);
+                                if has_visible_content(&recovered) {
+                                    full_response = recovered;
+                                } else {
+                                    return Err(format!(
+                                        "Loop Brake worker: il modello '{}' e' entrato in un loop ripetitivo in <think>.",
+                                        target_model
+                                    ));
+                                }
+                            }
+                            let duration_ms = started.elapsed().as_millis() as u64;
+                            return Ok(WorkerJobResult {
+                                job_id,
+                                full_response,
+                                tokens_generated: eval_count.unwrap_or(token_chunks),
+                                duration_ms,
+                                model: target_model,
+                            });
+                        }
                     }
                 }
                 Some((
@@ -5091,5 +5225,33 @@ bad line without vram, NaN
         let layers_4k = compute_optimal_num_gpu_for_ctx(6.0, "qwen2.5-coder:7b", Some("RTX 5060"), 4096).unwrap();
         let layers_16k = compute_optimal_num_gpu_for_ctx(6.0, "qwen2.5-coder:7b", Some("RTX 5060"), 16384).unwrap();
         assert!(layers_16k < layers_4k);
+    }
+
+    #[test]
+    fn streaming_loop_brake_catches_long_prose_and_thinking_without_false_positives() {
+        // 1. Paragrafo lungo (>= 500 byte, es. 01_intro.md) ripetuto 3 volte di fila -> tagliato a 1 copia
+        let para = "Il viaggiatore si ferma sul sentiero di montagna e osserva la valle coperta dalla nebbia mattutina, chiedendosi se il vento di tramontana riuscirà a diradare le nubi prima del tramonto, mentre il suono lontano delle campane scandisce l'attesa.\n\n";
+        assert!(para.len() > 240);
+        let loop_prose = format!("Introduzione iniziale.\n\n{para}{para}{para}");
+        let cut = detect_repetitive_loop(&loop_prose).expect("should detect 3x multi-sentence prose loop");
+        assert_eq!(&loop_prose[..cut], format!("Introduzione iniziale.\n\n{para}"));
+
+        // 2. Separatori markdown ripetuti 3x NON devono attivare falsi positivi
+        let sep = "========================================================================\n".repeat(4);
+        assert_eq!(detect_repetitive_loop(&sep), None);
+
+        // 3. Tabella / codice ripetuto esattamente 3x sotto 160 byte non scatta alla 3a copia
+        let row = "| Voce Standard A | 120.00 EUR | Stato OK | Note verifica completa |\n";
+        assert!(row.len() >= 64 && row.len() < 160);
+        assert_eq!(detect_repetitive_loop(&row.repeat(3)), None);
+        // Ma alla 4a copia identica scatta il Loop Brake
+        let cut4 = detect_repetitive_loop(&row.repeat(4)).expect("should catch 4x identical line loop");
+        assert_eq!(&row.repeat(4)[..cut4], row);
+
+        // 4. Loop nella fase di ragionamento <think>
+        let think_step = "Wait, let me re-verify whether step 2 handles empty input properly.\n";
+        let thinking = format!("Analisi iniziale.\n{}", think_step.repeat(3));
+        let think_cut = detect_thinking_loop(&thinking).expect("should detect thinking loop at 3 copies");
+        assert_eq!(&thinking[..think_cut], format!("Analisi iniziale.\n{think_step}"));
     }
 }

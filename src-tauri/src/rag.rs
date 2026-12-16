@@ -81,6 +81,8 @@ struct RagChunkRecord {
     end_line: usize,
     content: String,
     embedding: Vec<f32>,
+    #[serde(default)]
+    mtime_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -325,6 +327,18 @@ fn reconcile_index_for_files(
     files: Vec<(String, String)>,
     next_embedding_model: Option<String>,
 ) -> (RagDiskIndex, Vec<usize>) {
+    let files_with_mtime = files
+        .into_iter()
+        .map(|(rel, content)| (rel, content, 0u64))
+        .collect();
+    reconcile_index_for_files_with_mtimes(prev, files_with_mtime, next_embedding_model)
+}
+
+fn reconcile_index_for_files_with_mtimes(
+    prev: &RagDiskIndex,
+    files: Vec<(String, String, u64)>,
+    next_embedding_model: Option<String>,
+) -> (RagDiskIndex, Vec<usize>) {
     let model_same = prev.embedding_model == next_embedding_model;
     let mut prev_chunks_by_path: HashMap<String, Vec<RagChunkRecord>> = HashMap::new();
     for ch in &prev.chunks {
@@ -338,7 +352,7 @@ fn reconcile_index_for_files(
     let mut next_chunks: Vec<RagChunkRecord> = Vec::new();
     let mut need_embedding_indices: Vec<usize> = Vec::new();
 
-    for (rel_path, content) in files {
+    for (rel_path, content, mtime_ms) in files {
         if next_chunks.len() >= MAX_CHUNKS_PER_PROJECT {
             break;
         }
@@ -354,7 +368,11 @@ fn reconcile_index_for_files(
                     }
                     let idx = next_chunks.len();
                     let needs_vec = next_embedding_model.is_some() && ch.embedding.is_empty();
-                    next_chunks.push(ch.clone());
+                    let mut cloned = ch.clone();
+                    if cloned.mtime_ms == 0 && mtime_ms > 0 {
+                        cloned.mtime_ms = mtime_ms;
+                    }
+                    next_chunks.push(cloned);
                     if needs_vec {
                         need_embedding_indices.push(idx);
                     }
@@ -379,6 +397,7 @@ fn reconcile_index_for_files(
                 end_line,
                 content: text,
                 embedding: Vec::new(),
+                mtime_ms,
             });
         }
     }
@@ -437,12 +456,51 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
+fn reciprocal_rank_fusion(rankings: &[Vec<usize>], k: f64) -> HashMap<usize, f64> {
+    let mut fused: HashMap<usize, f64> = HashMap::new();
+    let safe_k = k.max(1.0);
+    for list in rankings {
+        for (rank_idx, &chunk_idx) in list.iter().enumerate() {
+            let contribution = 1.0 / (safe_k + (rank_idx + 1) as f64);
+            *fused.entry(chunk_idx).or_insert(0.0) += contribution;
+        }
+    }
+    fused
+}
+
+fn temporal_boost_factor(mtime_ms: u64, now_ms: u64, half_life_days: f64, floor: f64) -> f64 {
+    if mtime_ms == 0 || now_ms <= mtime_ms {
+        return 1.0;
+    }
+    let age_days = (now_ms - mtime_ms) as f64 / 86_400_000.0;
+    let decay = 0.5f64.powf(age_days / half_life_days.max(1.0));
+    decay.clamp(floor.clamp(0.1, 1.0), 1.0)
+}
+
 fn score_chunks_hybrid(
     index: &RagDiskIndex,
     query: &str,
     query_embedding: Option<&[f32]>,
     top_k: usize,
     exclude_paths: &HashSet<String>,
+) -> RagSearchResponse {
+    score_chunks_hybrid_at(
+        index,
+        query,
+        query_embedding,
+        top_k,
+        exclude_paths,
+        now_epoch_ms(),
+    )
+}
+
+fn score_chunks_hybrid_at(
+    index: &RagDiskIndex,
+    query: &str,
+    query_embedding: Option<&[f32]>,
+    top_k: usize,
+    exclude_paths: &HashSet<String>,
+    now_ms: u64,
 ) -> RagSearchResponse {
     let effective_k = top_k.clamp(1, 20);
     if index.chunks.is_empty() {
@@ -494,9 +552,7 @@ fn score_chunks_hybrid(
     let k1 = 1.2f64;
     let b = 0.75f64;
 
-    let mut raw_bm25: Vec<(usize, f64)> = Vec::with_capacity(doc_term_freqs.len());
-    let mut max_bm25 = 0.0f64;
-
+    let mut bm25_scored: Vec<(usize, f64)> = Vec::new();
     for (idx, tf, doc_len) in &doc_term_freqs {
         let mut score = 0.0f64;
         for term in &query_term_set {
@@ -509,37 +565,54 @@ fn score_chunks_hybrid(
             let dl_norm = 1.0 - b + b * (*doc_len as f64 / avg_dl);
             score += idf * ((f * (k1 + 1.0)) / (f + k1 * dl_norm));
         }
-        if score > max_bm25 {
-            max_bm25 = score;
+        if score > 0.0 {
+            bm25_scored.push((*idx, score));
         }
-        raw_bm25.push((*idx, score));
     }
+    bm25_scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let bm25_ranking: Vec<usize> = bm25_scored.iter().map(|(idx, _)| *idx).collect();
 
     let q_emb = query_embedding.filter(|v| !v.is_empty());
-    let mut used_semantic = false;
-    let mut ranked: Vec<(usize, f64, bool)> = Vec::with_capacity(raw_bm25.len());
-
-    for (chunk_idx, bm25) in raw_bm25 {
-        let norm_bm25 = if max_bm25 > 1e-12 {
-            (bm25 / max_bm25).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let ch = &index.chunks[chunk_idx];
-        let (final_score, is_sem) = match q_emb {
-            Some(qv) if ch.embedding.len() == qv.len() => {
-                used_semantic = true;
+    let mut semantic_scored: Vec<(usize, f64)> = Vec::new();
+    if let Some(qv) = q_emb {
+        for (chunk_idx, _, _) in &doc_term_freqs {
+            let ch = &index.chunks[*chunk_idx];
+            if ch.embedding.len() == qv.len() {
                 let cos = cosine_similarity(qv, &ch.embedding);
-                (0.70 * cos + 0.30 * norm_bm25, true)
+                if cos > 0.0 {
+                    semantic_scored.push((*chunk_idx, cos));
+                }
             }
-            _ => (norm_bm25, false),
-        };
-        if final_score > 0.0 || is_sem {
-            ranked.push((chunk_idx, final_score, is_sem));
         }
     }
+    semantic_scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let semantic_ranking: Vec<usize> = semantic_scored.iter().map(|(idx, _)| *idx).collect();
+    let used_semantic = !semantic_ranking.is_empty();
 
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut ranking_lists: Vec<Vec<usize>> = Vec::new();
+    if !bm25_ranking.is_empty() {
+        ranking_lists.push(bm25_ranking);
+    }
+    if !semantic_ranking.is_empty() {
+        ranking_lists.push(semantic_ranking);
+    }
+
+    let fused_scores = reciprocal_rank_fusion(&ranking_lists, 60.0);
+    let mut ranked: Vec<(usize, f64, bool)> = fused_scores
+        .into_iter()
+        .map(|(chunk_idx, rrf_score)| {
+            let ch = &index.chunks[chunk_idx];
+            let boost = temporal_boost_factor(ch.mtime_ms, now_ms, 14.0, 0.75);
+            (chunk_idx, rrf_score * boost, used_semantic)
+        })
+        .filter(|(_, score, _)| *score > 0.0)
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
 
     let mut per_file_counts: HashMap<String, usize> = HashMap::new();
     let mut hits = Vec::new();
@@ -729,7 +802,7 @@ pub async fn index_project_rag(
         .or_else(|| if force_rebuild { None } else { prev_index.embedding_model.clone() });
 
     let root_for_scan = root.clone();
-    let scanned_files = tokio::task::spawn_blocking(move || -> Vec<(String, String)> {
+    let scanned_files = tokio::task::spawn_blocking(move || -> Vec<(String, String, u64)> {
         collect_indexable_files(&root_for_scan)
             .into_iter()
             .filter_map(|abs| {
@@ -739,7 +812,13 @@ pub async fn index_project_rag(
                     .to_string_lossy()
                     .replace('\\', "/");
                 let text = fs::read_to_string(&abs).ok()?;
-                Some((rel, text))
+                let mtime_ms = fs::metadata(&abs)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                Some((rel, text, mtime_ms))
             })
             .collect()
     })
@@ -748,7 +827,7 @@ pub async fn index_project_rag(
 
     let total_files = scanned_files.len();
     let (mut next_index, pending_indices) =
-        reconcile_index_for_files(&prev_index, scanned_files, effective_model.clone());
+        reconcile_index_for_files_with_mtimes(&prev_index, scanned_files, effective_model.clone());
 
     if let (Some(ref model_name), true) = (&detected_model, !pending_indices.is_empty()) {
         let total_pending = pending_indices.len();
@@ -1014,6 +1093,7 @@ mod tests {
                     end_line: 10,
                     content: "Gestione del rischio e stop loss nel trading online.".into(),
                     embedding: vec![0.95, 0.05],
+                    mtime_ms: 0,
                 },
                 RagChunkRecord {
                     id: "2".into(),
@@ -1022,6 +1102,7 @@ mod tests {
                     end_line: 20,
                     content: "Altre note sul trading intraday e leva.".into(),
                     embedding: vec![0.90, 0.10],
+                    mtime_ms: 0,
                 },
                 RagChunkRecord {
                     id: "3".into(),
@@ -1030,6 +1111,7 @@ mod tests {
                     end_line: 30,
                     content: "Terzo blocco dello stesso file sul rischio.".into(),
                     embedding: vec![0.88, 0.12],
+                    mtime_ms: 0,
                 },
                 RagChunkRecord {
                     id: "4".into(),
@@ -1038,6 +1120,7 @@ mod tests {
                     end_line: 15,
                     content: "Analisi tecnica e gestione rischio avanzata.".into(),
                     embedding: vec![0.80, 0.20],
+                    mtime_ms: 0,
                 },
             ],
         };
@@ -1058,5 +1141,64 @@ mod tests {
             .hits
             .iter()
             .all(|h| h.matched_by == "bm25" && h.score.is_finite()));
+    }
+
+    #[test]
+    fn rrf_and_temporal_boost_favor_dual_list_and_recent_chunks() {
+        let bm25_list = vec![10usize, 20usize];
+        let sem_list = vec![20usize, 30usize];
+        let fused = reciprocal_rank_fusion(&[bm25_list, sem_list], 60.0);
+        // Chunk 20 appears in both lists (rank 2 + rank 1) and must outrank single-list rank 1 (chunk 10)
+        assert!(fused[&20] > fused[&10]);
+        assert!((fused[&10] - (1.0 / 61.0)).abs() < 1e-12);
+        assert!((fused[&20] - (1.0 / 62.0 + 1.0 / 61.0)).abs() < 1e-12);
+
+        let now_ms = 1_750_000_000_000u64;
+        let recent_ms = now_ms - 86_400_000; // 1 day old
+        let old_ms = now_ms - 90 * 86_400_000; // 90 days old
+        let b_recent = temporal_boost_factor(recent_ms, now_ms, 14.0, 0.75);
+        let b_old = temporal_boost_factor(old_ms, now_ms, 14.0, 0.75);
+        assert!(b_recent > b_old);
+        assert!((b_old - 0.75).abs() < 1e-12);
+        assert!((temporal_boost_factor(0, now_ms, 14.0, 0.75) - 1.0).abs() < 1e-12);
+
+        let idx = RagDiskIndex {
+            version: 1,
+            embedding_model: Some("nomic-embed-text".into()),
+            files: HashMap::new(),
+            last_indexed_at_ms: now_ms,
+            chunks: vec![
+                RagChunkRecord {
+                    id: "old".into(),
+                    path: "legacy.ts".into(),
+                    start_line: 1,
+                    end_line: 10,
+                    content: "router auth session token validation".into(),
+                    embedding: vec![0.95, 0.05],
+                    mtime_ms: old_ms,
+                },
+                RagChunkRecord {
+                    id: "new".into(),
+                    path: "recent.ts".into(),
+                    start_line: 1,
+                    end_line: 10,
+                    content: "router auth session token validation".into(),
+                    embedding: vec![0.95, 0.05],
+                    mtime_ms: recent_ms,
+                },
+            ],
+        };
+
+        let res = score_chunks_hybrid_at(
+            &idx,
+            "router auth session",
+            Some(&[1.0, 0.0]),
+            4,
+            &HashSet::new(),
+            now_ms,
+        );
+        assert_eq!(res.hits.len(), 2);
+        assert_eq!(res.hits[0].path, "recent.ts");
+        assert!(res.hits[0].score >= res.hits[1].score);
     }
 }

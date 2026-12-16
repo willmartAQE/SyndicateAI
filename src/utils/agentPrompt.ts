@@ -373,6 +373,7 @@ export function buildAgentExecutionPrompt(params: {
   investigationNotes?: string;
   conversationHistory?: string;
   ragContext?: string;
+  projectMemory?: string;
 }): string {
   const {
     userRequest,
@@ -385,6 +386,7 @@ export function buildAgentExecutionPrompt(params: {
     investigationNotes,
     conversationHistory,
     ragContext,
+    projectMemory,
   } = params;
   const currentYear = new Date().getFullYear();
   const replyLang = language === 'en' ? 'English' : 'Italian';
@@ -416,6 +418,9 @@ export function buildAgentExecutionPrompt(params: {
 
   const parts = [
     `USER REQUEST: ${userRequest}`,
+    ...(projectMemory && projectMemory.trim().length > 0
+      ? ['', projectMemory.trim()]
+      : []),
     ...(conversationHistory
       ? [`PREVIOUS DIALOG (BACKGROUND ONLY — FOLLOW CURRENT USER REQUEST IF IT SPECIFIES A NEW APPROACH):\n${conversationHistory}`]
       : []),

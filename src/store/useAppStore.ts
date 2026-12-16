@@ -167,6 +167,11 @@ import {
 } from '../utils/projectHistory';
 import { recordDebugLog } from '../utils/debugLogger';
 import {
+  formatProjectMemoryBlock,
+  readPages,
+  updatePagesFromSession,
+} from '../utils/projectPages';
+import {
   buildForemanPrompt,
   buildMicrotaskHash,
   buildMicrotaskPrompt,
@@ -5070,6 +5075,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : formatRecentAgentHistoryForPrompt(
               get().agentMessages.filter((m) => m.plan?.id !== planId)
             );
+        const activeProjectRoot = get().agentProjectOverview?.projectRoot || '';
+        const projectMemoryBlock = isPdfAssemblyTask || !activeProjectRoot
+          ? ''
+          : formatProjectMemoryBlock(readPages(activeProjectRoot), 200);
         const execPrompt = buildAgentExecutionPrompt({
           userRequest: plan.prompt,
           bookPdfAssembly: isPdfAssemblyTask,
@@ -5084,6 +5093,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : undefined,
           conversationHistory: execHistory,
           ragContext: planRagContextCache.get(planId),
+          projectMemory: projectMemoryBlock,
         });
 
         const adaptiveExecCtx = Math.min(
@@ -5814,6 +5824,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         status: zeroEffectFailure || pdfOutputFailure || lastCommandFailed ? 'error' : 'completed',
         creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
       });
+
+      const pkgTarget = targetFiles.find(
+        (f) => f.path.trim().toLowerCase() === 'package.json' && typeof f.currentContent === 'string'
+      );
+      const finalProjectRoot = get().agentProjectOverview?.projectRoot || '';
+      const { redactions: pageRedactions } = finalProjectRoot
+        ? updatePagesFromSession(finalProjectRoot, {
+            editedPaths: writtenList,
+            treeText: context.treeText,
+            packageJsonContent: pkgTarget?.currentContent,
+            commandOutputs: executedCommands.map((c) => ({
+              command: c.command,
+              success: c.exitCode === 0,
+            })),
+          })
+        : { redactions: [] };
+      if (pageRedactions.length > 0) {
+        recordDebugLog({
+          level: 'warn',
+          source: 'MemoryDefense',
+          message: `Redacted ${pageRedactions.reduce((acc, r) => acc + r.count, 0)} secret(s) before persisting project pages.`,
+        });
+      }
 
       const validationErrorNote =
         !zeroEffectFailure && (lastCommandFailed || pdfOutputFailure) && previousError

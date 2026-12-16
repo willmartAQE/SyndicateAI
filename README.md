@@ -26,9 +26,48 @@ npx syndicate-ai
 
 ---
 
+## Who can see what (read this before installing)
+
+Syndicate AI is local-first. The precise claims are:
+
+- Your **full prompt and codebase never leave the requesting node**.
+- **No accounts, no emails, no telemetry.**
+- Opt-in P2P shares **only encrypted micro-task fragments**. The **executing peer sees its own fragment in plaintext** (it must, to do the work). The **coordinator routes ciphertext only** and never holds the decryption keys.
+
+| Data | Requesting node | Executing peer | Coordinator |
+| :--- | :---: | :---: | :---: |
+| Full prompt / codebase | plaintext | never | never |
+| Micro-task fragment | plaintext | plaintext (decrypted) | ciphertext only |
+| `.env` / `.pem` / secrets | blocked by Rust sandbox | blocked + pre-dispatch redaction | never |
+| Result / diff | plaintext (you review) | plaintext (generated) | ciphertext only |
+| Anonymous node IDs | own + peer | own + requester | both |
+| Payload size / timing | yes | yes | yes |
+| ECDH shared secret | derived | derived | never holds |
+
+### Known gaps (honest, current as of v0.1.58)
+
+- The executing peer sees its fragment in plaintext; pattern-based redaction (`memoryDefense.ts`) strips known keys, PEMs, and connection strings before encryption, while arbitrary custom secrets embedded in code logic remain visible.
+- **ECDSA IDs are linkable across sessions**; key rotation/revocation not yet implemented.
+- **No result signing or quorum yet**; the current integrity check is your review of the live diff.
+- The bootstrap **coordinator is a single point of failure**; local mode works fully offline.
+
+```text
+Requesting Node (local)              Coordinator (relay only)           Executing Peer (opt-in P2P)
+┌─────────────────────────┐          ┌───────────────────────┐          ┌───────────────────────────┐
+│ Full Prompt & Codebase  │          │                       │          │                           │
+│ (.env/.pem blocked in   │          │ Routes base64         │          │ ECDH P-256 + HKDF-SHA256  │
+│  Rust sandbox)          │          │ ciphertext only       │          │ decrypts ONLY its own     │
+│        │                │          │                       │          │ micro-task fragment       │
+│ Split + Redact Secrets  │ AES-256  │ Never holds AES keys  │ AES-256  │        │                  │
+│ + Derive Ephemeral Key  ├─────────▶│ or plaintext prompts  ├─────────▶│ Runs Engine ──▶ Ciphertext│
+└─────────────────────────┘   GCM    └───────────────────────┘   GCM    └───────────────────────────┘
+```
+
+---
+
 ## Install
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.57`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.58`**).
 
 ### 1. Prebuilt Desktop App (Recommended)
 
@@ -109,19 +148,30 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 - **SYND Credits**: New nodes start with **+2.0 SYND**. Local mode is always **0 SYND**; Sharing Mode earns Time-for-Compute credits based on tier (`Tier S`: `>= 64 GB RAM` or `>= 24 GB VRAM`, down to `Tier C`).
 
 <details>
-<summary>Official Release SHA-256 Checksums (v0.1.56) & Project Layout</summary>
+<summary>Official Release SHA-256 Checksums (v0.1.57) & Project Layout</summary>
+
+Verify your downloaded v0.1.57 installer before running:
+
+```bash
+# macOS (Apple Silicon)
+shasum -a 256 Syndicate.AI_0.1.57_aarch64.dmg
+# Windows (PowerShell)
+Get-FileHash Syndicate.AI_0.1.57_x64-setup.exe -Algorithm SHA256
+# Linux
+sha256sum Syndicate.AI_0.1.57_amd64.AppImage
+```
 
 | Platform | Installer Asset | SHA-256 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.56_aarch64.dmg` | `92daca83489df4b4d0965bb92f031408d6afe1f90210a6c29e2ae067dd39370e` |
-| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.56_aarch64.pkg` | `549b8f9171bd46107ea1fdffc18207791348aa24219b26106ce810870ab310fa` |
-| **macOS (Intel)** | `Syndicate.AI_0.1.56_x64.dmg` | `0e38b3197d6f5c2b0af81c4d7072ce02338beaef471582042d0a1864e6ada150` |
-| **macOS (Intel pkg)** | `Syndicate.AI_0.1.56_x64.pkg` | `40923ba81af7e328449d31fca235c389059502fb680495194c04cc2529c3f640` |
-| **Windows (NSIS)** | `Syndicate.AI_0.1.56_x64-setup.exe` | `26820842ec9fe51d907d24349ba9b287c24a493b5d233a388d142ac362ddac11` |
-| **Windows (MSI)** | `Syndicate.AI_0.1.56_x64_en-US.msi` | `0a008066e058ce4e4ce807751d2fa7e3af3d80a77cbbbecc13222a507d6fbb9d` |
-| **Linux (AppImage)** | `Syndicate.AI_0.1.56_amd64.AppImage` | `2a2b4f163efad944ebfc337ad916168fdd1798802921ca2b87513dc33f11c09b` |
-| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.56_amd64.deb` | `6b0f803461bf171a351851e1315285b8347841e4e363a1a6881653668fa3f99a` |
-| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.56-1.x86_64.rpm` | `b2f0203d3ca5c62bc02f477a189df6ca97cc318f017131490828bcc9d9d5ac91` |
+| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.57_aarch64.dmg` | `87df20029a5bf0da608a0eeecb972a3578f5fc2c9fd46b01f2394daa7ec49a35` |
+| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.57_aarch64.pkg` | `54a840f80e37b2c56276411a92e3f3a1ab3353114e08409ee292317da4674075` |
+| **macOS (Intel)** | `Syndicate.AI_0.1.57_x64.dmg` | `84f95abea4ccf38a0584a61af2241e9e5fcb33fd9274f79942b6bfd8be40ab9d` |
+| **macOS (Intel pkg)** | `Syndicate.AI_0.1.57_x64.pkg` | `3e222c083013579a33de9e948b06b408a6eb5e66720e4c21c1a5a4928a455ebc` |
+| **Windows (NSIS)** | `Syndicate.AI_0.1.57_x64-setup.exe` | `d36a48b1408c487256e0847a038b83d0cf49aff69ec9aa9bd3cbc20c9d3007ad` |
+| **Windows (MSI)** | `Syndicate.AI_0.1.57_x64_en-US.msi` | `cb4f2e31b874d7b614866f15b8803d9580959e3d34f7cff9245b5a9f91f3e5f4` |
+| **Linux (AppImage)** | `Syndicate.AI_0.1.57_amd64.AppImage` | `033f471928a1096623477209a25ca1ef81baa0ae9926f0d71a3cd95f52a752cb` |
+| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.57_amd64.deb` | `3a844ddbe95f62884bf95f74201f8fa109c155c5805f4e990b9b5e928131886e` |
+| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.57-1.x86_64.rpm` | `3b290c83badf5332fcc5afd5cb8cdcc5bdd1e2db4aec14536b60b5af1cd5b3ce` |
 
 ```text
 SyndicateAI/
