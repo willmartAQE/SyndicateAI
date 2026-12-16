@@ -76,21 +76,69 @@ export function getPrimaryCoordinatorUrl(
   return normalizeCoordinatorUrls(rawInput, fallback)[0];
 }
 
+function extractQuantHintFromGgufFilename(fileName: string): string {
+  const base = fileName.split('/').pop() || '';
+  if (!/\.gguf$/i.test(base) || /mmproj/i.test(base)) return '';
+  const match = base.match(
+    /(?:[-_.])((?:UD-)?(?:IQ\d+_[A-Z0-9]+|Q\d+_[A-Z0-9_]+|Q\d+_\d|BF16|F16|F32))\.gguf$/i
+  );
+  return match ? match[1] : '';
+}
+
 /**
- * Normalizza URI Hugging Face (`https://huggingface.co/...` o `huggingface://...`) nel formato `hf.co/...`
- * supportato nativamente da Ollama `/api/pull`.
+ * Normalizza URI Hugging Face (`https://huggingface.co/...`, link `/tree/...?show_file_info=`, `/blob/...`, `/resolve/...`, `huggingface://...`)
+ * nel formato `hf.co/owner/repo[:quant]` supportato da Ollama `/api/pull`.
  */
 export function normalizePullModelUri(rawInput: string): string {
   const trimmed = rawInput.trim();
   if (!trimmed) return '';
+
+  let hfBody: string | null = null;
   if (/^huggingface:\/\//i.test(trimmed)) {
-    return `hf.co/${trimmed.replace(/^huggingface:\/\//i, '').replace(/^\/+/, '')}`;
+    hfBody = trimmed.replace(/^huggingface:\/\//i, '').replace(/^\/+/, '');
+  } else if (/^https?:\/\/(?:www\.)?huggingface\.co\//i.test(trimmed)) {
+    hfBody = trimmed.replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, '').replace(/^\/+/, '');
+  } else if (/^hf\.co\//i.test(trimmed)) {
+    hfBody = trimmed.replace(/^hf\.co\//i, '').replace(/^\/+/, '');
   }
-  if (/^https?:\/\/(?:www\.)?huggingface\.co\//i.test(trimmed)) {
-    return `hf.co/${trimmed
-      .replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, '')
-      .replace(/^\/+|\/+$/g, '')}`;
+
+  if (hfBody === null) {
+    return trimmed;
   }
-  return trimmed;
+
+  const qIdx = hfBody.indexOf('?');
+  const pathPart = (qIdx >= 0 ? hfBody.slice(0, qIdx) : hfBody).replace(/\/+$/, '');
+  const queryPart = qIdx >= 0 ? hfBody.slice(qIdx + 1) : '';
+  const segments = pathPart.split('/').filter(Boolean);
+  if (segments.length < 2) {
+    return `hf.co/${pathPart}`;
+  }
+
+  const owner = segments[0];
+  const rawRepo = segments[1];
+  const colonIdx = rawRepo.indexOf(':');
+  const repo = colonIdx >= 0 ? rawRepo.slice(0, colonIdx) : rawRepo;
+  let quantTag = colonIdx >= 0 ? rawRepo.slice(colonIdx + 1).trim() : '';
+
+  if (!quantTag && queryPart) {
+    for (const pair of queryPart.split('&')) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx > 0 && pair.slice(0, eqIdx).trim() === 'show_file_info') {
+        try {
+          const decoded = decodeURIComponent(pair.slice(eqIdx + 1).trim());
+          quantTag = extractQuantHintFromGgufFilename(decoded);
+        } catch {
+          quantTag = extractQuantHintFromGgufFilename(pair.slice(eqIdx + 1).trim());
+        }
+        break;
+      }
+    }
+  }
+
+  if (!quantTag && segments.length >= 5 && (segments[2] === 'blob' || segments[2] === 'resolve')) {
+    quantTag = extractQuantHintFromGgufFilename(segments.slice(4).join('/'));
+  }
+
+  return quantTag ? `hf.co/${owner}/${repo}:${quantTag}` : `hf.co/${owner}/${repo}`;
 }
 

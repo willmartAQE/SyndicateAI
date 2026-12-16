@@ -47,7 +47,7 @@
         "name": "Syndicate AI",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "macOS, Windows, Linux",
-        "softwareVersion": "0.1.59",
+        "softwareVersion": "0.1.60",
         "url": "https://willmartaqe.github.io/SyndicateAI/",
         "downloadUrl": "https://github.com/willmartAQE/SyndicateAI",
         "description": "Local-first, privacy-by-design AI coding desktop application powered by Tauri v2, Rust, React, and Ollama with E2E encrypted distributed micro-task execution.",
@@ -89,26 +89,10 @@
       body {
         margin: 0;
         font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background:
-          radial-gradient(circle at 18% 8%, rgba(34, 211, 238, 0.1), transparent 36%),
-          radial-gradient(circle at 82% 12%, rgba(167, 139, 250, 0.11), transparent 38%),
-          radial-gradient(circle at 50% 60%, rgba(52, 211, 153, 0.05), transparent 45%),
-          var(--bg);
+        background: #070b14;
         color: var(--text);
         line-height: 1.6;
         -webkit-font-smoothing: antialiased;
-      }
-
-      .grid-bg {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        background-image:
-          linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
-        background-size: 44px 44px;
-        mask-image: radial-gradient(ellipse at center, black 35%, transparent 85%);
-        z-index: 0;
       }
 
       a {
@@ -119,6 +103,7 @@
       code,
       .mono {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
       }
 
       .container {
@@ -152,15 +137,14 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        font-weight: 800;
+        font-weight: 600;
         letter-spacing: -0.02em;
       }
 
       .brand img {
-        width: 34px;
-        height: 34px;
-        border-radius: 9px;
-        filter: drop-shadow(0 0 10px rgba(167, 139, 250, 0.4));
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
       }
 
       .nav-links {
@@ -227,14 +211,12 @@
       }
 
       .btn-primary {
-        background: linear-gradient(135deg, #22d3ee, #06b6d4);
+        background: var(--cyan);
         color: #03121a;
-        box-shadow: 0 0 24px rgba(34, 211, 238, 0.28);
       }
 
       .btn-primary:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 0 32px rgba(34, 211, 238, 0.42);
+        background: #67e8f9;
       }
 
       .btn-secondary {
@@ -272,30 +254,25 @@
         height: 7px;
         border-radius: 50%;
         background: var(--emerald);
-        box-shadow: 0 0 10px var(--emerald);
       }
 
       .hero-logo {
         display: block;
-        width: 118px;
-        height: 118px;
-        margin: 26px auto 18px;
-        border-radius: 24px;
-        filter: drop-shadow(0 0 32px rgba(34, 211, 238, 0.28))
-          drop-shadow(0 0 18px rgba(167, 139, 250, 0.25));
+        width: 96px;
+        height: 96px;
+        margin: 24px auto 16px;
+        border-radius: 20px;
+        border: 1px solid var(--border);
       }
 
       .hero h1 {
         margin: 0 auto;
-        max-width: 860px;
-        font-size: clamp(32px, 5.2vw, 54px);
-        font-weight: 900;
+        max-width: 820px;
+        font-size: clamp(32px, 5vw, 52px);
+        font-weight: 600;
         letter-spacing: -0.03em;
         line-height: 1.08;
-        background: linear-gradient(135deg, #ffffff 35%, #67e8f9 75%, #c4b5fd 100%);
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
+        color: #f8fafc;
       }
 
       .hero-sub {
@@ -308,11 +285,11 @@
       .manifesto-box {
         margin: 28px auto 0;
         max-width: 820px;
-        padding: 22px 26px;
-        border-radius: 18px;
-        border: 1px solid rgba(167, 139, 250, 0.38);
-        background: linear-gradient(135deg, rgba(88, 28, 135, 0.22), rgba(8, 13, 26, 0.92) 55%, rgba(8, 145, 178, 0.16));
-        box-shadow: 0 0 42px rgba(139, 92, 246, 0.14);
+        padding: 20px 24px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        border-left: 2px solid var(--cyan);
+        background: var(--bg-panel);
         text-align: left;
       }
 
@@ -361,10 +338,10 @@
       /* Interactive Real Screenshot Showcase */
       .gallery-wrap {
         margin: 44px auto 0;
-        border-radius: 18px;
-        border: 1px solid rgba(34, 211, 238, 0.28);
+        border-radius: 14px;
+        border: 1px solid var(--border);
         background: #060a14;
-        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.7), 0 0 48px rgba(34, 211, 238, 0.1);
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
         overflow: hidden;
         text-align: left;
       }
@@ -488,7 +465,6 @@
 
       .thumb-btn.active {
         border-color: var(--cyan);
-        box-shadow: 0 0 18px rgba(34, 211, 238, 0.22);
       }
 
       .thumb-btn img {
@@ -591,8 +567,8 @@
 
       .sec-head h2 {
         margin: 0;
-        font-size: clamp(24px, 3.6vw, 34px);
-        font-weight: 850;
+        font-size: clamp(24px, 3.4vw, 32px);
+        font-weight: 600;
         letter-spacing: -0.02em;
       }
 
@@ -605,26 +581,26 @@
       .cards-3 {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 18px;
+        gap: 16px;
       }
 
       .cards-2 {
         display: grid;
         grid-template-columns: repeat(2, 1fr);
-        gap: 18px;
+        gap: 16px;
       }
 
       .card {
         border: 1px solid var(--border);
-        border-radius: 16px;
+        border-radius: 12px;
         background: var(--bg-panel);
-        padding: 22px;
+        padding: 20px;
       }
 
       .card h3 {
         margin: 10px 0 8px;
         font-size: 16px;
-        font-weight: 750;
+        font-weight: 600;
       }
 
       .card p {
@@ -853,8 +829,6 @@
     </style>
   </head>
   <body>
-    <div class="grid-bg" aria-hidden="true"></div>
-
     <!-- Top Navigation -->
     <header class="nav">
       <div class="container nav-inner">
@@ -939,7 +913,7 @@
         <div id="gallery" class="gallery-wrap" aria-label="Syndicate AI Real Desktop Screenshots">
           <div class="gallery-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.59 · Live Desktop Preview</span>
+            <span class="mono" style="color: #67e8f9">Syndicate AI v0.1.60 · Live Desktop Preview</span>
             <span class="mono" style="color: #34d399" data-i18n="galleryZoomHint">Click image to zoom</span>
           </div>
 
@@ -1061,8 +1035,8 @@
 
         <div class="card" style="border-color: rgba(34, 211, 238, 0.28); background: linear-gradient(135deg, rgba(11, 18, 36, 0.96), rgba(8, 13, 26, 0.96))">
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px">
-            <span class="badge b-cyan" data-i18n="relBadge">What’s New · v0.1.34 – Release v0.1.59</span>
-            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Release v0.1.59</span>
+            <span class="badge b-cyan" data-i18n="relBadge">What’s New · v0.1.34 – Release v0.1.60</span>
+            <span class="mono" style="font-size:12px; color:var(--emerald)" data-i18n="relLatest">Release v0.1.60</span>
           </div>
           <div class="cards-3" style="gap: 14px">
             <div>
@@ -1211,7 +1185,7 @@
           <span class="sec-kicker" data-i18n="crdKicker">Syndicate Economy</span>
           <h2 data-i18n="crdTitle">Earn While Idle. Spend Only When You Offload.</h2>
           <p data-i18n="crdSub">
-            Local execution always costs 0 SYND. Every newly registered machine starts with +2 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.
+            Local execution always costs 0 SYND. Every newly registered machine starts with +20 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.
           </p>
         </div>
 
@@ -1262,7 +1236,7 @@
               Cost = Executing Worker Tier Factor (TF) &times; Seconds
             </p>
             <p data-i18n="crdSettleDesc">
-              Example: every new machine starts with +2 SYND. A 10s task on a Tier B node (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.
+              Example: every new machine starts with +20 SYND. A 10s task on a Tier B node (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.
             </p>
           </div>
         </div>
@@ -1274,7 +1248,7 @@
           <span class="sec-kicker" data-i18n="instKicker">Get Started</span>
           <h2 data-i18n="instTitle">Install Syndicate AI in Minutes</h2>
           <p data-i18n="instSub">
-            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.59).
+            Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.60).
           </p>
         </div>
 
@@ -1362,7 +1336,7 @@
           <table>
             <thead>
               <tr>
-                <th data-i18n="shaColPlat">Official Release v0.1.59 Asset</th>
+                <th data-i18n="shaColPlat">Official Release v0.1.60 Asset</th>
                 <th>SHA-256 Checksum</th>
               </tr>
             </thead>
@@ -1496,8 +1470,8 @@
           agt5Title: 'Markdown Web Reader, Git Checkpoints & Cmd+Shift+D',
           agt5Desc:
             'Auto-reads bare domains & GitHub URLs into clean <main>/<article> Markdown (5-min TTL, SSRF blocked, anti-hallucination guard), Git rollback, and Cmd+Shift+D console.',
-          relBadge: 'What’s New · v0.1.34 – Release v0.1.59',
-          relLatest: 'Release v0.1.59',
+          relBadge: 'What’s New · v0.1.34 – Release v0.1.60',
+          relLatest: 'Release v0.1.60',
           rel1Title: 'Local Semantic RAG & Smart Logs',
           rel1Desc:
             'Hybrid Rust embedding + BM25 index plus <=4KB Head+Errors±2+Tail log summaries with ctx_search pointer and zero cloud uploads.',
@@ -1546,7 +1520,7 @@
           crdKicker: 'Syndicate Economy',
           crdTitle: 'Earn While Idle. Spend Only When You Offload.',
           crdSub:
-            'Local execution always costs 0 SYND. Every newly registered machine starts with +2 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.',
+            'Local execution always costs 0 SYND. Every newly registered machine starts with +20 SYND Credits to test the network, and idle Sharing Mode accumulates SYND based on your hardware Tier.',
           crdColReq: 'Hardware Threshold',
           crdColRate: 'Time-for-Compute',
           crdColTf: 'Task Factor (TF)',
@@ -1555,11 +1529,11 @@
           crdSettleTitle: 'Tier-Weighted Spend Formula',
           crdSettleFormula: 'Cost = Executing Worker Tier Factor (TF) × Seconds',
           crdSettleDesc:
-            'Example: every new machine starts with +2 SYND. A 10s task on a Tier B node (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.',
+            'Example: every new machine starts with +20 SYND. A 10s task on a Tier B node (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (1 hour of Tier B Sharing Mode earns 36 SYND). Dropped workers earn 0 SYND.',
           instKicker: 'Get Started',
           instTitle: 'Install Syndicate AI in Minutes',
           instSub:
-            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.59).',
+            'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.60).',
           instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
           instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
           instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
@@ -1568,7 +1542,7 @@
           copiedBtn: 'Copied!',
           instFullGuide: 'Need step-by-step system prerequisites (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Read the setup guide on GitHub →',
-          shaColPlat: 'Official Release v0.1.59 Asset',
+          shaColPlat: 'Official Release v0.1.60 Asset',
           donBadge: '100% Open Source & Independent',
           donTitle: 'Keep Syndicate AI Free & Independent',
           donDesc:
@@ -1632,8 +1606,8 @@
           agt5Title: 'Web Reader Markdown, Checkpoint Git & Cmd+Shift+D',
           agt5Desc:
             'Legge domini nudi e URL GitHub in Markdown pulito (<main>/<article>, cache 5 min, anti-SSRF, anti-allucinazioni), rollback Git e Console Cmd+Shift+D.',
-          relBadge: 'Novità · v0.1.34 – Release v0.1.59',
-          relLatest: 'Release v0.1.59',
+          relBadge: 'Novità · v0.1.34 – Release v0.1.60',
+          relLatest: 'Release v0.1.60',
           rel1Title: 'RAG Semantico Locale & Log Compatti',
           rel1Desc:
             'Indice ibrido embedding + BM25 in Rust più sintesi log <=4KB (Head+Errori±2+Tail) con ricerca ctx_search e zero invio codice al cloud.',
@@ -1682,7 +1656,7 @@
           crdKicker: 'Economia del Sindacato',
           crdTitle: 'Guadagna da Fermo. Spendi Solo se Deleghi.',
           crdSub:
-            'In Locale spendi sempre 0 SYND. Ogni nuova macchina registrata riceve subito +2 SYND di benvenuto per testare la rete, e la Sharing Mode accumula altri crediti in base al tuo Tier.',
+            'In Locale spendi sempre 0 SYND. Ogni nuova macchina registrata riceve subito +20 SYND di benvenuto per testare la rete, e la Sharing Mode accumula altri crediti in base al tuo Tier.',
           crdColReq: 'Soglia Hardware',
           crdColRate: 'Time-for-Compute',
           crdColTf: 'Task Factor (TF)',
@@ -1691,11 +1665,11 @@
           crdSettleTitle: 'Formula Ponderata per Tier',
           crdSettleFormula: 'Costo = Tier Factor (TF) del Worker × Secondi',
           crdSettleDesc:
-            'Esempio: ogni nuova macchina parte con +2 SYND. Un task di 10s su un nodo Tier B (TF 0.10) trasferisce +1.00 SYND diretti al nodo Tier B (1 ora di Sharing Mode su Tier B regala ~36 SYND). I nodi caduti guadagnano 0 SYND.',
+            'Esempio: ogni nuova macchina parte con +20 SYND. Un task di 10s su un nodo Tier B (TF 0.10) trasferisce +1.00 SYND diretti al nodo Tier B (1 ora di Sharing Mode su Tier B regala ~36 SYND). I nodi caduti guadagnano 0 SYND.',
           instKicker: 'Inizia Subito',
           instTitle: 'Installa Syndicate AI in Pochi Minuti',
           instSub:
-            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.59).',
+            'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.60).',
           instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
           instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
           instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',
@@ -1704,7 +1678,7 @@
           copiedBtn: 'Copiato!',
           instFullGuide: 'Ti servono i comandi completi per i requisiti (Xcode CLT, VS Build Tools, WebKitGTK 4.1)?',
           instFullLink: 'Leggi la guida completa su GitHub →',
-          shaColPlat: 'Installer Ufficiale Release v0.1.59',
+          shaColPlat: 'Installer Ufficiale Release v0.1.60',
           donBadge: '100% Open Source & Indipendente',
           donTitle: 'Mantieni Syndicate AI Libero e Indipendente',
           donDesc:
@@ -1812,13 +1786,13 @@
           src: './screenshots/5.png',
           en: {
             short: 'Earn Credits',
-            title: '+2 SYND Welcome Bonus & Direct P2P Settlements',
-            desc: 'New machines start with +2 SYND. Earn +0.30 to +3.00 SYND/min idle plus Tier Factor (TF) × seconds directly for executed tasks.',
+            title: '+20 SYND Welcome Bonus & Direct P2P Settlements',
+            desc: 'New machines start with +20 SYND. Earn +0.30 to +3.00 SYND/min idle plus Tier Factor (TF) × seconds directly for executed tasks.',
           },
           it: {
             short: 'Guadagna Crediti',
-            title: '+2 SYND di Benvenuto & Settlement Diretto P2P',
-            desc: 'Ogni nuova macchina parte con +2 SYND. Guadagna +0.30–+3.00 SYND/min da fermo più Tier Factor (TF) × secondi per ogni task eseguito.',
+            title: '+20 SYND di Benvenuto & Settlement Diretto P2P',
+            desc: 'Ogni nuova macchina parte con +20 SYND. Guadagna +0.30–+3.00 SYND/min da fermo più Tier Factor (TF) × secondi per ogni task eseguito.',
           },
         },
         {

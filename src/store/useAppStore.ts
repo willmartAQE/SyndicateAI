@@ -124,6 +124,7 @@ import {
 import {
   applySurgicalEdits,
   enforceBookPdfAssemblyPlan,
+  enforceGreenfieldWebAppPlan,
   parseAgentPlanResponse,
   parseAgentToolActions,
   reviewStaticContent,
@@ -4559,8 +4560,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
 
-      const parsedPlan = enforceBookPdfAssemblyPlan(
-        parseAgentPlanResponse(rawPlanText, planningRequest),
+      const parsedPlan = enforceGreenfieldWebAppPlan(
+        enforceBookPdfAssemblyPlan(
+          parseAgentPlanResponse(rawPlanText, planningRequest),
+          planningRequest,
+          projectFiles
+        ),
         planningRequest,
         projectFiles
       );

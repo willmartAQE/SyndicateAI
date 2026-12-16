@@ -481,7 +481,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Swarm Parallelo Live (Fan-Out):',
       proportionalSplitTitle: 'Ripartizione potenza & crediti:',
       welcomeMessage:
-        'Ciao! Sono **Syndai**, il tuo assistente per il Vibe Coding decentralizzato.\n\nOgni nuova macchina riceve **2 SYND di benvenuto** per testare subito la rete. Scegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live pagando direttamente al nodo che esegue il lavoro (`Tier Factor (TF) × secondi`).',
+        'Ciao! Sono **Syndai**, il tuo assistente per il Vibe Coding decentralizzato.\n\nOgni nuova macchina riceve **20 SYND di benvenuto** per testare subito la rete. Scegli **Locale** per generare sul tuo Ollama (0 SYND), oppure **Auto / Rete SYND** per instradare i task sui nodi live pagando direttamente al nodo che esegue il lavoro (`Tier Factor (TF) × secondi`).',
       quickPromptsTitle: 'Prompt rapidi:',
       quickPrompts: [
         'Crea una funzione JS per calcolare la fattoriale',
@@ -722,7 +722,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       howEngineBody:
         'Ollama è il motore gratuito che fa girare l’AI direttamente sul tuo computer (puoi installare il modello migliore per il tuo PC in Impostazioni → Generale). Il Deep Loop (Off / 2× Eco / 3× Max) fa fare all’AI una bozza rapida seguita da un controllo errori automatico prima di consegnarti il codice.',
       earnIntro:
-        'Non servono carte di credito né soldi reali: ogni nuova macchina registrata per la prima volta riceve subito 2 SYND in regalo per partire e testare il sistema, e puoi guadagnare altri Crediti SYND aiutando la community in due modi:',
+        'Non servono carte di credito né soldi reali: ogni nuova macchina registrata per la prima volta riceve subito 20 SYND in regalo per partire e testare il sistema, e puoi guadagnare altri Crediti SYND aiutando la community in due modi:',
       earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Anche mentre non generi nulla',
       earnMethod1Body:
         'Quando il tuo computer è acceso ma fermo, premi "Attiva Sharing Mode" nel pannello a destra. Ogni 5 secondi il nodo invia un segnale anonimo e guadagni crediti al minuto in base alla potenza del tuo hardware (oltre al Tier Factor TF per i task eseguiti):',
@@ -781,7 +781,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       spendCostFormula:
         'Crediti = Tier Factor (TF) del worker che esegue × secondi (S: 0.50 · A: 0.30 · B: 0.10 · C: 0.05 SYND/s)',
       spendCostExample:
-        'Esempio concreto: ogni nuova macchina riceve 2 SYND di benvenuto. Un task di 10s su nodo Tier B (TF 0.10) trasferisce +1.00 SYND diretti al nodo Tier B (10s su Tier S TF 0.50 = 5.00 SYND). Con 1 ora di Sharing Mode su Tier B guadagni ~36 SYND!',
+        'Esempio concreto: ogni nuova macchina riceve 20 SYND di benvenuto. Un task di 10s su nodo Tier B (TF 0.10) trasferisce +1.00 SYND diretti al nodo Tier B (10s su Tier S TF 0.50 = 5.00 SYND). Con 1 ora di Sharing Mode su Tier B guadagni ~36 SYND!',
       stepCounter: (current, total) => `Passo ${current} di ${total}`,
       prev: 'Indietro',
       next: 'Avanti',
@@ -972,7 +972,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       swarmParallelLabel: 'Live Parallel Swarm (Fan-Out):',
       proportionalSplitTitle: 'Compute & credit split:',
       welcomeMessage:
-        'Hi! I am **Syndai**, your assistant for decentralized Vibe Coding.\n\nEvery new machine starts with **2 free SYND Credits** to test the network right away. Choose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, paying the executing worker directly (`Tier Factor (TF) × seconds`).',
+        'Hi! I am **Syndai**, your assistant for decentralized Vibe Coding.\n\nEvery new machine starts with **20 free SYND Credits** to test the network right away. Choose **Local** to run on your own Ollama (0 SYND), or **Auto / SYND Net** to route tasks across live Sharing Mode nodes, paying the executing worker directly (`Tier Factor (TF) × seconds`).',
       quickPromptsTitle: 'Quick prompts:',
       quickPrompts: [
         'Create a JS function to compute a factorial',
@@ -1213,7 +1213,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       howEngineBody:
         'Ollama is the free local engine that runs AI models directly on your computer (you can auto-install the best match for your hardware in Settings → General). Deep Loop (Off / 2× Eco / 3× Max) runs a fast draft followed by an automatic silent defect audit before delivering the final code.',
       earnIntro:
-        'No credit cards or real money are involved: every first-time machine registration automatically receives 2 starter SYND Credits to test the network, and you earn more SYND simply by helping the community in two ways:',
+        'No credit cards or real money are involved: every first-time machine registration automatically receives 20 starter SYND Credits to test the network, and you earn more SYND simply by helping the community in two ways:',
       earnMethod1Title: '1) Sharing Mode (Time-for-Compute) — Passive earnings while idle',
       earnMethod1Body:
         'While your computer is idle, click "Activate Sharing Mode" on the right panel. Every 5 seconds your node sends an anonymous ping and earns SYND Credits per minute based on your hardware Tier (plus Task Tier Factor TF when serving jobs):',
@@ -1272,7 +1272,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       spendCostFormula:
         'Credits = Executing worker Tier Factor (TF) × seconds (S: 0.50 · A: 0.30 · B: 0.10 · C: 0.05 SYND/s)',
       spendCostExample:
-        'Real example: every new machine starts with 2 free SYND Credits. A 10s task on a Tier B worker (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (10s on Tier S TF 0.50 = 5.00 SYND). 1 hour of Tier B Sharing Mode earns ~36 SYND!',
+        'Real example: every new machine starts with 20 free SYND Credits. A 10s task on a Tier B worker (TF 0.10) transfers +1.00 SYND directly to the Tier B owner (10s on Tier S TF 0.50 = 5.00 SYND). 1 hour of Tier B Sharing Mode earns ~36 SYND!',
       stepCounter: (current, total) => `Step ${current} of ${total}`,
       prev: 'Previous',
       next: 'Next',

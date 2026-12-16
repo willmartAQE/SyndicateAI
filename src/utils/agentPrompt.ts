@@ -181,8 +181,24 @@ export function buildAgentSystemPrompt(
 
 const DOC_BOOK_INTENT_RE =
   /\b(libro|book|manuale|manual|capitolo|capitoli|chapter|chapters|scaletta|indice|outline|ebook|romanzo|articolo|tesi|saggio|guida|pdf)\b/i;
-const WEB_UI_INTENT_RE =
-  /\b(html|css|sito\s*web|website|webpage|web\s*app|pagina\s*web|frontend|react|vue|tailwind|browser|dom|landing)\b/i;
+export const WEB_UI_INTENT_RE =
+  /\b(html|css|sito\s*web|website|webpage|web\s*app|webapp|app\s*web|pagina\s*web|dashboard|interfaccia\s*web|frontend|react|vue|tailwind|browser|dom|landing)\b/i;
+
+export function isGreenfieldWebAppRequest(
+  userRequest: string,
+  projectPaths: string[]
+): boolean {
+  if (!WEB_UI_INTENT_RE.test(userRequest)) return false;
+  const meaningful = projectPaths.filter((p) => {
+    const clean = p.trim().toLowerCase();
+    return clean && clean !== '.gitignore' && !clean.startsWith('.syndai/') && !clean.startsWith('.git/');
+  });
+  const hasPkgOrHtml = meaningful.some(
+    (p) => /(?:^|\/)package\.json$/i.test(p) || /\.html?$/i.test(p)
+  );
+  if (hasPkgOrHtml) return false;
+  return meaningful.length <= 2;
+}
 
 function isDocumentWritingTask(
   userRequest: string,
@@ -206,6 +222,7 @@ function pickPromptExamplePaths(
   context: ProjectContextPayload
 ): {
   isDocTask: boolean;
+  isGreenfieldWebApp: boolean;
   examplePath: string;
   readExamplePath: string;
   mkdirExamplePath: string;
@@ -216,10 +233,29 @@ function pickPromptExamplePaths(
     const isPdfAssembly = isBookPdfAssemblyRequest(userRequest);
     return {
       isDocTask: true,
+      isGreenfieldWebApp: false,
       examplePath: isPdfAssembly ? 'build_pdf.py' : 'chapters/01_intro.md',
       readExamplePath: 'outline.md',
       mkdirExamplePath: 'chapters',
       cmdExample: isPdfAssembly ? 'python3 build_pdf.py' : 'python3 -m py_compile build_pdf.py',
+    };
+  }
+  const treePaths = context.treeText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('('));
+  const isGreenfieldWebApp = isGreenfieldWebAppRequest(userRequest, [
+    ...treePaths,
+    ...context.mainFiles.map((f) => f.path),
+  ]);
+  if (isGreenfieldWebApp) {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: true,
+      examplePath: 'index.html',
+      readExamplePath: 'app.js',
+      mkdirExamplePath: 'assets',
+      cmdExample: 'node --check app.js',
     };
   }
   const firstReal =
@@ -228,6 +264,7 @@ function pickPromptExamplePaths(
     'src/main.ts';
   return {
     isDocTask: false,
+    isGreenfieldWebApp: false,
     examplePath: firstReal,
     readExamplePath: firstReal,
     mkdirExamplePath: 'src/utils',
@@ -281,7 +318,7 @@ export function buildAgentPlanPrompt(
   ragContext = ''
 ): string {
   const replyLang = language === 'en' ? 'English' : 'Italian';
-  const { isDocTask, examplePath } = pickPromptExamplePaths(userRequest, context);
+  const { isDocTask, isGreenfieldWebApp, examplePath } = pickPromptExamplePaths(userRequest, context);
   const exampleAction =
     context.mainFiles.some((f) => f.path === examplePath) ||
     context.treeText.split(/\r?\n/).some((line) => line.trim() === examplePath)
@@ -340,6 +377,15 @@ export function buildAgentPlanPrompt(
           'List no individual chapters as write targets for this assembly request. The script must handle Markdown files and PDF-library errors explicitly, without silently reporting success when no PDF was created.',
         ]
       : []),
+    ...(isGreenfieldWebApp
+      ? [
+          '',
+          '=== GREENFIELD WEB APP ARCHITECTURE ===',
+          'This project is an empty/new folder requesting a browser web app (no package.json yet).',
+          'Plan a COMPLETE standalone browser application runnable directly via `index.html`, `styles.css`, and `app.js` (NOT a single `src/main.ts` Node script and NO unbundled `npm` dependencies like `node-fetch`).',
+          'Do NOT invent fake REST API domains (such as `api.wallstreetborsa.it`): use rich, realistic client-side datasets + interactive Canvas/SVG charts and analytics in `app.js` (with optional verified public endpoints only if gracefully backed by local sample data).',
+        ]
+      : []),
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — FAST STRICT JSON ONLY) ===',
     `Output ONLY ONE valid \`\`\`json ... \`\`\` block (NO intro text, NO markdown headings, NO prose outside JSON, NO code yet).`,
@@ -350,7 +396,15 @@ export function buildAgentPlanPrompt(
     '{',
     '  "explanation": "One concise sentence of the planned changes",',
     '  "files": [',
-    `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "Short target edit" }`,
+    ...(isGreenfieldWebApp
+      ? [
+          '    { "path": "index.html", "action": "create", "summary": "Main HTML entry with dashboard containers, controls and chart canvas" },',
+          '    { "path": "styles.css", "action": "create", "summary": "Complete dark analytical theme styling and responsive layout" },',
+          '    { "path": "app.js", "action": "create", "summary": "Interactive analytics logic, realistic datasets, Canvas/SVG charts and DOM handlers" }',
+        ]
+      : [
+          `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "Short target edit" }`,
+        ]),
     '  ],',
     '  "commands": [],',
     '  "commitMessage": "feat(scope): short conventional commit message"',
@@ -442,7 +496,7 @@ export function buildAgentExecutionPrompt(params: {
               ]),
         ]
       : [
-          '- API/Network tasks: verify real endpoint URLs, params, HTTP status checks (`res.ok`), `await res.json()`, and render ALL requested items visibly into the DOM with clear loading/error feedback. Declare every DOM variable (e.g. `document.getElementById(...)`); NEVER leave stub functions.',
+          '- API/Network tasks: NEVER invent fake domains (like `wallstreetborsa.it` or `api.example.com`), NEVER import Node-only packages like `node-fetch` in browser code, and NEVER import local modules you did not create (`./chartRenderer`). If no backend API exists yet, implement realistic structured client-side datasets + live interactive SVG/Canvas rendering with clear controls.',
           '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
         ]),
     ...(bookPdfAssembly

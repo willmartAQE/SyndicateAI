@@ -15,7 +15,7 @@ const BENCHMARK_ADMIN_TOKEN = String(process.env.SYND_BENCHMARK_ADMIN_TOKEN || '
 const BENCHMARK_ADMIN_ENABLED = Buffer.byteLength(BENCHMARK_ADMIN_TOKEN, 'utf8') >= 32;
 const ONLINE_THRESHOLD_MS = 15_000; // Un nodo e' considerato online se ha inviato ping negli ultimi 15s
 const MAX_CREDIT_DELTA_SEC = 15; // Limite massimo per singolo tick heartbeat per evitare salti anomali
-const WELCOME_BONUS_CREDITS = 2; // Crediti SYND di benvenuto per ogni nuova macchina registrata
+const WELCOME_BONUS_CREDITS = 20; // Crediti SYND di benvenuto per ogni nuova macchina registrata
 const TIER_TASK_FACTOR = {
   S: 0.5,
   A: 0.3,
@@ -1058,7 +1058,7 @@ function selectBestWorker({
     const capabilityBand =
       modelStrategy === 'best-fit' && effectiveSpeed >= 10
         ? (scoreCodingModelFamily(matchedModel) >= 80 ? 10 : 0) +
-          (paramB >= 14 ? 3 : paramB >= 7 ? 2 : 1)
+        (paramB >= 14 ? 3 : paramB >= 7 ? 2 : 1)
         : 0;
     const workerBackend = String(worker.workerBackend || row.worker_backend || 'ollama').toLowerCase();
     const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(worker, row);
@@ -1295,7 +1295,7 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
   candidates.sort(
     (a, b) =>
       (b.trustScore >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0) -
-        (a.trustScore >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0) ||
+      (a.trustScore >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0) ||
       a.alreadyInSwarm - b.alreadyInSwarm ||
       a.busyCount - b.busyCount ||
       b.effectiveSpeed - a.effectiveSpeed ||
@@ -1581,11 +1581,11 @@ function serializeNode(row, now = Date.now()) {
   const liveWorker = activeWorkers.get(row.id);
   const workerReady = Boolean(
     liveWorker &&
-      liveWorker.ws &&
-      liveWorker.ws.readyState === 1 &&
-      liveWorker.isSharing &&
-      liveWorker.ollamaRunning &&
-      liveWorker.models.length > 0
+    liveWorker.ws &&
+    liveWorker.ws.readyState === 1 &&
+    liveWorker.isSharing &&
+    liveWorker.ollamaRunning &&
+    liveWorker.models.length > 0
   );
   const trainingReady = Boolean(
     liveWorker && liveWorker.ws && liveWorker.ws.readyState === 1 && liveWorker.isSharing && liveWorker.trainingCapable
@@ -1637,8 +1637,8 @@ const allowedOrigins =
   CORS_ORIGIN === '*'
     ? '*'
     : CORS_ORIGIN.split(',')
-        .map((o) => o.trim())
-        .filter(Boolean);
+      .map((o) => o.trim())
+      .filter(Boolean);
 
 const app = express();
 app.use(
@@ -1844,20 +1844,20 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
   const dispatchPayload = isE2e
     ? null
     : {
-        workerWs: selected.worker.ws,
-        payload: {
-          type: 'worker-task-assign',
-          jobId,
-          model: selected.matchedModel,
-          prompt: String(sub.prompt || ''),
-          language: swarm.language,
-          systemOverride:
-            typeof sub.systemOverride === 'string' ? sub.systemOverride : undefined,
-          temperature: typeof sub.temperature === 'number' ? sub.temperature : undefined,
-          maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
-          numCtx: typeof sub.numCtx === 'number' ? sub.numCtx : undefined,
-        },
-      };
+      workerWs: selected.worker.ws,
+      payload: {
+        type: 'worker-task-assign',
+        jobId,
+        model: selected.matchedModel,
+        prompt: String(sub.prompt || ''),
+        language: swarm.language,
+        systemOverride:
+          typeof sub.systemOverride === 'string' ? sub.systemOverride : undefined,
+        temperature: typeof sub.temperature === 'number' ? sub.temperature : undefined,
+        maxTokens: typeof sub.maxTokens === 'number' ? sub.maxTokens : undefined,
+        numCtx: typeof sub.numCtx === 'number' ? sub.numCtx : undefined,
+      },
+    };
 
   return { assignment, dispatchPayload };
 }
@@ -2810,9 +2810,9 @@ wss.on('connection', (ws) => {
         Number.isFinite(requestedFarmerSpeed) && requestedFarmerSpeed > 0
           ? Math.min(10000, requestedFarmerSpeed)
           : getEffectiveNodeSpeed(
-              requester,
-              Number(requester.estimated_tflops) || MIN_NODE_TFLOPS
-            );
+            requester,
+            Number(requester.estimated_tflops) || MIN_NODE_TFLOPS
+          );
       const modelStrategy = msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact';
 
       const weightRank = { heavy: 3, medium: 2, light: 1 };
@@ -2839,8 +2839,8 @@ wss.on('connection', (ws) => {
           error: minWorkerSpeed > 0
             ? `Nessun worker compatibile raggiunge la velocità del farmer (${minWorkerSpeed.toFixed(2)} token/s).`
             : isE2e
-            ? `Nessun nodo worker E2E in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`
-            : `Nessun nodo worker in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`,
+              ? `Nessun nodo worker E2E in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`
+              : `Nessun nodo worker in Sharing Mode ha un modello compatibile con '${requestedModel}' per lo Swarm.`,
         });
         return;
       }

@@ -143,7 +143,7 @@ async function main() {
     );
     assert.equal(regReq.status, 201);
     assert.equal(regReq.data.verifiedIdentity, true);
-    assert.equal(regReq.data.credits, 2);
+    assert.equal(regReq.data.credits, 20);
     assert.ok(regReq.data.authToken);
 
     const regW1 = await registerSignedNode(
@@ -161,9 +161,9 @@ async function main() {
     assert.equal(regW1.status, 201);
     assert.equal(regW2.status, 201);
     assert.equal(regW3.status, 201);
-    assert.equal(regW1.data.credits, 2);
-    assert.equal(regW2.data.credits, 2);
-    assert.equal(regW3.data.credits, 2);
+    assert.equal(regW1.data.credits, regReq.data.credits);
+    assert.equal(regW2.data.credits, regReq.data.credits);
+    assert.equal(regW3.data.credits, regReq.data.credits);
 
     // 2. Verify spoofing protections on /register, /heartbeat, and WS
     const spoofRegister = await registerSignedNode(

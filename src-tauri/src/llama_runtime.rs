@@ -45,7 +45,7 @@ fn managed_child_slot() -> &'static Mutex<Option<(Child, String, String, u16)>> 
     MANAGED_LLAMA_CHILD.get_or_init(|| Mutex::new(None))
 }
 
-fn home_synd_dir() -> PathBuf {
+pub(crate) fn home_synd_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -58,11 +58,11 @@ fn home_synd_dir() -> PathBuf {
     std::env::temp_dir().join("synd-ai")
 }
 
-fn llama_bin_dir() -> PathBuf {
+pub(crate) fn llama_bin_dir() -> PathBuf {
     home_synd_dir().join("bin")
 }
 
-fn llama_models_dir() -> PathBuf {
+pub(crate) fn llama_models_dir() -> PathBuf {
     home_synd_dir().join("models")
 }
 
@@ -138,13 +138,123 @@ pub fn select_llama_cpp_release_asset(
     None
 }
 
+fn decode_percent_basic(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let mut kv = pair.splitn(2, '=');
+        let k = kv.next()?.trim();
+        let v = kv.next().unwrap_or("").trim();
+        if k == key && !v.is_empty() {
+            return Some(decode_percent_basic(v));
+        }
+    }
+    None
+}
+
+pub fn normalize_direct_gguf_url(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut split_q = trimmed.splitn(2, '?');
+    let base_url = split_q.next()?.trim();
+    let query_opt = split_q.next();
+    let lower_base = base_url.to_ascii_lowercase();
+
+    let hf_prefix_len = if lower_base.starts_with("https://huggingface.co/") {
+        Some("https://huggingface.co/".len())
+    } else if lower_base.starts_with("http://huggingface.co/") {
+        Some("http://huggingface.co/".len())
+    } else if lower_base.starts_with("https://www.huggingface.co/") {
+        Some("https://www.huggingface.co/".len())
+    } else if lower_base.starts_with("http://www.huggingface.co/") {
+        Some("http://www.huggingface.co/".len())
+    } else {
+        None
+    };
+
+    if let Some(plen) = hf_prefix_len {
+        let rest_path = base_url[plen..].trim_matches('/');
+        let segs: Vec<&str> = rest_path.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 2 {
+            let owner = segs[0];
+            let repo = segs[1];
+            let kind = segs.get(2).copied().unwrap_or("");
+            let branch = segs.get(3).copied().unwrap_or("main");
+            if kind == "tree" {
+                if let Some(q) = query_opt {
+                    if let Some(info_file) = extract_query_param(q, "show_file_info") {
+                        let clean_file = info_file.trim_start_matches('/');
+                        if clean_file.to_ascii_lowercase().ends_with(".gguf") {
+                            let dl = format!(
+                                "https://huggingface.co/{}/{}/resolve/{}/{}",
+                                owner, repo, branch, clean_file
+                            );
+                            return Some((dl, clean_file.replace('/', "_")));
+                        }
+                    }
+                }
+                return None;
+            }
+            if (kind == "blob" || kind == "resolve") && segs.len() >= 5 {
+                let file_rel = segs[4..].join("/");
+                if file_rel.to_ascii_lowercase().ends_with(".gguf") {
+                    let dl = format!(
+                        "https://huggingface.co/{}/{}/resolve/{}/{}",
+                        owner, repo, branch, file_rel
+                    );
+                    return Some((dl, file_rel.replace('/', "_")));
+                }
+            }
+        }
+        return None;
+    }
+
+    if (lower_base.starts_with("https://") || lower_base.starts_with("http://"))
+        && lower_base.ends_with(".gguf")
+    {
+        let file_name = base_url
+            .split('/')
+            .last()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("model.gguf")
+            .to_string();
+        return Some((trimmed.to_string(), file_name));
+    }
+
+    None
+}
+
 pub fn parse_hf_gguf_spec(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    let stripped = if lower.starts_with("hf.co/") {
+    let raw_stripped = if lower.starts_with("hf.co/") {
         &trimmed["hf.co/".len()..]
     } else if lower.starts_with("huggingface://") {
         trimmed["huggingface://".len()..].trim_start_matches('/')
@@ -152,10 +262,15 @@ pub fn parse_hf_gguf_spec(raw: &str) -> Option<(String, Option<String>)> {
         trimmed["https://huggingface.co/".len()..].trim_matches('/')
     } else if lower.starts_with("http://huggingface.co/") {
         trimmed["http://huggingface.co/".len()..].trim_matches('/')
+    } else if lower.starts_with("https://www.huggingface.co/") {
+        trimmed["https://www.huggingface.co/".len()..].trim_matches('/')
+    } else if lower.starts_with("http://www.huggingface.co/") {
+        trimmed["http://www.huggingface.co/".len()..].trim_matches('/')
     } else {
         return None;
     };
 
+    let stripped = raw_stripped.split('?').next().unwrap_or("").trim_matches('/');
     if stripped.to_ascii_lowercase().ends_with(".gguf") {
         return None;
     }
@@ -209,8 +324,9 @@ pub fn select_hf_gguf_file(files: &[String], quant_hint: Option<&str>) -> Option
     ggufs.first().map(|s| (*s).clone())
 }
 
-fn emit_progress(
+fn emit_progress_event(
     app: &AppHandle,
+    event_name: &str,
     model_id: &str,
     status: &str,
     completed: u64,
@@ -226,7 +342,7 @@ fn emit_progress(
         0.0
     };
     let _ = app.emit(
-        "engine-install-progress",
+        event_name,
         EngineInstallProgress {
             model_id: model_id.to_string(),
             status: status.to_string(),
@@ -239,8 +355,18 @@ fn emit_progress(
     );
 }
 
-async fn download_stream_to_file(
+pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let slash_idx = header_val.rfind('/')?;
+    let tail = header_val[slash_idx + 1..].trim();
+    if tail == "*" || tail.is_empty() {
+        return None;
+    }
+    tail.parse::<u64>().ok()
+}
+
+pub(crate) async fn download_stream_to_event(
     app: &AppHandle,
+    event_name: &str,
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
@@ -256,26 +382,82 @@ async fn download_stream_to_file(
     }
 
     let tmp = dest.with_extension("part");
-    let resp = client
-        .get(url)
-        .header("User-Agent", "Syndicate-AI/1.0")
-        .send()
+    let mut existing_bytes = tokio::fs::metadata(&tmp)
+        .await
+        .map(|m| if m.is_file() { m.len() } else { 0 })
+        .unwrap_or(0);
+
+    let send_download_req = |range_from: u64| {
+        let mut req = client.get(url).header("User-Agent", "Syndicate-AI/1.0");
+        if range_from > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={}-", range_from));
+        }
+        req.send()
+    };
+
+    let mut resp = send_download_req(existing_bytes)
         .await
         .map_err(|e| format!("Download {} fallito: {}", label, e))?;
+
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let cr_total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total);
+        if let Some(t) = cr_total {
+            if t > 0 && existing_bytes >= t {
+                tokio::fs::rename(&tmp, dest)
+                    .await
+                    .map_err(|e| format!("Errore salvataggio {}: {}", dest.display(), e))?;
+                emit_progress_event(app, event_name, label, "success", t, t, 0.0, true);
+                return Ok(());
+            }
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+        existing_bytes = 0;
+        resp = send_download_req(0)
+            .await
+            .map_err(|e| format!("Download {} fallito: {}", label, e))?;
+    }
+
     if !resp.status().is_success() {
         return Err(format!("Download {} HTTP {}", label, resp.status()));
     }
 
-    let total = resp.content_length().unwrap_or(0);
-    let mut stream = resp.bytes_stream();
-    let mut file = tokio::fs::File::create(&tmp)
-        .await
-        .map_err(|e| format!("Errore creazione file {}: {}", tmp.display(), e))?;
+    let is_resumed =
+        resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_bytes > 0;
+    let cr_total = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total);
 
-    let mut completed: u64 = 0;
+    let total = if is_resumed {
+        cr_total.unwrap_or_else(|| existing_bytes.saturating_add(resp.content_length().unwrap_or(0)))
+    } else {
+        existing_bytes = 0;
+        resp.content_length().unwrap_or(0)
+    };
+
+    let mut stream = resp.bytes_stream();
+    let mut file = if is_resumed {
+        tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&tmp)
+            .await
+            .map_err(|e| format!("Errore apertura resume {}: {}", tmp.display(), e))?
+    } else {
+        tokio::fs::File::create(&tmp)
+            .await
+            .map_err(|e| format!("Errore creazione file {}: {}", tmp.display(), e))?
+    };
+
+    let mut completed: u64 = existing_bytes;
     let mut last_emit = Instant::now();
     let mut last_sample_time = Instant::now();
-    let mut last_sample_bytes: u64 = 0;
+    let mut last_sample_bytes: u64 = existing_bytes;
     let mut smoothed_mbps: f64 = 0.0;
 
     while let Some(chunk_res) = stream.next().await {
@@ -304,7 +486,7 @@ async fn download_stream_to_file(
         }
         if last_emit.elapsed() >= Duration::from_millis(120) {
             last_emit = Instant::now();
-            emit_progress(app, label, "downloading", completed, total, smoothed_mbps, false);
+            emit_progress_event(app, event_name, label, "downloading", completed, total, smoothed_mbps, false);
         }
     }
 
@@ -315,11 +497,31 @@ async fn download_stream_to_file(
     tokio::fs::rename(&tmp, dest)
         .await
         .map_err(|e| format!("Errore salvataggio {}: {}", dest.display(), e))?;
-    emit_progress(app, label, "success", completed, total.max(completed), smoothed_mbps, true);
+    emit_progress_event(app, event_name, label, "success", completed, total.max(completed), smoothed_mbps, true);
     Ok(())
 }
 
-fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
+async fn download_stream_to_file(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    label: &str,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    download_stream_to_event(
+        app,
+        "engine-install-progress",
+        client,
+        url,
+        dest,
+        label,
+        cancel_flag,
+    )
+    .await
+}
+
+pub(crate) fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -456,25 +658,16 @@ async fn resolve_and_prepare_gguf_path(
         return Err("Specifica un percorso .gguf o un URI Hugging Face.".to_string());
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    // 1. URL diretto .gguf (es. https://huggingface.co/.../resolve/main/model.gguf)
-    if (lower.starts_with("https://") || lower.starts_with("http://")) && lower.ends_with(".gguf") {
-        let file_name = trimmed
-            .split('/')
-            .last()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("model.gguf")
-            .split('?')
-            .next()
-            .unwrap_or("model.gguf");
-        let dest = llama_models_dir().join(file_name);
+    // 1. URL diretto .gguf o link browser Hugging Face (/tree/main?show_file_info=..., /blob/..., /resolve/...)
+    if let Some((dl_url, file_name)) = normalize_direct_gguf_url(trimmed) {
+        let dest = llama_models_dir().join(&file_name);
         if !dest.is_file() {
             download_stream_to_file(
                 app,
                 &state.http_client,
-                trimmed,
+                &dl_url,
                 &dest,
-                file_name,
+                &file_name,
                 Some(&state.cancel_model_install),
             )
             .await?;
@@ -686,6 +879,32 @@ mod tests {
             parse_hf_gguf_spec("https://huggingface.co/unsloth/Qwen3-8B-GGUF"),
             Some(("unsloth/Qwen3-8B-GGUF".to_string(), None))
         );
+        assert_eq!(
+            parse_hf_gguf_spec("https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main"),
+            Some(("unsloth/Qwen3.8-27B-GGUF".to_string(), None))
+        );
+        assert_eq!(
+            normalize_direct_gguf_url(
+                "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main?show_file_info=Qwen3.8-27B-UD-IQ1_S.gguf"
+            ),
+            Some((
+                "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-IQ1_S.gguf".to_string(),
+                "Qwen3.8-27B-UD-IQ1_S.gguf".to_string()
+            ))
+        );
+        assert_eq!(
+            normalize_direct_gguf_url(
+                "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-Q4_K_M.gguf"
+            ),
+            Some((
+                "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-Q4_K_M.gguf".to_string(),
+                "Qwen3.8-27B-Q4_K_M.gguf".to_string()
+            ))
+        );
+
+        assert_eq!(parse_content_range_total("bytes 1024-4095/8192"), Some(8192));
+        assert_eq!(parse_content_range_total("bytes */4096"), Some(4096));
+        assert_eq!(parse_content_range_total("bytes 0-100/*"), None);
 
         let files = vec![
             "README.md".to_string(),

@@ -1,5 +1,5 @@
 import { AgentPlannedFileChange } from '../types';
-import { isBookPdfAssemblyRequest } from './agentPrompt';
+import { isBookPdfAssemblyRequest, isGreenfieldWebAppRequest } from './agentPrompt';
 
 export interface SurgicalEditBlock {
   search: string;
@@ -49,6 +49,50 @@ export function enforceBookPdfAssemblyPlan(
     ],
     commands: [command],
     commitMessage: 'feat(book): genera il PDF completo con indice',
+  };
+}
+
+/**
+ * Evita piani monchi (es. un solo `src/main.ts`) quando l'utente chiede una Web App su cartella vuota.
+ */
+export function enforceGreenfieldWebAppPlan(
+  plan: ParsedAgentPlanResponse,
+  userRequest: string,
+  projectPaths: string[]
+): ParsedAgentPlanResponse {
+  if (!isGreenfieldWebAppRequest(userRequest, projectPaths)) return plan;
+  const hasHtmlInPlan = plan.files.some((f) => /\.html?$/i.test(f.path));
+  if (hasHtmlInPlan && plan.files.length >= 2) return plan;
+
+  const extraUsefulFiles = plan.files.filter(
+    (f) =>
+      f.path !== 'src/main.ts' &&
+      f.path !== 'index.html' &&
+      f.path !== 'styles.css' &&
+      f.path !== 'app.js' &&
+      /\.(css|js|svg|json)$/i.test(f.path)
+  );
+  const scaffoldFiles: AgentPlannedFileChange[] = [
+    {
+      path: 'index.html',
+      action: 'create',
+      summary: 'Pagina HTML principale con layout dashboard, controlli interattivi e container grafici',
+    },
+    {
+      path: 'styles.css',
+      action: 'create',
+      summary: 'Foglio di stile completo responsive per tema analitico e componenti UI',
+    },
+    {
+      path: 'app.js',
+      action: 'create',
+      summary: 'Logica applicativa client-side, dataset realistico offline/fallback e rendering grafici Canvas/SVG',
+    },
+    ...extraUsefulFiles,
+  ];
+  return {
+    ...plan,
+    files: deduplicatePlannedFiles(scaffoldFiles),
   };
 }
 
@@ -952,6 +996,46 @@ export function validateFrontendProjectIntegrity(
             `[${js.path}] Selettore DOM #${targetId} non trovato in nessun file HTML del progetto.`
           );
         }
+      }
+    }
+
+    if (
+      !pathSet.has('package.json') &&
+      /(?:from\s+['"]node-fetch['"]|require\s*\(\s*['"]node-fetch['"]\s*\))/.test(js.content)
+    ) {
+      issues.push(
+        `[${js.path}] 'node-fetch' non funziona nel browser e manca package.json; usa JavaScript vanilla/Canvas o fetch() nativo con fallback offline.`
+      );
+    }
+
+    const baseDir = js.path.includes('/') ? js.path.slice(0, js.path.lastIndexOf('/')) : '';
+    for (const m of js.content.matchAll(
+      /(?:from\s+|import\s*\(|require\s*\()\s*['"](\.\.?\/[^'"]+)['"]/g
+    )) {
+      const rawRel = m[1].trim().split('?')[0];
+      const joinedParts = [...(baseDir ? baseDir.split('/') : []), ...rawRel.split('/')];
+      const resolvedParts: string[] = [];
+      for (const seg of joinedParts) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') resolvedParts.pop();
+        else resolvedParts.push(seg);
+      }
+      const resolved = resolvedParts.join('/');
+      const candidates = [
+        resolved,
+        `${resolved}.js`,
+        `${resolved}.mjs`,
+        `${resolved}.ts`,
+        `${resolved}.jsx`,
+        `${resolved}.tsx`,
+        `${resolved}/index.js`,
+        `${resolved}/index.ts`,
+        `${resolved}/index.tsx`,
+      ];
+      if (!candidates.some((c) => pathSet.has(c))) {
+        issues.push(
+          `[${js.path}] Import locale inesistente: "${rawRel}" (modulo assente nel progetto).`
+        );
       }
     }
 

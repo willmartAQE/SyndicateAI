@@ -55,6 +55,7 @@ export interface HardwareSpecs {
   gpuVramGb: number;
   gpuCount?: number;
   measuredCpuGflops: number;
+  measuredRamBwGbs?: number;
   estimatedGpuTflops: number;
   estimatedTotalTflops: number;
   os: string;
@@ -72,6 +73,7 @@ export interface EngineRecommendation {
   isProNode: boolean;
   isAppleSilicon: boolean;
   hardwareSummary: string;
+  estimatedTokPerSec?: number;
 }
 
 export interface EngineInstallProgress {

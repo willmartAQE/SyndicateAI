@@ -116,7 +116,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
             >
               {isSharing ? (
                 <>
-                  <Wifi className="h-3 w-3 animate-pulse" />
+                  <Wifi className="h-3 w-3" />
                   {t.sharingActive}
                 </>
               ) : (
@@ -249,7 +249,7 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
               {t.livePowerTitle}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-500/30">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               LIVE
             </span>
           </div>
@@ -494,8 +494,8 @@ export const NetworkPanel: React.FC<NetworkPanelProps> = ({
               <Trophy className="h-4 w-4 text-amber-400" />
               {t.leaderboardTitle}
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               {t.topCount(liveLeaderboard.length)}
             </span>
           </div>

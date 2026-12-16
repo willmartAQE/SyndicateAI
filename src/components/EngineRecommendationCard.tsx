@@ -163,7 +163,7 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-lg font-extrabold tracking-tight text-white">
+              <span className="text-lg font-semibold tracking-tight text-white">
                 {engineRecommendation.displayName}
               </span>
               {engineRecommendation.isProNode && (
@@ -196,6 +196,12 @@ export const EngineRecommendationCard: React.FC<EngineRecommendationCardProps> =
           <span className="inline-flex items-center gap-1.5 font-mono text-slate-400">
             <Cpu className="h-3.5 w-3.5 text-slate-500" />
             {engineRecommendation.hardwareSummary}
+            {typeof engineRecommendation.estimatedTokPerSec === 'number' &&
+              engineRecommendation.estimatedTokPerSec > 0 && (
+              <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-emerald-300">
+                  ~{engineRecommendation.estimatedTokPerSec.toFixed(1)} tok/s
+                </span>
+              )}
           </span>
           <span className="font-semibold italic text-orange-300">
             “{t.allianceNote}”

@@ -101,6 +101,16 @@ test('normalizePullModelUri converts Hugging Face URLs and preserves Ollama tags
     'hf.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M'
   );
   assert.equal(
+    normalizePullModelUri(
+      'https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/tree/main?show_file_info=Qwen3.8-27B-UD-IQ1_S.gguf'
+    ),
+    'hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S'
+  );
+  assert.equal(
+    normalizePullModelUri('https://huggingface.co/unsloth/Qwen3-8B-GGUF/blob/main/Qwen3-8B-Q4_K_M.gguf'),
+    'hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M'
+  );
+  assert.equal(
     normalizePullModelUri('huggingface://TheBloke/phi-2-GGUF'),
     'hf.co/TheBloke/phi-2-GGUF'
   );

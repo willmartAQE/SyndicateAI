@@ -144,9 +144,9 @@ async function main() {
       measuredCpuGflops: 800,
     });
 
-    assert.equal(requester.credits, 2);
-    assert.equal(worker1.credits, 2);
-    assert.equal(worker2.credits, 2);
+    assert.equal(requester.credits, 20);
+    assert.equal(worker1.credits, requester.credits);
+    assert.equal(worker2.credits, requester.credits);
     assert.equal(worker1.tier, 'A');
     assert.equal(worker2.tier, 'S');
     assert.ok(worker2.estimatedTflops > worker1.estimatedTflops);
@@ -330,8 +330,8 @@ async function main() {
     const requesterSpent = Number((2.0 - requesterNode.credits).toFixed(6));
     const totalCredited = Number((s1.creditsTransferred + s2.creditsTransferred).toFixed(6));
     assert.equal(requesterSpent, totalCredited, 'Requester debit must equal total credited');
-    assert.ok(w2Node.credits >= Number((2.0 + s1.creditsTransferred).toFixed(6)));
-    assert.ok(w1Node.credits >= Number((2.0 + s2.creditsTransferred).toFixed(6)));
+    assert.ok(w2Node.credits >= Number((worker2.credits + s1.creditsTransferred).toFixed(6)));
+    assert.ok(w1Node.credits >= Number((worker1.credits + s2.creditsTransferred).toFixed(6)));
 
     // Verify TF * seconds proportionality: Tier S (0.50 * ~0.65s) earned strictly more than Tier A (0.30 * ~0.45s)
     assert.ok(s1.creditsTransferred > s2.creditsTransferred);

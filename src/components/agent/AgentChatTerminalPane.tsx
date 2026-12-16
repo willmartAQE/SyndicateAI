@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Mic,
   Package,
   Paperclip,
   Play,
@@ -34,13 +35,26 @@ import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { SegmentedControl } from '../ui/segmented-control';
-import { ctxClear, ctxSearch, ctxStats, isTauriRuntime } from '../../services/tauriBridge';
+import {
+  cancelVoiceDictationInstall,
+  ctxClear,
+  ctxSearch,
+  ctxStats,
+  ensureVoiceDictationReady,
+  isTauriRuntime,
+} from '../../services/tauriBridge';
+import {
+  ActiveMicrophoneSession,
+  startMicrophoneRecording,
+  transcribeAudioViaSherpaWs,
+} from '../../utils/voiceDictation';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ChatAttachment,
   ContextSearchHit,
   ContextStats,
   DeepLoopLevel,
+  EngineInstallProgress,
   RoutingMode,
 } from '../../types';
 import {
@@ -180,6 +194,98 @@ export const AgentChatTerminalPane: React.FC = () => {
   const [ctxSearchResults, setCtxSearchResults] = useState<ContextSearchHit[]>([]);
   const [ctxStatsInfo, setCtxStatsInfo] = useState<ContextStats | null>(null);
   const [ctxSearching, setCtxSearching] = useState(false);
+
+  const [voiceState, setVoiceState] = useState<
+    'idle' | 'installing' | 'recording' | 'transcribing'
+  >('idle');
+  const [voiceProgress, setVoiceProgress] = useState<EngineInstallProgress | null>(null);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const micSessionRef = useRef<ActiveMicrophoneSession | null>(null);
+  const voiceWsUrlRef = useRef<string>('ws://127.0.0.1:11436');
+
+  useEffect(() => {
+    return () => {
+      micSessionRef.current?.cancel();
+      micSessionRef.current = null;
+    };
+  }, []);
+
+  const handleToggleVoiceDictation = async () => {
+    setVoiceError(null);
+    if (voiceState === 'installing') {
+      await cancelVoiceDictationInstall();
+      setVoiceState('idle');
+      setVoiceProgress(null);
+      return;
+    }
+
+    if (voiceState === 'recording') {
+      const session = micSessionRef.current;
+      micSessionRef.current = null;
+      setVoiceLevel(0);
+      if (!session) {
+        setVoiceState('idle');
+        return;
+      }
+      setVoiceState('transcribing');
+      try {
+        const pcm16k = await session.stop();
+        const transcript = await transcribeAudioViaSherpaWs(voiceWsUrlRef.current, pcm16k);
+        if (transcript) {
+          setChatInput((prev) => {
+            const trimmedEnd = prev.replace(/[ \t]+$/, '');
+            if (!trimmedEnd) return transcript;
+            return /\n$/.test(trimmedEnd) ? `${trimmedEnd}${transcript}` : `${trimmedEnd} ${transcript}`;
+          });
+        }
+      } catch (err) {
+        setVoiceError(
+          err instanceof Error
+            ? err.message
+            : typeof err === 'string'
+              ? err
+              : 'Errore trascrizione vocale offline.'
+        );
+      } finally {
+        setVoiceState('idle');
+      }
+      return;
+    }
+
+    if (voiceState === 'transcribing') return;
+
+    if (!isTauriRuntime()) {
+      setVoiceError(
+        language === 'en'
+          ? 'Offline voice dictation requires the Syndicate AI desktop app.'
+          : 'La dettatura vocale offline richiede l app desktop Syndicate AI.'
+      );
+      return;
+    }
+
+    setVoiceState('installing');
+    try {
+      const status = await ensureVoiceDictationReady((p) => setVoiceProgress(p));
+      voiceWsUrlRef.current = status.wsUrl;
+      setVoiceProgress(null);
+      const mic = await startMicrophoneRecording((lvl) => setVoiceLevel(lvl));
+      micSessionRef.current = mic;
+      setVoiceState('recording');
+    } catch (err) {
+      micSessionRef.current?.cancel();
+      micSessionRef.current = null;
+      setVoiceState('idle');
+      setVoiceProgress(null);
+      setVoiceError(
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Impossibile avviare la dettatura vocale.'
+      );
+    }
+  };
 
   const openCtxSearchModal = async (initialQuery = '') => {
     setCtxModalOpen(true);
@@ -1208,6 +1314,40 @@ export const AgentChatTerminalPane: React.FC = () => {
             />
           )}
 
+          {(voiceError || voiceState !== 'idle') && (
+            <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 bg-slate-950/60 px-2.5 py-1 text-[10px]">
+              {voiceError ? (
+                <span className="truncate text-rose-300">{voiceError}</span>
+              ) : voiceState === 'installing' ? (
+                <span className="truncate font-mono text-cyan-300">
+                  {language === 'en' ? 'Setting up Parakeet v3 voice engine' : 'Setup voce offline Parakeet v3'}{' '}
+                  {voiceProgress ? `(${Math.round(voiceProgress.percent)}% • ${voiceProgress.modelId})` : '...'}
+                </span>
+              ) : voiceState === 'recording' ? (
+                <span className="flex items-center gap-1.5 text-rose-300">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+                  {language === 'en'
+                    ? 'Listening offline... click Mic again to transcribe'
+                    : 'In ascolto offline... riclicca il microfono per trascrivere'}
+                </span>
+              ) : (
+                <span className="flex items-center gap-1.5 text-emerald-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  {language === 'en' ? 'Transcribing locally...' : 'Trascrizione locale...'}
+                </span>
+              )}
+              {voiceError && (
+                <button
+                  type="button"
+                  onClick={() => setVoiceError(null)}
+                  className="text-slate-400 hover:text-slate-200"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 px-2 py-1.5">
             <div className="flex items-center gap-1">
               <button
@@ -1220,6 +1360,47 @@ export const AgentChatTerminalPane: React.FC = () => {
                 <Paperclip className="h-3 w-3 text-cyan-300" />
                 <ImageIcon className="h-3 w-3 text-violet-300" />
                 <span>+</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy || voiceState === 'transcribing'}
+                onClick={() => void handleToggleVoiceDictation()}
+                title={
+                  voiceState === 'recording'
+                    ? language === 'en'
+                      ? 'Stop and transcribe offline (Parakeet v3)'
+                      : 'Ferma e trascrivi offline (Parakeet v3)'
+                    : voiceState === 'installing'
+                      ? language === 'en'
+                        ? 'Cancel voice engine download'
+                        : 'Annulla download motore vocale'
+                      : language === 'en'
+                        ? 'Offline voice dictation (Parakeet v3, zero cloud)'
+                        : 'Dettatura vocale offline (Parakeet v3, zero cloud)'
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition disabled:opacity-45 ${
+                  voiceState === 'recording'
+                    ? 'border-rose-500/70 bg-rose-500/20 text-rose-200'
+                    : voiceState === 'installing'
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                      : 'border-slate-700/80 bg-slate-800/80 text-slate-200 hover:border-emerald-500/60 hover:text-emerald-200'
+                }`}
+              >
+                {voiceState === 'installing' || voiceState === 'transcribing' ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />
+                ) : (
+                  <Mic
+                    className={`h-3 w-3 ${
+                      voiceState === 'recording' ? 'text-rose-400' : 'text-emerald-300'
+                    }`}
+                  />
+                )}
+                {voiceState === 'recording' && (
+                  <span
+                    className="h-1.5 rounded-full bg-rose-400 transition-all"
+                    style={{ width: `${Math.round(6 + voiceLevel * 18)}px` }}
+                  />
+                )}
               </button>
               {pendingAttachments.length > 0 && (
                 <span className="font-mono text-[10px] text-cyan-300">

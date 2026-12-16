@@ -385,9 +385,10 @@ async function main() {
     const w4RowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(regW4.nodeId);
     const fallbackRowA = dbCheckA.prepare('SELECT credits FROM nodes WHERE id = ?').get(reassignedA.workerNodeId);
     dbCheckA.close();
-    assert.equal(Number(w3RowA.credits), 2, 'Dropped worker W3 must earn 0 extra credits');
-    assert.equal(Number(w4RowA.credits), 2, 'Slower worker W4 must not receive failover work');
-    assert.ok(Number(fallbackRowA.credits) > 2, 'Eligible failover worker must earn credits');
+    assert.equal(Number(w3RowA.credits), Number(regW3.credits), 'Dropped worker W3 must earn 0 extra credits');
+    assert.equal(Number(w4RowA.credits), Number(regW4.credits), 'Slower worker W4 must not receive failover work');
+    const fallbackInitial = reassignedA.workerNodeId === regW1.nodeId ? Number(regW1.credits) : Number(regW2.credits);
+    assert.ok(Number(fallbackRowA.credits) > fallbackInitial, 'Eligible failover worker must earn credits');
 
     // =========================================================================
     // TEST B: E2E Encrypted Assembly Line + Failover Reassignment

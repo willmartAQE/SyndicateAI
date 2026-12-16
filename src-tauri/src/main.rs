@@ -7,6 +7,7 @@ mod lan_mesh;
 mod llama_runtime;
 mod rag;
 mod trainer;
+mod voice_runtime;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 const DEFAULT_SERVER_URL: &str = "https://synd-ai-wm-01.fly.dev";
 const HEARTBEAT_INTERVAL_SECS: u64 = 5;
 static CACHED_CPU_GFLOPS: OnceLock<f64> = OnceLock::new();
+static CACHED_RAM_BW_GBS: OnceLock<f64> = OnceLock::new();
 static OLLAMA_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
@@ -451,6 +453,8 @@ struct HardwareSpecs {
     #[serde(default = "default_one_usize")]
     gpu_count: usize,
     measured_cpu_gflops: f64,
+    #[serde(default)]
+    measured_ram_bw_gbs: f64,
     estimated_gpu_tflops: f64,
     estimated_total_tflops: f64,
     os: String,
@@ -471,6 +475,8 @@ struct EngineRecommendation {
     is_pro_node: bool,
     is_apple_silicon: bool,
     hardware_summary: String,
+    #[serde(default)]
+    estimated_tok_per_sec: f64,
 }
 
 /// Avanzamento streaming durante il download del modello via Ollama `/api/pull`.
@@ -1287,6 +1293,100 @@ fn run_cpu_gflops_benchmark(cores: usize) -> f64 {
     })
 }
 
+/// Misura la banda sequenziale di lettura RAM (GB/s) stile `colibri/model_fit.py` (cache-busting 8 MB per thread).
+fn run_ram_bandwidth_benchmark(cores: usize) -> f64 {
+    *CACHED_RAM_BW_GBS.get_or_init(|| {
+        let threads = cores.clamp(1, 4);
+        let words_per_thread: usize = 1024 * 1024; // 8 MiB per thread (supera L2/L3 aggregata)
+        let buffers: Vec<Vec<u64>> = (0..threads)
+            .map(|t| {
+                (0..words_per_thread)
+                    .map(|i| ((i as u64).wrapping_add(t as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                    .collect()
+            })
+            .collect();
+
+        let duration = Duration::from_millis(100);
+        let total_bytes = AtomicU64::new(0);
+        let start = Instant::now();
+
+        std::thread::scope(|scope| {
+            for buf in &buffers {
+                let bytes_ref = &total_bytes;
+                scope.spawn(move || {
+                    let thread_start = Instant::now();
+                    let mut local_bytes: u64 = 0;
+                    let mut acc: u64 = 0;
+                    while thread_start.elapsed() < duration {
+                        for chunk in buf.chunks_exact(8) {
+                            acc = acc
+                                .wrapping_add(chunk[0])
+                                .wrapping_add(chunk[2])
+                                .wrapping_add(chunk[4])
+                                .wrapping_add(chunk[6]);
+                        }
+                        local_bytes += (buf.len() * std::mem::size_of::<u64>()) as u64;
+                    }
+                    black_box(acc);
+                    bytes_ref.fetch_add(local_bytes, Ordering::Relaxed);
+                });
+            }
+        });
+
+        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+        let raw_gbs = (total_bytes.load(Ordering::Relaxed) as f64) / elapsed / 1e9;
+        let clamped = raw_gbs.clamp(8.0, 600.0);
+        (clamped * 10.0).round() / 10.0
+    })
+}
+
+fn estimate_gpu_bandwidth_gbs(gpu_name: Option<&str>) -> f64 {
+    let name = gpu_name.unwrap_or("").to_lowercase();
+    if name.contains("5090") || name.contains("h200") {
+        1790.0
+    } else if name.contains("4090") || name.contains("h100") {
+        1008.0
+    } else if name.contains("3090") || name.contains("a100") {
+        936.0
+    } else if name.contains("4080") || name.contains("3080") {
+        730.0
+    } else if name.contains("4070") || name.contains("7900") {
+        504.0
+    } else if name.contains("3060") || name.contains("4060") || name.contains("7600") {
+        320.0
+    } else {
+        260.0
+    }
+}
+
+/// Stima fisica dei tok/s in decode: banda memoria effettiva divisa per i byte attivi per token (densi vs MoE).
+fn estimate_decode_tok_per_sec(
+    specs: &HardwareSpecs,
+    model_size_gb: f64,
+    is_moe: bool,
+    is_apple_silicon: bool,
+) -> f64 {
+    let active_gb = if is_moe {
+        (model_size_gb * 0.16).max(2.2)
+    } else {
+        model_size_gb.max(0.5)
+    };
+    let ram_bw = if specs.measured_ram_bw_gbs > 0.0 {
+        specs.measured_ram_bw_gbs
+    } else {
+        30.0
+    };
+    let effective_bw = if is_apple_silicon {
+        ram_bw.max(80.0) * 0.72
+    } else if specs.gpu_vram_gb >= model_size_gb && specs.gpu_vram_gb > 0.0 {
+        estimate_gpu_bandwidth_gbs(specs.gpu_name.as_deref()) * 0.72
+    } else {
+        ram_bw * 0.78
+    };
+    let tok_s = (effective_bw / active_gb).clamp(0.5, 220.0);
+    (tok_s * 10.0).round() / 10.0
+}
+
 /// Stima i TFLOPS FP32 della GPU calibrati in base alla classe hardware (integrata vs dedicata vs Apple Silicon).
 fn estimate_gpu_tflops(gpu_name: Option<&str>, gpu_vram_gb: f64) -> f64 {
     if gpu_vram_gb <= 0.0 {
@@ -1372,6 +1472,7 @@ fn collect_hardware_specs() -> HardwareSpecs {
     let node_label = "SYND-Node".to_string();
     let (gpu_name, gpu_vram_gb, gpu_count) = detect_gpu(ram_gb);
     let measured_cpu_gflops = run_cpu_gflops_benchmark(cpu_cores);
+    let measured_ram_bw_gbs = run_ram_bandwidth_benchmark(cpu_cores);
     // `estimate_gpu_tflops` usa gia' `gpu_vram_gb` totale aggregata -> scala linearmente senza moltiplicare due volte
     let estimated_gpu_tflops = estimate_gpu_tflops(gpu_name.as_deref(), gpu_vram_gb);
     let estimated_total_tflops =
@@ -1385,6 +1486,7 @@ fn collect_hardware_specs() -> HardwareSpecs {
         gpu_vram_gb,
         gpu_count,
         measured_cpu_gflops,
+        measured_ram_bw_gbs,
         estimated_gpu_tflops,
         estimated_total_tflops,
         os,
@@ -4611,9 +4713,9 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
         "pro" => EngineRecommendation {
             model_id: "deepseek-coder-v2:16b".to_string(),
             display_name: "DeepSeek-Coder-V2:Lite".to_string(),
-            rationale_it: "Massima intelligenza, ragionamento complesso e architettura multi-file."
+            rationale_it: "MoE (~2.4B attivi/token): massima intelligenza, ragionamento complesso e architettura multi-file."
                 .to_string(),
-            rationale_en: "Peak coding intelligence, deep reasoning, and complex multi-file tasks."
+            rationale_en: "MoE (~2.4B active/token): peak coding intelligence, deep reasoning, and complex multi-file tasks."
                 .to_string(),
             estimated_size_gb: 16.0,
             estimated_size_label: "~16 GB".to_string(),
@@ -4621,6 +4723,7 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             is_pro_node,
             is_apple_silicon,
             hardware_summary,
+            estimated_tok_per_sec: estimate_decode_tok_per_sec(specs, 16.0, true, is_apple_silicon),
         },
         "performance" => EngineRecommendation {
             model_id: "qwen2.5-coder:14b".to_string(),
@@ -4635,6 +4738,7 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             is_pro_node,
             is_apple_silicon,
             hardware_summary,
+            estimated_tok_per_sec: estimate_decode_tok_per_sec(specs, 9.0, false, is_apple_silicon),
         },
         "balanced" => EngineRecommendation {
             model_id: "qwen2.5-coder:7b".to_string(),
@@ -4649,6 +4753,7 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             is_pro_node,
             is_apple_silicon,
             hardware_summary,
+            estimated_tok_per_sec: estimate_decode_tok_per_sec(specs, 4.7, false, is_apple_silicon),
         },
         _ => EngineRecommendation {
             model_id: "qwen2.5-coder:3b".to_string(),
@@ -4663,6 +4768,7 @@ fn recommend_engine(specs: &HardwareSpecs) -> EngineRecommendation {
             is_pro_node,
             is_apple_silicon,
             hardware_summary,
+            estimated_tok_per_sec: estimate_decode_tok_per_sec(specs, 1.9, false, is_apple_silicon),
         },
     }
 }
@@ -4885,6 +4991,7 @@ fn main() {
         .on_window_event(|_window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 llama_runtime::stop_managed_llama_server();
+                voice_runtime::stop_managed_voice_server();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -4950,7 +5057,11 @@ fn main() {
             lan_mesh::get_lan_peers,
             llama_runtime::pick_gguf_model,
             llama_runtime::launch_gguf_model,
-            llama_runtime::stop_llama_server
+            llama_runtime::stop_llama_server,
+            voice_runtime::get_voice_dictation_status,
+            voice_runtime::ensure_voice_dictation_ready,
+            voice_runtime::stop_voice_dictation_server,
+            voice_runtime::cancel_voice_dictation_install
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");
@@ -4975,6 +5086,7 @@ mod tests {
             gpu_vram_gb,
             gpu_count: 1,
             measured_cpu_gflops: 120.0,
+            measured_ram_bw_gbs: 48.0,
             estimated_gpu_tflops: 1.0,
             estimated_total_tflops: 1.12,
             os: os.to_string(),
@@ -5086,6 +5198,24 @@ mod tests {
         let rec_mac = recommend_engine(&low_ram_mac);
         assert_eq!(rec_mac.model_id, "qwen2.5-coder:3b");
         assert!(rec_mac.is_apple_silicon);
+    }
+
+    #[test]
+    fn estimates_bandwidth_bound_tok_per_sec_for_moe_and_dense() {
+        let gpu_pro = mock_specs(
+            "Linux 6.8",
+            "AMD Ryzen 9 7950X",
+            32.0,
+            Some("NVIDIA GeForce RTX 4090"),
+            24.0,
+        );
+        let moe_tps = estimate_decode_tok_per_sec(&gpu_pro, 16.0, true, false);
+        let dense_tps = estimate_decode_tok_per_sec(&gpu_pro, 16.0, false, false);
+        assert!(moe_tps > dense_tps * 3.0);
+
+        let cpu_only = mock_specs("Linux 6.8", "Intel Core i5", 16.0, None, 0.0);
+        let cpu_tps = estimate_decode_tok_per_sec(&cpu_only, 4.7, false, false);
+        assert!(cpu_tps > 4.0 && cpu_tps < moe_tps);
     }
 
     #[test]

@@ -1858,3 +1858,55 @@ export async function stopLlamaServer(): Promise<void> {
   }
   await invoke<void>('stop_llama_server');
 }
+
+export interface VoiceDictationStatus {
+  ready: boolean;
+  running: boolean;
+  installed: boolean;
+  wsUrl: string;
+  modelId: string;
+  supportedPlatform: boolean;
+}
+
+export async function getVoiceDictationStatus(): Promise<VoiceDictationStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      ready: false,
+      running: false,
+      installed: false,
+      wsUrl: 'ws://127.0.0.1:11436',
+      modelId: 'parakeet-tdt-0.6b-v3-int8',
+      supportedPlatform: false,
+    };
+  }
+  return invoke<VoiceDictationStatus>('get_voice_dictation_status');
+}
+
+export async function ensureVoiceDictationReady(
+  onProgress?: (progress: EngineInstallProgress) => void
+): Promise<VoiceDictationStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error('La dettatura offline richiede l app desktop Tauri.');
+  }
+  let unlisten: UnlistenFn | null = null;
+  if (onProgress) {
+    unlisten = await listen<EngineInstallProgress>('voice-install-progress', (event) => {
+      onProgress(event.payload);
+    });
+  }
+  try {
+    return await invoke<VoiceDictationStatus>('ensure_voice_dictation_ready');
+  } finally {
+    if (unlisten) unlisten();
+  }
+}
+
+export async function stopVoiceDictationServer(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('stop_voice_dictation_server');
+}
+
+export async function cancelVoiceDictationInstall(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('cancel_voice_dictation_install');
+}

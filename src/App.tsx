@@ -507,7 +507,7 @@ export const App: React.FC = () => {
             <Cpu className="h-3.5 w-3.5 text-cyan-400" />
             <span className="font-medium text-slate-200">T{tier}</span>
             <span className="text-slate-600">·</span>
-            <span className="font-mono text-slate-300">
+            <span className="font-mono tabular-nums text-slate-300">
               {credits.toFixed(2)} SYND
             </span>
           </Button>
@@ -533,7 +533,7 @@ export const App: React.FC = () => {
           >
             <Bug className="h-3.5 w-3.5" />
             {debugErrorCount > 0 && (
-              <span className="font-mono text-[10px] font-bold">
+              <span className="font-mono text-[10px] font-semibold tabular-nums">
                 {debugErrorCount}
               </span>
             )}

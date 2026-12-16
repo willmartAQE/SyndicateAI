@@ -95,6 +95,8 @@ function installMacShortcut(desktopDir) {
   <string>icon</string>
   <key>LSMinimumSystemVersion</key>
   <string>10.15</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Syndicate AI uses your microphone locally for 100% offline speech-to-text dictation; no audio leaves your device.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

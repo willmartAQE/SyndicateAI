@@ -348,7 +348,15 @@ export const SettingsModal: React.FC = () => {
                           onClick={() => setDraftOllamaUrl('http://127.0.0.1:8080')}
                           className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500/60 hover:text-cyan-300"
                         >
-                          LocalAI/vLLM
+                          LocalAI
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDraftOllamaUrl('http://127.0.0.1:8000')}
+                          title="Colibri / vLLM / SGLang (:8000)"
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500/60 hover:text-cyan-300"
+                        >
+                          Colibri/vLLM
                         </button>
                         <button
                           type="button"
@@ -405,14 +413,19 @@ export const SettingsModal: React.FC = () => {
                         variant="outline"
                         disabled={isInstallingEngine || !customPullModel.trim()}
                         onClick={() => void installAndActivateRecommendedEngine(customPullModel)}
+                        title={
+                          language === 'en'
+                            ? 'Download into Ollama (supports Ollama tags and hf.co/...)'
+                            : 'Scarica in Ollama (supporta tag Ollama e link Hugging Face)'
+                        }
                         className="shrink-0 text-xs"
                       >
                         <Download className="mr-1.5 h-3.5 w-3.5" />
                         {isInstallingEngine
                           ? `${Math.round(engineInstallProgress?.percent || 0)}%`
                           : language === 'en'
-                            ? 'Pull'
-                            : 'Scarica'}
+                            ? 'Ollama Pull'
+                            : 'Ollama'}
                       </Button>
                       <Button
                         type="button"
@@ -516,6 +529,17 @@ export const SettingsModal: React.FC = () => {
                           {hardwareSpecs.measuredCpuGflops.toFixed(1)} GFLOPS
                         </span>
                       </div>
+                      {typeof hardwareSpecs.measuredRamBwGbs === 'number' &&
+                        hardwareSpecs.measuredRamBwGbs > 0 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-400">
+                              {language === 'en' ? 'RAM Bandwidth' : 'Banda RAM'}
+                            </span>
+                            <span className="font-mono font-medium text-sky-300">
+                              ~{hardwareSpecs.measuredRamBwGbs.toFixed(1)} GB/s
+                            </span>
+                          </div>
+                        )}
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-slate-400">{tn.nodeComputeLabel}</span>
                         <span className="font-mono font-medium text-emerald-300">

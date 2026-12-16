@@ -18,7 +18,7 @@ npx syndicate-ai
 
 ## Why Developers Use It
 
-- **Runs 100% locally via Ollama, llama.cpp (`.gguf`), LocalAI, or vLLM** — `0` cloud API fees, `0` accounts, `0` telemetry.
+- **Runs 100% locally via Ollama, `llama.cpp` (`.gguf`), Colibri, LocalAI, or vLLM** — `0` cloud API fees, `0` accounts, `0` telemetry. Supports resumable HTTP `Range` downloads and RAM-bandwidth-calibrated `tok/s` estimates.
 - **3-Panel Agent IDE** — File explorer, offline **Monaco Editor** with live red/green **Accept / Reject** diffs (`Cmd+K` inline edits), and a sandboxed terminal with clickable error fixes.
 - **Local RAG & Smart Context** — Hybrid embedding + BM25 index per project (`.syndai/rag-index.json`), `<= 4096`-byte smart error-preserving log compression (`ctx_search`), and SSRF-safe GitHub/docs link fetching.
 - **Optional P2P GPU Network & Swarm** — Offload heavy tasks to faster community nodes or split prompts across **ECDH P-256 + AES-256-GCM** encrypted workers, or share idle GPU time to earn **SYND** credits.
@@ -44,7 +44,7 @@ Syndicate AI is local-first. The precise claims are:
 | Payload size / timing | yes | yes | yes |
 | ECDH shared secret | derived | derived | never holds |
 
-### Known gaps (honest, current as of v0.1.59)
+### Known gaps (honest, current as of v0.1.60)
 
 - The executing peer sees its fragment in plaintext; pattern-based redaction (`memoryDefense.ts`) strips known keys, PEMs, and connection strings before encryption, while arbitrary custom secrets embedded in code logic remain visible.
 - **ECDSA IDs are linkable across sessions**; key rotation/revocation not yet implemented.
@@ -67,7 +67,7 @@ Requesting Node (local)              Coordinator (relay only)           Executin
 
 ## Install
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.59`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.60`**).
 
 ### 1. Prebuilt Desktop App (Recommended)
 
@@ -104,7 +104,7 @@ npm run tauri:dev
 - **Windows (10/11)**: Visual Studio 2022 Build Tools (*Desktop development with C++*) + Microsoft Edge WebView2 Runtime.
 - **Linux**: `libwebkit2gtk-4.1-dev`, `libssl-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libxdo-dev`, `patchelf`, `build-essential`.
 
-Run a dedicated Linux multi-GPU vLLM worker with E2E LoRA fine-tuning:
+Run a dedicated Linux/macOS multi-GPU or Colibri/vLLM headless worker (see **[AI Setup Guide](./docs/AI_SETUP.md)** for machine-readable agent & server setup):
 
 ```bash
 cd server && npm install --omit=dev
@@ -119,7 +119,7 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 
 | Capability | What it does | Source |
 | :--- | :--- | :--- |
-| **SystemOne Pre-Router** | `< 0.1ms` local intent, task-adaptive sampling (`temperature`/`repeat_penalty`), model advisor & context budget router | [`src/utils/preRouter.ts`](./src/utils/preRouter.ts) |
+| **SystemOne Pre-Router** | `< 0.1ms` local intent, task-adaptive sampling (`temperature`/`repeat_penalty`), model advisor & RAM-bandwidth `tok/s` estimate | [`src/utils/preRouter.ts`](./src/utils/preRouter.ts), [`src-tauri/src/main.rs`](./src-tauri/src/main.rs) |
 | **Static Pre-Commit Review** | Zero-token guard blocking leaked API secrets and repetitive prose loops before disk writes | [`src/utils/agentActions.ts`](./src/utils/agentActions.ts) |
 | **State-Signature Loop Guard** | Dual-lane FNV-1a hashing (`< 0.05ms`) stops infinite retry / `A -> B -> A` oscillation loops | [`src/utils/agentContextGuard.ts`](./src/utils/agentContextGuard.ts) |
 | **Sandboxed FS & Commands** | Blocks `.env*`, `.git`, `.ssh`, `*.pem`, `*.key` + shell metacharacters with 1-click Git checkpoints | [`src-tauri/src/agent.rs`](./src-tauri/src/agent.rs) |
@@ -129,6 +129,7 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 | **LoRA / QLoRA Trainer** | SHA-256 verified JSONL training + `FROM`-merged Ollama models | [`src-tauri/src/trainer.rs`](./src-tauri/src/trainer.rs) |
 | **Standalone GGUF Runtime** | Managed zero-cost `llama-server` (`llama.cpp`) for local `.gguf` & Hugging Face models without Ollama | [`src-tauri/src/llama_runtime.rs`](./src-tauri/src/llama_runtime.rs) |
 | **LAN Mesh & Coordinator Federation** | Zero-config UDP `47891` peer discovery + federated `/peers/coordinators` gossip, Peer Trust scoring & SHA-256 receipts | [`src-tauri/src/lan_mesh.rs`](./src-tauri/src/lan_mesh.rs), [`server/index.js`](./server/index.js) |
+| **Offline Voice Dictation** | Zero-cloud 16 kHz speech-to-text powered by `sherpa-onnx` + `parakeet-tdt-0.6b-v3-int8` (25 European languages + punctuation) | [`src-tauri/src/voice_runtime.rs`](./src-tauri/src/voice_runtime.rs), [`src/utils/voiceDictation.ts`](./src/utils/voiceDictation.ts) |
 
 ---
 
@@ -147,7 +148,7 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 ## Security, Privacy & Credits
 
 - **Zero Personal Data**: No user accounts, emails, hostnames, IPs, or analytics. P2P & Swarm payloads use ephemeral **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** encryption and replay-protected job IDs.
-- **SYND Credits**: New nodes start with **+2.0 SYND**. Local mode is always **0 SYND**; Sharing Mode earns Time-for-Compute credits based on tier (`Tier S`: `>= 64 GB RAM` or `>= 24 GB VRAM`, down to `Tier C`).
+- **SYND Credits**: New nodes start with **+20 SYND**. Local mode is always **0 SYND**; Sharing Mode earns Time-for-Compute credits based on tier (`Tier S`: `>= 64 GB RAM` or `>= 24 GB VRAM`, down to `Tier C`).
 
 <details>
 <summary>Official Release SHA-256 Checksums (v0.1.58) & Project Layout</summary>
