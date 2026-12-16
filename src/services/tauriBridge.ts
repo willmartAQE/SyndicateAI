@@ -263,6 +263,7 @@ export interface GenerateCodeOptions {
   numCtx?: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  jsonSchema?: Record<string, unknown>;
   emitStream?: boolean;
   images?: string[];
   onBrowserChunk?: (payload: OllamaStreamPayload) => void;
@@ -281,6 +282,7 @@ export interface ExecuteWorkerTaskOptions {
   numCtx?: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  jsonSchema?: Record<string, unknown>;
   images?: string[];
   onChunk?: (payload: WorkerJobChunkPayload) => void;
 }
@@ -335,6 +337,7 @@ export async function executeWorkerTask(
     numCtx,
     repeatPenalty,
     repeatLastN,
+    jsonSchema,
     images,
     onChunk,
   } = options;
@@ -359,6 +362,7 @@ export async function executeWorkerTask(
       numCtx: resolvedNumCtx,
       repeatPenalty: repeatPenalty ?? null,
       repeatLastN: repeatLastN ?? null,
+      jsonSchema: jsonSchema ?? null,
       images: images && images.length > 0 ? images : null,
       engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
     });
@@ -386,6 +390,7 @@ export async function executeWorkerTask(
       stream: true,
       think: false,
       keep_alive: 0,
+      ...(jsonSchema ? { format: jsonSchema } : {}),
       ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
@@ -564,6 +569,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
     numCtx,
     repeatPenalty,
     repeatLastN,
+    jsonSchema,
     emitStream = true,
     images,
     onBrowserChunk,
@@ -581,6 +587,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       numCtx: numCtx ?? null,
       repeatPenalty: repeatPenalty ?? null,
       repeatLastN: repeatLastN ?? null,
+      jsonSchema: jsonSchema ?? null,
       emitStream,
       images: images && images.length > 0 ? images : null,
       engineApiKey: engineApiKey?.trim() || runtimeEngineApiKey || null,
@@ -608,6 +615,7 @@ export async function generateCode(options: GenerateCodeOptions): Promise<string
       stream: true,
       think: false,
       keep_alive: '10m',
+      ...(jsonSchema ? { format: jsonSchema } : {}),
       ...(images && images.length > 0 ? { images } : {}),
       options: {
         temperature,
@@ -880,8 +888,13 @@ export async function installRecommendedModel(options: {
   }
 
   const endpoint = options.ollamaUrl.replace(/\/+$/, '') || 'http://localhost:11434';
-  const targetModel =
-    options.modelName?.trim() || (await getEngineRecommendation()).modelId;
+  const rawModel = options.modelName?.trim() || '';
+  const targetModel = rawModel
+    ? rawModel
+        .replace(/^huggingface:\/\//i, 'hf.co/')
+        .replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, 'hf.co/')
+        .replace(/\/+$/, '')
+    : (await getEngineRecommendation()).modelId;
   const displayName =
     targetModel === 'deepseek-coder-v2:16b'
       ? 'DeepSeek-Coder-V2:Lite'
@@ -1763,4 +1776,85 @@ export async function subscribeTrainerEvents(handlers: {
   return () => {
     for (const u of unsubs) u();
   };
+}
+
+export interface LanPeerInfo {
+  nodeId: string;
+  alias: string;
+  ip: string;
+  tier: string;
+  ramGb: number;
+  gpuVramGb: number;
+  estimatedTflops: number;
+  isSharing: boolean;
+  workerReady: boolean;
+  engineBackend: string;
+  models: string[];
+  coordinatorUrl: string | null;
+  lastSeenMs: number;
+}
+
+export interface AnnounceLanInput {
+  nodeId: string;
+  alias: string;
+  tier: string;
+  ramGb: number;
+  gpuVramGb: number;
+  estimatedTflops: number;
+  isSharing: boolean;
+  workerReady: boolean;
+  engineBackend: string;
+  models: string[];
+  coordinatorPort: number | null;
+}
+
+export interface LlamaServerLaunchResult {
+  running: boolean;
+  endpoint: string;
+  modelId: string;
+  modelPath: string;
+  binaryPath: string;
+}
+
+export async function announceLanBeacon(input: AnnounceLanInput): Promise<LanPeerInfo[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<LanPeerInfo[]>('announce_lan_beacon', { input });
+}
+
+export async function getLanPeers(): Promise<LanPeerInfo[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<LanPeerInfo[]>('get_lan_peers');
+}
+
+export async function pickGgufModel(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<string | null>('pick_gguf_model');
+}
+
+export async function launchGgufModel(
+  modelPathOrUri: string,
+  port?: number,
+  ctxSize?: number
+): Promise<LlamaServerLaunchResult> {
+  if (!isTauriRuntime()) {
+    throw new Error('La gestione diretta di llama-server richiede l app desktop Tauri.');
+  }
+  return invoke<LlamaServerLaunchResult>('launch_gguf_model', {
+    modelPathOrUri,
+    port: port ?? null,
+    ctxSize: ctxSize ?? null,
+  });
+}
+
+export async function stopLlamaServer(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke<void>('stop_llama_server');
 }

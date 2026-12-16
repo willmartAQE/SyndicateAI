@@ -1,0 +1,725 @@
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::{AppState, EngineInstallProgress};
+
+pub const DEFAULT_LLAMA_SERVER_PORT: u16 = 11435;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlamaServerLaunchResult {
+    pub running: bool,
+    pub endpoint: String,
+    pub model_id: String,
+    pub model_path: String,
+    pub binary_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubLatestRelease {
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfTreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    entry_type: Option<String>,
+}
+
+static MANAGED_LLAMA_CHILD: OnceLock<Mutex<Option<(Child, String, String, u16)>>> = OnceLock::new();
+
+fn managed_child_slot() -> &'static Mutex<Option<(Child, String, String, u16)>> {
+    MANAGED_LLAMA_CHILD.get_or_init(|| Mutex::new(None))
+}
+
+fn home_synd_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("synd-ai");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".synd-ai");
+    }
+    std::env::temp_dir().join("synd-ai")
+}
+
+fn llama_bin_dir() -> PathBuf {
+    home_synd_dir().join("bin")
+}
+
+fn llama_models_dir() -> PathBuf {
+    home_synd_dir().join("models")
+}
+
+fn llama_binary_filename() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    }
+}
+
+pub fn find_llama_server_binary() -> Option<PathBuf> {
+    let local_bin = llama_bin_dir().join(llama_binary_filename());
+    if local_bin.is_file() {
+        return Some(local_bin);
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/llama-server"));
+        candidates.push(PathBuf::from("/usr/local/bin/llama-server"));
+        candidates.push(PathBuf::from("/usr/bin/llama-server"));
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        let sep = if cfg!(target_os = "windows") { ';' } else { ':' };
+        for dir in path_env.split(sep) {
+            if !dir.trim().is_empty() {
+                candidates.push(PathBuf::from(dir.trim()).join(llama_binary_filename()));
+            }
+        }
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn select_llama_cpp_release_asset(
+    assets: &[(String, String)],
+    os: &str,
+    arch: &str,
+) -> Option<(String, String)> {
+    let is_arm64 = arch == "aarch64" || arch == "arm64";
+    for (name, url) in assets {
+        let lower = name.to_ascii_lowercase();
+        let matches_archive = lower.ends_with(".tar.gz") || lower.ends_with(".zip");
+        if !matches_archive || lower.contains("xcframework") {
+            continue;
+        }
+        match os {
+            "macos" => {
+                if lower.contains("bin-macos")
+                    && ((is_arm64 && lower.contains("arm64"))
+                        || (!is_arm64 && lower.contains("x64")))
+                {
+                    return Some((name.clone(), url.clone()));
+                }
+            }
+            "windows" => {
+                if lower.contains("bin-win-cpu-x64")
+                    || (lower.contains("bin-win-vulkan-x64") && !is_arm64)
+                {
+                    return Some((name.clone(), url.clone()));
+                }
+            }
+            "linux" => {
+                if lower.contains("bin-ubuntu-x64") && !lower.contains("vulkan") {
+                    return Some((name.clone(), url.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn parse_hf_gguf_spec(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = if lower.starts_with("hf.co/") {
+        &trimmed["hf.co/".len()..]
+    } else if lower.starts_with("huggingface://") {
+        trimmed["huggingface://".len()..].trim_start_matches('/')
+    } else if lower.starts_with("https://huggingface.co/") {
+        trimmed["https://huggingface.co/".len()..].trim_matches('/')
+    } else if lower.starts_with("http://huggingface.co/") {
+        trimmed["http://huggingface.co/".len()..].trim_matches('/')
+    } else {
+        return None;
+    };
+
+    if stripped.to_ascii_lowercase().ends_with(".gguf") {
+        return None;
+    }
+
+    let mut parts = stripped.splitn(2, ':');
+    let repo = parts.next()?.trim_matches('/');
+    let quant = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if repo.split('/').count() < 2 {
+        return None;
+    }
+    let mut segs = repo.split('/');
+    let owner = segs.next()?;
+    let name = segs.next()?;
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((format!("{}/{}", owner, name), quant))
+}
+
+pub fn select_hf_gguf_file(files: &[String], quant_hint: Option<&str>) -> Option<String> {
+    let ggufs: Vec<&String> = files
+        .iter()
+        .filter(|f| {
+            let lower = f.to_ascii_lowercase();
+            lower.ends_with(".gguf") && !lower.contains("mmproj")
+        })
+        .collect();
+    if ggufs.is_empty() {
+        return None;
+    }
+
+    if let Some(hint) = quant_hint {
+        let lower_hint = hint.to_ascii_lowercase();
+        if let Some(found) = ggufs
+            .iter()
+            .find(|f| f.to_ascii_lowercase().contains(&lower_hint))
+        {
+            return Some((*found).clone());
+        }
+    }
+
+    for preferred in ["q4_k_m", "q4_k_s", "q5_k_m", "iq4_xs", "q4_0"] {
+        if let Some(found) = ggufs
+            .iter()
+            .find(|f| f.to_ascii_lowercase().contains(preferred))
+        {
+            return Some((*found).clone());
+        }
+    }
+
+    ggufs.first().map(|s| (*s).clone())
+}
+
+fn emit_progress(
+    app: &AppHandle,
+    model_id: &str,
+    status: &str,
+    completed: u64,
+    total: u64,
+    speed_mbps: f64,
+    done: bool,
+) {
+    let percent = if total > 0 {
+        ((completed as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+    } else if done {
+        100.0
+    } else {
+        0.0
+    };
+    let _ = app.emit(
+        "engine-install-progress",
+        EngineInstallProgress {
+            model_id: model_id.to_string(),
+            status: status.to_string(),
+            completed_bytes: completed,
+            total_bytes: total,
+            percent: (percent * 10.0).round() / 10.0,
+            speed_mbps: (speed_mbps * 100.0).round() / 100.0,
+            done,
+        },
+    );
+}
+
+async fn download_stream_to_file(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    label: &str,
+    cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("Impossibile creare directory {}: {}", parent.display(), e))?;
+    }
+
+    let tmp = dest.with_extension("part");
+    let resp = client
+        .get(url)
+        .header("User-Agent", "Syndicate-AI/1.0")
+        .send()
+        .await
+        .map_err(|e| format!("Download {} fallito: {}", label, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download {} HTTP {}", label, resp.status()));
+    }
+
+    let total = resp.content_length().unwrap_or(0);
+    let mut stream = resp.bytes_stream();
+    let mut file = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(|e| format!("Errore creazione file {}: {}", tmp.display(), e))?;
+
+    let mut completed: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut last_sample_time = Instant::now();
+    let mut last_sample_bytes: u64 = 0;
+    let mut smoothed_mbps: f64 = 0.0;
+
+    while let Some(chunk_res) = stream.next().await {
+        if let Some(flag) = cancel_flag {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err("Download annullato dall'utente.".to_string());
+            }
+        }
+        let chunk = chunk_res.map_err(|e| format!("Stream interrotto ({}): {}", label, e))?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("Errore scrittura disco ({}): {}", label, e))?;
+        completed = completed.saturating_add(chunk.len() as u64);
+
+        let elapsed = last_sample_time.elapsed().as_secs_f64();
+        if elapsed >= 0.3 && completed >= last_sample_bytes {
+            let inst = ((completed - last_sample_bytes) as f64 / (1024.0 * 1024.0)) / elapsed;
+            smoothed_mbps = if smoothed_mbps == 0.0 {
+                inst
+            } else {
+                smoothed_mbps * 0.6 + inst * 0.4
+            };
+            last_sample_bytes = completed;
+            last_sample_time = Instant::now();
+        }
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            last_emit = Instant::now();
+            emit_progress(app, label, "downloading", completed, total, smoothed_mbps, false);
+        }
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("Errore flush {}: {}", label, e))?;
+    drop(file);
+    tokio::fs::rename(&tmp, dest)
+        .await
+        .map_err(|e| format!("Errore salvataggio {}: {}", dest.display(), e))?;
+    emit_progress(app, label, "success", completed, total.max(completed), smoothed_mbps, true);
+    Ok(())
+}
+
+fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.file_name().and_then(|n| n.to_str()) == Some(filename) {
+            return Some(path);
+        }
+        if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, filename) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+async fn ensure_llama_server_binary(
+    app: &AppHandle,
+    client: &reqwest::Client,
+) -> Result<PathBuf, String> {
+    if let Some(existing) = find_llama_server_binary() {
+        return Ok(existing);
+    }
+
+    let release: GitHubLatestRelease = client
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .header("User-Agent", "Syndicate-AI/1.0")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Impossibile recuperare release gratuita llama.cpp: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Manifest release llama.cpp non valido: {}", e))?;
+
+    let pairs: Vec<(String, String)> = release
+        .assets
+        .into_iter()
+        .map(|a| (a.name, a.browser_download_url))
+        .collect();
+
+    let (asset_name, asset_url) =
+        select_llama_cpp_release_asset(&pairs, std::env::consts::OS, std::env::consts::ARCH)
+            .ok_or_else(|| {
+                format!(
+                    "Nessun binario llama.cpp precompilato trovato per {}/{}. Installalo via Homebrew/PATH.",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )
+            })?;
+
+    let bin_dir = llama_bin_dir();
+    let unpack_dir = bin_dir.join("unpack_tmp");
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+    std::fs::create_dir_all(&unpack_dir)
+        .map_err(|e| format!("Impossibile creare directory unpack llama.cpp: {}", e))?;
+
+    let archive_path = unpack_dir.join(&asset_name);
+    download_stream_to_file(app, client, &asset_url, &archive_path, "llama-server (MIT)", None).await?;
+
+    let unpack_status = if asset_name.to_ascii_lowercase().ends_with(".tar.gz") {
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&unpack_dir)
+            .status()
+    } else if cfg!(target_os = "windows") {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+                    archive_path.display(),
+                    unpack_dir.display()
+                ),
+            ])
+            .status()
+    } else {
+        Command::new("unzip")
+            .arg("-o")
+            .arg(&archive_path)
+            .arg("-d")
+            .arg(&unpack_dir)
+            .status()
+    }
+    .map_err(|e| format!("Estrazione archivio llama.cpp fallita: {}", e))?;
+
+    if !unpack_status.success() {
+        return Err("Estrazione binario llama-server non riuscita.".to_string());
+    }
+
+    let bin_name = llama_binary_filename();
+    let extracted_bin = find_file_recursive(&unpack_dir, bin_name)
+        .ok_or_else(|| format!("Binario '{}' non trovato nell'archivio estratto.", bin_name))?;
+
+    // Copia anche eventuali .dylib / .so / .dll adiacenti nella stessa bin_dir per portability
+    if let Some(src_parent) = extracted_bin.parent() {
+        if let Ok(entries) = std::fs::read_dir(src_parent) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(fname) = p.file_name() {
+                        let _ = std::fs::copy(&p, bin_dir.join(fname));
+                    }
+                }
+            }
+        }
+    }
+
+    let final_bin = bin_dir.join(bin_name);
+    if !final_bin.exists() {
+        std::fs::copy(&extracted_bin, &final_bin)
+            .map_err(|e| format!("Impossibile copiare {}: {}", bin_name, e))?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&final_bin, std::fs::Permissions::from_mode(0o755));
+    }
+    let _ = std::fs::remove_dir_all(&unpack_dir);
+
+    Ok(final_bin)
+}
+
+async fn resolve_and_prepare_gguf_path(
+    app: &AppHandle,
+    state: &AppState,
+    raw_input: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err("Specifica un percorso .gguf o un URI Hugging Face.".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    // 1. URL diretto .gguf (es. https://huggingface.co/.../resolve/main/model.gguf)
+    if (lower.starts_with("https://") || lower.starts_with("http://")) && lower.ends_with(".gguf") {
+        let file_name = trimmed
+            .split('/')
+            .last()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("model.gguf")
+            .split('?')
+            .next()
+            .unwrap_or("model.gguf");
+        let dest = llama_models_dir().join(file_name);
+        if !dest.is_file() {
+            download_stream_to_file(
+                app,
+                &state.http_client,
+                trimmed,
+                &dest,
+                file_name,
+                Some(&state.cancel_model_install),
+            )
+            .await?;
+        }
+        return Ok(dest);
+    }
+
+    // 2. Spec Hugging Face (hf.co/owner/repo[:quant] oppure https://huggingface.co/owner/repo)
+    if let Some((repo, quant_hint)) = parse_hf_gguf_spec(trimmed) {
+        let api_url = format!("https://huggingface.co/api/models/{}/tree/main", repo);
+        let tree: Vec<HfTreeEntry> = state
+            .http_client
+            .get(&api_url)
+            .header("User-Agent", "Syndicate-AI/1.0")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| format!("Errore lettura repo Hugging Face {}: {}", repo, e))?
+            .json()
+            .await
+            .map_err(|e| format!("Lista file Hugging Face non valida per {}: {}", repo, e))?;
+
+        let files: Vec<String> = tree
+            .into_iter()
+            .filter(|e| e.entry_type.as_deref() != Some("directory"))
+            .map(|e| e.path)
+            .collect();
+        let chosen = select_hf_gguf_file(&files, quant_hint.as_deref()).ok_or_else(|| {
+            format!(
+                "Nessun file .gguf trovato nel repository gratuito Hugging Face '{}'.",
+                repo
+            )
+        })?;
+        let dl_url = format!("https://huggingface.co/{}/resolve/main/{}", repo, chosen);
+        let safe_name = chosen.replace('/', "_");
+        let dest = llama_models_dir().join(&safe_name);
+        if !dest.is_file() {
+            download_stream_to_file(
+                app,
+                &state.http_client,
+                &dl_url,
+                &dest,
+                &safe_name,
+                Some(&state.cancel_model_install),
+            )
+            .await?;
+        }
+        return Ok(dest);
+    }
+
+    // 3. Path locale .gguf su disco
+    let local_path = PathBuf::from(trimmed);
+    if !local_path.is_file() {
+        return Err(format!("File modello '{}' non trovato su disco.", trimmed));
+    }
+    let is_gguf = local_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gguf"))
+        .unwrap_or(false);
+    if !is_gguf {
+        return Err("Il file selezionato deve avere estensione .gguf.".to_string());
+    }
+    Ok(local_path)
+}
+
+pub fn stop_managed_llama_server() {
+    if let Ok(mut guard) = managed_child_slot().lock() {
+        if let Some((mut child, _, _, _)) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pick_gguf_model(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("GGUF Model", &["gguf"])
+        .blocking_pick_file();
+    Ok(picked.map(|p| p.to_string()))
+}
+
+#[tauri::command]
+pub async fn stop_llama_server() -> Result<(), String> {
+    stop_managed_llama_server();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn launch_gguf_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_path_or_uri: String,
+    port: Option<u16>,
+    ctx_size: Option<u32>,
+) -> Result<LlamaServerLaunchResult, String> {
+    state
+        .cancel_model_install
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let gguf_path = resolve_and_prepare_gguf_path(&app, &state, &model_path_or_uri).await?;
+    let binary_path = ensure_llama_server_binary(&app, &state.http_client).await?;
+
+    let target_port = port.unwrap_or(DEFAULT_LLAMA_SERVER_PORT);
+    let target_ctx = ctx_size.unwrap_or(8192).clamp(2048, 32768);
+    let model_id = gguf_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("local.gguf")
+        .to_string();
+
+    stop_managed_llama_server();
+
+    let mut cmd = Command::new(&binary_path);
+    cmd.args([
+        "-m",
+        gguf_path.to_string_lossy().as_ref(),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &target_port.to_string(),
+        "--ctx-size",
+        &target_ctx.to_string(),
+        "-ngl",
+        "99",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd.spawn().map_err(|e| {
+        format!(
+            "Impossibile avviare llama-server ({}): {}",
+            binary_path.display(),
+            e
+        )
+    })?;
+
+    {
+        let mut guard = managed_child_slot().lock().map_err(|e| e.to_string())?;
+        *guard = Some((
+            child,
+            model_id.clone(),
+            gguf_path.to_string_lossy().to_string(),
+            target_port,
+        ));
+    }
+
+    let endpoint = format!("http://127.0.0.1:{}", target_port);
+    let health_url = format!("{}/v1/models", endpoint);
+    let mut ready = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(resp) = state
+            .http_client
+            .get(&health_url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                ready = true;
+                break;
+            }
+        }
+    }
+
+    if !ready {
+        stop_managed_llama_server();
+        return Err(
+            "llama-server avviato ma non risponde entro 20s su /v1/models. Verifica VRAM o integrita' del file .gguf."
+                .to_string(),
+        );
+    }
+
+    Ok(LlamaServerLaunchResult {
+        running: true,
+        endpoint,
+        model_id,
+        model_path: gguf_path.to_string_lossy().to_string(),
+        binary_path: binary_path.to_string_lossy().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hf_specs_and_picks_quantized_gguf_and_llama_binary_assets() {
+        assert_eq!(
+            parse_hf_gguf_spec("hf.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"),
+            Some((
+                "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF".to_string(),
+                Some("Q4_K_M".to_string())
+            ))
+        );
+        assert_eq!(
+            parse_hf_gguf_spec("https://huggingface.co/unsloth/Qwen3-8B-GGUF"),
+            Some(("unsloth/Qwen3-8B-GGUF".to_string(), None))
+        );
+
+        let files = vec![
+            "README.md".to_string(),
+            "mmproj-model-f16.gguf".to_string(),
+            "Qwen2.5-Coder-7B-Instruct-Q8_0.gguf".to_string(),
+            "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf".to_string(),
+        ];
+        assert_eq!(
+            select_hf_gguf_file(&files, None).as_deref(),
+            Some("Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            select_hf_gguf_file(&files, Some("Q8_0")).as_deref(),
+            Some("Qwen2.5-Coder-7B-Instruct-Q8_0.gguf")
+        );
+
+        let assets = vec![
+            ("llama-b5000-bin-macos-arm64.tar.gz".to_string(), "https://example/arm.tar.gz".to_string()),
+            ("llama-b5000-bin-macos-x64.tar.gz".to_string(), "https://example/x64.tar.gz".to_string()),
+            ("llama-b5000-bin-ubuntu-x64.tar.gz".to_string(), "https://example/lin.tar.gz".to_string()),
+            ("llama-b5000-bin-win-cpu-x64.zip".to_string(), "https://example/win.zip".to_string()),
+        ];
+        assert_eq!(
+            select_llama_cpp_release_asset(&assets, "macos", "aarch64").map(|x| x.0),
+            Some("llama-b5000-bin-macos-arm64.tar.gz".to_string())
+        );
+        assert_eq!(
+            select_llama_cpp_release_asset(&assets, "linux", "x86_64").map(|x| x.0),
+            Some("llama-b5000-bin-ubuntu-x64.tar.gz".to_string())
+        );
+        assert_eq!(
+            select_llama_cpp_release_asset(&assets, "windows", "x86_64").map(|x| x.0),
+            Some("llama-b5000-bin-win-cpu-x64.zip".to_string())
+        );
+    }
+}
+

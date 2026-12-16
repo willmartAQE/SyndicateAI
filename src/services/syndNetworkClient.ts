@@ -21,6 +21,7 @@ import {
 } from '../utils/e2eCrypto';
 import { formatRedactionNotice, Redaction, redactSensitive } from '../utils/memoryDefense';
 import { recordDebugLog } from '../utils/debugLogger';
+import { DEFAULT_COORDINATOR_URL, normalizeCoordinatorUrls } from '../utils/structuredSchemas';
 import {
   cancelTrainingJob,
   cancelWorkerJob,
@@ -181,6 +182,7 @@ export interface DispatchRemoteTaskOptions {
   numCtx?: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  jsonSchema?: Record<string, unknown>;
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   excludeNodeIds?: string[];
   modelStrategy?: 'exact' | 'best-fit';
@@ -293,6 +295,7 @@ interface SealedTaskPayload {
   numCtx?: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  jsonSchema?: Record<string, unknown>;
   images?: string[];
 }
 
@@ -335,7 +338,9 @@ interface PendingSwarmRequest {
 
 class SyndNetworkClient {
   private ws: WebSocket | null = null;
-  private serverUrl = 'https://synd-ai-wm-01.fly.dev';
+  private serverUrl = DEFAULT_COORDINATOR_URL;
+  private coordinatorUrls: string[] = [DEFAULT_COORDINATOR_URL];
+  private coordinatorIdx = 0;
   private reconnectTimer: number | null = null;
   private wsWatchdogTimer: number | null = null;
   private disposed = false;
@@ -384,8 +389,66 @@ class SyndNetworkClient {
     return true;
   }
 
+  getActiveServerUrl(): string {
+    return this.coordinatorUrls[this.coordinatorIdx] || this.serverUrl;
+  }
+
+  getCoordinatorUrls(): string[] {
+    return [...this.coordinatorUrls];
+  }
+
+  mergeCoordinatorUrls(urls: string[]): string[] {
+    const cleaned = urls
+      .map((u) => (typeof u === 'string' ? u.trim().replace(/\/+$/, '') : ''))
+      .filter((u) => /^https?:\/\/[^/\s]+/i.test(u));
+    if (cleaned.length === 0) return [...this.coordinatorUrls];
+    const next = [...this.coordinatorUrls];
+    let added = 0;
+    for (const url of cleaned) {
+      if (!next.includes(url)) {
+        next.push(url);
+        added += 1;
+      }
+    }
+    this.coordinatorUrls = next.slice(0, 12);
+    if (added > 0) {
+      recordDebugLog({
+        level: 'info',
+        source: 'Federation',
+        message: `Discovered ${added} federated coordinator endpoint(s) (${this.coordinatorUrls.length} total).`,
+      });
+    }
+    return [...this.coordinatorUrls];
+  }
+
+  private async refreshFederatedCoordinators(baseUrl: string): Promise<void> {
+    if (typeof fetch !== 'function' || !baseUrl) return;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/peers/coordinators`, {
+        signal: controller?.signal,
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        coordinators?: Array<{ url?: string }>;
+      };
+      if (Array.isArray(data?.coordinators)) {
+        this.mergeCoordinatorUrls(
+          data.coordinators.map((c) => (typeof c?.url === 'string' ? c.url : ''))
+        );
+      }
+    } catch {
+      // Silenzioso: la discovery federata è best-effort e non blocca mai la connessione
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  }
+
   connect(serverUrl: string, handlers: NetworkSnapshotHandlers): () => void {
-    this.serverUrl = serverUrl.replace(/\/+$/, '') || 'https://synd-ai-wm-01.fly.dev';
+    this.coordinatorUrls = normalizeCoordinatorUrls(serverUrl, DEFAULT_COORDINATOR_URL);
+    this.coordinatorIdx = 0;
+    this.serverUrl = this.coordinatorUrls[0];
     this.handlers = handlers;
     this.disposed = false;
 
@@ -444,13 +507,26 @@ class SyndNetworkClient {
       this.ws = null;
     }
 
-    const wsUrl = `${this.serverUrl.replace(/^http/i, 'ws')}/ws`;
+    const activeUrl = this.coordinatorUrls[this.coordinatorIdx] || this.serverUrl;
+    this.serverUrl = activeUrl;
+    const wsUrl = `${activeUrl.replace(/^http/i, 'ws')}/ws`;
+    const rotateCoordinator = () => {
+      if (this.coordinatorUrls.length > 1) {
+        this.coordinatorIdx = (this.coordinatorIdx + 1) % this.coordinatorUrls.length;
+        recordDebugLog({
+          level: 'warn',
+          source: 'Coordinator Failover',
+          message: `Switching coordinator endpoint -> ${this.coordinatorUrls[this.coordinatorIdx]}`,
+        });
+      }
+    };
     try {
       const socket = new WebSocket(wsUrl);
       this.ws = socket;
 
       socket.onopen = () => {
         void this.ensureWorkerE2eAndHello();
+        void this.refreshFederatedCoordinators(activeUrl);
       };
 
       socket.onmessage = (event) => {
@@ -460,6 +536,7 @@ class SyndNetworkClient {
       socket.onclose = () => {
         this.failAllPending('Connessione al server di coordinamento interrotta.');
         if (!this.disposed) {
+          rotateCoordinator();
           this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
         }
       };
@@ -469,6 +546,7 @@ class SyndNetworkClient {
       };
     } catch {
       if (!this.disposed) {
+        rotateCoordinator();
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
       }
     }
@@ -720,6 +798,7 @@ class SyndNetworkClient {
       numCtx: options.numCtx,
       ...(options.repeatPenalty !== undefined ? { repeatPenalty: options.repeatPenalty } : {}),
       ...(options.repeatLastN !== undefined ? { repeatLastN: options.repeatLastN } : {}),
+      ...(options.jsonSchema ? { jsonSchema: options.jsonSchema } : {}),
       ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
     };
 
@@ -1795,6 +1874,10 @@ class SyndNetworkClient {
       typeof msg.repeatPenalty === 'number' ? msg.repeatPenalty : undefined;
     let repeatLastN =
       typeof msg.repeatLastN === 'number' ? msg.repeatLastN : undefined;
+    let jsonSchema =
+      msg.jsonSchema && typeof msg.jsonSchema === 'object' && !Array.isArray(msg.jsonSchema)
+        ? (msg.jsonSchema as Record<string, unknown>)
+        : undefined;
     let images = Array.isArray(msg.images)
       ? msg.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
       : undefined;
@@ -1832,6 +1915,7 @@ class SyndNetworkClient {
         numCtx = decrypted.numCtx;
         repeatPenalty = decrypted.repeatPenalty;
         repeatLastN = decrypted.repeatLastN;
+        jsonSchema = decrypted.jsonSchema;
         images = Array.isArray(decrypted.images)
           ? decrypted.images.filter((item): item is string => typeof item === 'string' && item.length > 0)
           : undefined;
@@ -1879,6 +1963,7 @@ class SyndNetworkClient {
         numCtx,
         repeatPenalty,
         repeatLastN,
+        jsonSchema,
         images,
         onChunk: (chunk) => {
           // Modalita' Web Preview: i chunk arrivano dal callback invece che dall'evento Tauri

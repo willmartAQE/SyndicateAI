@@ -3,6 +3,8 @@
 mod agent;
 mod context_index;
 mod external_links;
+mod lan_mesh;
+mod llama_runtime;
 mod rag;
 mod trainer;
 
@@ -312,11 +314,11 @@ async fn install_ollama(app: AppHandle) -> Result<(), String> {
 }
 
 /// Stato condiviso dell'applicazione gestito da Tauri.
-struct AppState {
-    http_client: reqwest::Client,
+pub(crate) struct AppState {
+    pub(crate) http_client: reqwest::Client,
     is_sharing: Arc<AtomicBool>,
     cancel_generation: Arc<AtomicBool>,
-    cancel_model_install: Arc<AtomicBool>,
+    pub(crate) cancel_model_install: Arc<AtomicBool>,
     worker_cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     node_id: Arc<Mutex<Option<String>>>,
     auth_token: Arc<Mutex<Option<String>>>,
@@ -474,14 +476,14 @@ struct EngineRecommendation {
 /// Avanzamento streaming durante il download del modello via Ollama `/api/pull`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EngineInstallProgress {
-    model_id: String,
-    status: String,
-    completed_bytes: u64,
-    total_bytes: u64,
-    percent: f64,
-    speed_mbps: f64,
-    done: bool,
+pub(crate) struct EngineInstallProgress {
+    pub(crate) model_id: String,
+    pub(crate) status: String,
+    pub(crate) completed_bytes: u64,
+    pub(crate) total_bytes: u64,
+    pub(crate) percent: f64,
+    pub(crate) speed_mbps: f64,
+    pub(crate) done: bool,
 }
 
 /// Risultato finale dell'installazione del motore AI consigliato.
@@ -829,6 +831,67 @@ fn build_ollama_generate_body_with_opts(
     }
 
     body
+}
+
+fn apply_structured_format(
+    body: &mut serde_json::Value,
+    backend: &str,
+    json_schema: Option<&serde_json::Value>,
+) {
+    let Some(schema) = json_schema else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if backend == "openai" {
+        obj.insert(
+            "response_format".to_string(),
+            serde_json::json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "syndicate_structured",
+                    "strict": true,
+                    "schema": schema
+                }
+            }),
+        );
+    } else {
+        obj.insert("format".to_string(), schema.clone());
+    }
+}
+
+fn build_relaxed_structured_body(body: &serde_json::Value, backend: &str) -> serde_json::Value {
+    let mut next = body.clone();
+    if let Some(obj) = next.as_object_mut() {
+        if backend == "openai" {
+            obj.remove("response_format");
+        } else {
+            obj.insert("format".to_string(), serde_json::json!("json"));
+        }
+    }
+    next
+}
+
+fn normalize_pull_model_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("huggingface://") {
+        let rest = trimmed["huggingface://".len()..].trim_start_matches('/');
+        return format!("hf.co/{}", rest);
+    }
+    if lower.starts_with("https://huggingface.co/") {
+        let rest = trimmed["https://huggingface.co/".len()..].trim_matches('/');
+        return format!("hf.co/{}", rest);
+    }
+    if lower.starts_with("http://huggingface.co/") {
+        let rest = trimmed["http://huggingface.co/".len()..].trim_matches('/');
+        return format!("hf.co/{}", rest);
+    }
+    trimmed.to_string()
 }
 
 fn build_ollama_generate_body(
@@ -1916,6 +1979,7 @@ async fn generate_code(
     num_ctx: Option<u32>,
     repeat_penalty: Option<f64>,
     repeat_last_n: Option<u32>,
+    json_schema: Option<serde_json::Value>,
     emit_stream: Option<bool>,
     images: Option<Vec<String>>,
     engine_api_key: Option<String>,
@@ -1954,7 +2018,7 @@ async fn generate_code(
     let resolved_num_ctx = num_ctx.unwrap_or(default_ctx).clamp(512, 32768);
     let should_emit = emit_stream.unwrap_or(true);
 
-    let body = if backend == "openai" {
+    let mut body = if backend == "openai" {
         build_openai_chat_body(
             &target_model,
             &prompt,
@@ -1979,8 +2043,9 @@ async fn generate_code(
             repeat_last_n,
         )
     };
+    apply_structured_format(&mut body, backend, json_schema.as_ref());
 
-    let response = apply_optional_bearer(
+    let initial_response = apply_optional_bearer(
         state.http_client.post(&url).json(&body),
         if backend == "openai" {
             engine_api_key.as_deref()
@@ -1999,6 +2064,26 @@ async fn generate_code(
         let _ = app.emit("ollama-error", msg.clone());
         msg
     })?;
+
+    let response = if !initial_response.status().is_success()
+        && json_schema.is_some()
+        && (initial_response.status().as_u16() == 400 || initial_response.status().as_u16() == 422)
+    {
+        let relaxed_body = build_relaxed_structured_body(&body, backend);
+        apply_optional_bearer(
+            state.http_client.post(&url).json(&relaxed_body),
+            if backend == "openai" {
+                engine_api_key.as_deref()
+            } else {
+                None
+            },
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Errore fallback structured output: {}", e))?
+    } else {
+        initial_response
+    };
 
     if !response.status().is_success() {
         let status = response.status();
@@ -2263,6 +2348,7 @@ async fn execute_worker_task(
     num_ctx: Option<u32>,
     repeat_penalty: Option<f64>,
     repeat_last_n: Option<u32>,
+    json_schema: Option<serde_json::Value>,
     images: Option<Vec<String>>,
     engine_api_key: Option<String>,
 ) -> Result<WorkerJobResult, String> {
@@ -2320,7 +2406,7 @@ async fn execute_worker_task(
     let resolved_worker_ctx = num_ctx.unwrap_or(default_worker_ctx).clamp(512, 16384);
     let started = Instant::now();
 
-    let body = if backend == "openai" {
+    let mut body = if backend == "openai" {
         build_openai_chat_body(
             &target_model,
             &prompt,
@@ -2345,6 +2431,7 @@ async fn execute_worker_task(
             repeat_last_n,
         )
     };
+    apply_structured_format(&mut body, backend, json_schema.as_ref());
 
     let initial_response = apply_optional_bearer(
         state.http_client.post(&url).json(&body),
@@ -2362,6 +2449,9 @@ async fn execute_worker_task(
         let status = initial_response.status();
         let err_body = initial_response.text().await.unwrap_or_default();
         let lower_err = err_body.to_ascii_lowercase();
+        let is_schema_rejection =
+            json_schema.is_some() && (status.as_u16() == 400 || status.as_u16() == 422)
+                && (lower_err.contains("format") || lower_err.contains("schema"));
         let is_context_length_err =
             lower_err.contains("context length") || lower_err.contains("longer than the context");
         let can_recover_oom_or_think = status.as_u16() == 500
@@ -2369,14 +2459,29 @@ async fn execute_worker_task(
             || lower_err.contains("memory")
             || lower_err.contains("cuda")
             || lower_err.contains("alloc");
-        if is_context_length_err || can_recover_oom_or_think {
+        if is_schema_rejection {
+            let relaxed_body = build_relaxed_structured_body(&body, backend);
+            let retry_resp = state
+                .http_client
+                .post(&url)
+                .json(&relaxed_body)
+                .send()
+                .await
+                .map_err(|e| format!("Engine locale del worker non raggiungibile (schema retry): {}", e))?;
+            if !retry_resp.status().is_success() {
+                let r_status = retry_resp.status();
+                let r_body = retry_resp.text().await.unwrap_or_default();
+                return Err(friendly_ollama_http_error(r_status, &r_body, &target_model, true));
+            }
+            retry_resp
+        } else if is_context_length_err || can_recover_oom_or_think {
             let safe_ctx = if is_context_length_err {
                 let est_tokens = ((prompt.len() + system_prompt.len()) / 2) as u32 + 2048;
                 est_tokens.clamp(resolved_worker_ctx.saturating_add(2048), 24576)
             } else {
                 resolved_worker_ctx.min(4096)
             };
-            let safe_body = build_ollama_generate_body_with_opts(
+            let mut safe_body = build_ollama_generate_body_with_opts(
                 &target_model,
                 &prompt,
                 &system_prompt,
@@ -2390,6 +2495,7 @@ async fn execute_worker_task(
                 repeat_penalty,
                 repeat_last_n,
             );
+            apply_structured_format(&mut safe_body, backend, json_schema.as_ref());
             let retry_resp = state
                 .http_client
                 .post(&url)
@@ -2406,6 +2512,24 @@ async fn execute_worker_task(
         } else {
             return Err(friendly_ollama_http_error(status, &err_body, &target_model, true));
         }
+    } else if !initial_response.status().is_success()
+        && json_schema.is_some()
+        && (initial_response.status().as_u16() == 400 || initial_response.status().as_u16() == 422)
+    {
+        let relaxed_body = build_relaxed_structured_body(&body, backend);
+        let retry_resp = apply_optional_bearer(
+            state.http_client.post(&url).json(&relaxed_body),
+            engine_api_key.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Engine worker OpenAI/vLLM non raggiungibile (schema retry): {}", e))?;
+        if !retry_resp.status().is_success() {
+            let r_status = retry_resp.status();
+            let r_body = retry_resp.text().await.unwrap_or_default();
+            return Err(friendly_ollama_http_error(r_status, &r_body, &target_model, true));
+        }
+        retry_resp
     } else if !initial_response.status().is_success() {
         let status = initial_response.status();
         let err_body = initial_response.text().await.unwrap_or_default();
@@ -4567,7 +4691,7 @@ async fn install_recommended_model(
     state.cancel_model_install.store(false, Ordering::SeqCst);
 
     let target_model = model_name
-        .map(|s| s.trim().to_string())
+        .map(|s| normalize_pull_model_name(&s))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             let specs = collect_hardware_specs();
@@ -4758,6 +4882,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
+        .on_window_event(|_window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                llama_runtime::stop_managed_llama_server();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             check_ollama_status,
             ensure_ollama_running,
@@ -4816,7 +4945,12 @@ fn main() {
             trainer::cancel_training_job,
             trainer::save_remote_lora_adapter,
             trainer::list_saved_adapters,
-            trainer::merge_lora_adapter_to_ollama
+            trainer::merge_lora_adapter_to_ollama,
+            lan_mesh::announce_lan_beacon,
+            lan_mesh::get_lan_peers,
+            llama_runtime::pick_gguf_model,
+            llama_runtime::launch_gguf_model,
+            llama_runtime::stop_llama_server
         ])
         .run(tauri::generate_context!())
         .expect("Errore fatale durante l'avvio di Syndicate AI");
@@ -5253,5 +5387,37 @@ bad line without vram, NaN
         let thinking = format!("Analisi iniziale.\n{}", think_step.repeat(3));
         let think_cut = detect_thinking_loop(&thinking).expect("should detect thinking loop at 3 copies");
         assert_eq!(&thinking[..think_cut], format!("Analisi iniziale.\n{think_step}"));
+    }
+
+    #[test]
+    fn structured_format_and_hf_uri_normalization_work_for_ollama_and_openai() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "explanation": { "type": "string" } },
+            "required": ["explanation"]
+        });
+
+        let mut ollama_body = serde_json::json!({ "model": "qwen2.5-coder:7b", "prompt": "Plan" });
+        apply_structured_format(&mut ollama_body, "ollama", Some(&schema));
+        assert_eq!(ollama_body["format"], schema);
+        let relaxed_ollama = build_relaxed_structured_body(&ollama_body, "ollama");
+        assert_eq!(relaxed_ollama["format"], serde_json::json!("json"));
+
+        let mut openai_body = serde_json::json!({ "model": "qwen2.5", "messages": [] });
+        apply_structured_format(&mut openai_body, "openai", Some(&schema));
+        assert_eq!(openai_body["response_format"]["type"], "json_schema");
+        assert_eq!(openai_body["response_format"]["json_schema"]["strict"], true);
+        let relaxed_openai = build_relaxed_structured_body(&openai_body, "openai");
+        assert!(relaxed_openai.get("response_format").is_none());
+
+        assert_eq!(
+            normalize_pull_model_name("https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"),
+            "hf.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"
+        );
+        assert_eq!(
+            normalize_pull_model_name("huggingface://TheBloke/phi-2-GGUF"),
+            "hf.co/TheBloke/phi-2-GGUF"
+        );
+        assert_eq!(normalize_pull_model_name("qwen2.5-coder:7b"), "qwen2.5-coder:7b");
     }
 }

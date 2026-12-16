@@ -3,6 +3,7 @@ import {
   Award,
   BookOpen,
   Cpu,
+  Download,
   Flame,
   Globe,
   HardDrive,
@@ -67,6 +68,12 @@ export const SettingsModal: React.FC = () => {
     toggleSharingMode,
     refreshLeaderboard,
     updateSettings,
+    isInstallingEngine,
+    engineInstallProgress,
+    engineInstallError,
+    installAndActivateRecommendedEngine,
+    pickAndLaunchGguf,
+    lanPeers,
   } = useAppStore();
 
   const t = TRANSLATIONS[language].settings;
@@ -79,6 +86,7 @@ export const SettingsModal: React.FC = () => {
   const [draftOllamaUrl, setDraftOllamaUrl] = useState(ollamaUrl);
   const [draftEngineApiKey, setDraftEngineApiKey] = useState(engineApiKey);
   const [draftModel, setDraftModel] = useState(selectedModel);
+  const [customPullModel, setCustomPullModel] = useState('');
   const [draftLang, setDraftLang] = useState<Language>(language);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -306,21 +314,51 @@ export const SettingsModal: React.FC = () => {
                     {t.serverUrlLabel}
                   </label>
                   <input
-                    type="url"
+                    type="text"
                     value={draftServerUrl}
                     onChange={(e) => setDraftServerUrl(e.target.value)}
-                    placeholder="https://synd-ai-wm-01.fly.dev"
+                    placeholder="https://synd-ai-wm-01.fly.dev, http://192.168.1.50:3001"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    {language === 'en'
+                      ? 'Tip: separate multiple coordinator URLs with commas for automatic failover.'
+                      : 'Suggerimento: puoi separare più URL di backup con virgole per il failover automatico.'}
+                  </p>
                 </div>
 
-                {/* URL & Modello Ollama */}
+                {/* URL & Modello Ollama / LocalAI */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
-                      <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                      {t.ollamaUrlLabel}
-                    </label>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                        {t.ollamaUrlLabel}
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDraftOllamaUrl('http://localhost:11434')}
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500/60 hover:text-cyan-300"
+                        >
+                          Ollama
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDraftOllamaUrl('http://127.0.0.1:8080')}
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500/60 hover:text-cyan-300"
+                        >
+                          LocalAI/vLLM
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDraftOllamaUrl('http://127.0.0.1:11435')}
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-emerald-500/60 hover:text-emerald-300"
+                        >
+                          llama.cpp
+                        </button>
+                      </div>
+                    </div>
                     <input
                       type="url"
                       value={draftOllamaUrl}
@@ -345,6 +383,61 @@ export const SettingsModal: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                      <Download className="h-3.5 w-3.5 text-cyan-400" />
+                      {language === 'en'
+                        ? 'Pull Ollama Tag or Hugging Face GGUF URI'
+                        : 'Scarica modello Ollama o URI Hugging Face GGUF'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={customPullModel}
+                        onChange={(e) => setCustomPullModel(e.target.value)}
+                        placeholder="hf.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isInstallingEngine || !customPullModel.trim()}
+                        onClick={() => void installAndActivateRecommendedEngine(customPullModel)}
+                        className="shrink-0 text-xs"
+                      >
+                        <Download className="mr-1.5 h-3.5 w-3.5" />
+                        {isInstallingEngine
+                          ? `${Math.round(engineInstallProgress?.percent || 0)}%`
+                          : language === 'en'
+                            ? 'Pull'
+                            : 'Scarica'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isInstallingEngine}
+                        onClick={() => void pickAndLaunchGguf(customPullModel.trim() || undefined)}
+                        title={
+                          language === 'en'
+                            ? 'Run any local .gguf or Hugging Face GGUF directly via free llama-server (no Ollama required)'
+                            : 'Avvia un file .gguf locale o URL Hugging Face tramite llama-server gratuito (senza Ollama)'
+                        }
+                        className="shrink-0 border-emerald-500/40 text-xs text-emerald-300 hover:border-emerald-400 hover:bg-emerald-500/10"
+                      >
+                        <Cpu className="mr-1.5 h-3.5 w-3.5" />
+                        {language === 'en' ? 'Run .gguf' : 'Avvia .gguf'}
+                      </Button>
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      {language === 'en'
+                        ? 'Leave input empty and click "Run .gguf" to pick a local .gguf file via free llama.cpp runtime.'
+                        : 'Lascia il campo vuoto e clicca "Avvia .gguf" per selezionare un file .gguf locale con llama.cpp gratuito.'}
+                    </p>
+                    {engineInstallError && (
+                      <p className="mt-1 text-[11px] text-rose-400">{engineInstallError}</p>
+                    )}
                   </div>
 
                   <div className="sm:col-span-2">
@@ -454,6 +547,41 @@ export const SettingsModal: React.FC = () => {
                     placeholder={t.nodeNamePlaceholder}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
+                </div>
+
+                {/* Peer LAN Zero-Config (UDP multicast/broadcast) */}
+                <div className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3 text-[11px] text-slate-400">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="font-semibold text-slate-300">
+                      {language === 'en' ? 'Zero-Config LAN Peers (UDP 47891)' : 'Peer LAN Zero-Config (UDP 47891)'}
+                    </span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                      {lanPeers.length}
+                    </span>
+                  </div>
+                  {lanPeers.length === 0 ? (
+                    <p className="text-[10px] text-slate-500">
+                      {language === 'en'
+                        ? 'No peers detected on the local network yet (works offline without central servers).'
+                        : 'Nessun peer rilevato sulla rete locale (funziona offline senza server centrali).'}
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {lanPeers.slice(0, 6).map((peer) => (
+                        <div
+                          key={peer.nodeId}
+                          className="flex items-center justify-between rounded bg-slate-900/80 px-2 py-1 text-[10px]"
+                        >
+                          <span className="truncate font-medium text-slate-200">
+                            {peer.alias} ({peer.ip})
+                          </span>
+                          <span className="shrink-0 font-mono text-emerald-300">
+                            {peer.tier} • {peer.engineBackend}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Tabella riferimento Tiering */}

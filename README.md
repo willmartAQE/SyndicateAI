@@ -18,7 +18,7 @@ npx syndicate-ai
 
 ## Why Developers Use It
 
-- **Runs 100% locally via Ollama** — `0` cloud API fees, `0` accounts, `0` telemetry.
+- **Runs 100% locally via Ollama, llama.cpp (`.gguf`), LocalAI, or vLLM** — `0` cloud API fees, `0` accounts, `0` telemetry.
 - **3-Panel Agent IDE** — File explorer, offline **Monaco Editor** with live red/green **Accept / Reject** diffs (`Cmd+K` inline edits), and a sandboxed terminal with clickable error fixes.
 - **Local RAG & Smart Context** — Hybrid embedding + BM25 index per project (`.syndai/rag-index.json`), `<= 4096`-byte smart error-preserving log compression (`ctx_search`), and SSRF-safe GitHub/docs link fetching.
 - **Optional P2P GPU Network & Swarm** — Offload heavy tasks to faster community nodes or split prompts across **ECDH P-256 + AES-256-GCM** encrypted workers, or share idle GPU time to earn **SYND** credits.
@@ -44,12 +44,12 @@ Syndicate AI is local-first. The precise claims are:
 | Payload size / timing | yes | yes | yes |
 | ECDH shared secret | derived | derived | never holds |
 
-### Known gaps (honest, current as of v0.1.58)
+### Known gaps (honest, current as of v0.1.59)
 
 - The executing peer sees its fragment in plaintext; pattern-based redaction (`memoryDefense.ts`) strips known keys, PEMs, and connection strings before encryption, while arbitrary custom secrets embedded in code logic remain visible.
 - **ECDSA IDs are linkable across sessions**; key rotation/revocation not yet implemented.
 - **No result signing or quorum yet**; the current integrity check is your review of the live diff.
-- The bootstrap **coordinator is a single point of failure**; local mode works fully offline.
+- A single **bootstrap coordinator URL** is configured by default; comma-separated backup endpoints, federated coordinator gossip (`/peers/coordinators`), and zero-config LAN discovery (`UDP 47891`) eliminate single-host lock-in, and local mode runs 100% offline.
 
 ```text
 Requesting Node (local)              Coordinator (relay only)           Executing Peer (opt-in P2P)
@@ -67,7 +67,7 @@ Requesting Node (local)              Coordinator (relay only)           Executin
 
 ## Install
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.58`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.59`**).
 
 ### 1. Prebuilt Desktop App (Recommended)
 
@@ -127,6 +127,8 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 | **Context Compression** | Compacts `> 6 KB` build/test logs into `Head + Errors + Tail` with full-text `ctx_search` | [`src-tauri/src/context_index.rs`](./src-tauri/src/context_index.rs) |
 | **Web & GitHub Reader** | Cached HTML-to-Markdown docs & repo reader with SSRF protection | [`src-tauri/src/external_links.rs`](./src-tauri/src/external_links.rs) |
 | **LoRA / QLoRA Trainer** | SHA-256 verified JSONL training + `FROM`-merged Ollama models | [`src-tauri/src/trainer.rs`](./src-tauri/src/trainer.rs) |
+| **Standalone GGUF Runtime** | Managed zero-cost `llama-server` (`llama.cpp`) for local `.gguf` & Hugging Face models without Ollama | [`src-tauri/src/llama_runtime.rs`](./src-tauri/src/llama_runtime.rs) |
+| **LAN Mesh & Coordinator Federation** | Zero-config UDP `47891` peer discovery + federated `/peers/coordinators` gossip, Peer Trust scoring & SHA-256 receipts | [`src-tauri/src/lan_mesh.rs`](./src-tauri/src/lan_mesh.rs), [`server/index.js`](./server/index.js) |
 
 ---
 

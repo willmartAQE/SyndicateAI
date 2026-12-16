@@ -74,14 +74,19 @@ import {
   getProjectTree,
   getRagStatus,
   indexProjectRag,
+  LanPeerInfo,
+  announceLanBeacon,
+  getLanPeers,
   installRecommendedModel,
   installOllama,
   installTrainerDependencies,
   isTauriRuntime,
+  launchGgufModel,
   listModels,
   listSavedAdapters,
   mergeLoraAdapterToOllama,
   openProjectFolder,
+  pickGgufModel,
   pickProjectFolder,
   readProjectFile,
   registerNodeOnServer,
@@ -166,6 +171,14 @@ import {
   saveProjectChatHistory,
 } from '../utils/projectHistory';
 import { recordDebugLog } from '../utils/debugLogger';
+import {
+  AGENT_PLAN_JSON_SCHEMA,
+  DEFAULT_COORDINATOR_URL,
+  FOREMAN_BLUEPRINT_JSON_SCHEMA,
+  getPrimaryCoordinatorUrl,
+  normalizeCoordinatorUrls,
+  normalizePullModelUri,
+} from '../utils/structuredSchemas';
 import {
   formatProjectMemoryBlock,
   readPages,
@@ -296,6 +309,7 @@ interface AppStoreState {
   networkModels: NetworkModelInfo[];
   recentSettlements: TaskSettlement[];
   activeNetworkJobs: ActiveNetworkJob[];
+  lanPeers: LanPeerInfo[];
   activeWorkerJobs: number;
   lastHeartbeat: number | null;
   lastEarnedTick: number;
@@ -322,10 +336,12 @@ interface AppStoreState {
   applyOllamaInstallProgress: (progress: OllamaInstallProgress) => void;
   refreshEngineRecommendation: () => Promise<void>;
   applyEngineInstallProgress: (progress: EngineInstallProgress) => void;
-  installAndActivateRecommendedEngine: () => Promise<void>;
+  installAndActivateRecommendedEngine: (customModelUri?: string) => Promise<void>;
+  pickAndLaunchGguf: (customUri?: string) => Promise<void>;
   activateRecommendedEngine: () => void;
   cancelEngineInstall: () => Promise<void>;
   refreshLeaderboard: () => Promise<void>;
+  refreshLanPeers: () => Promise<void>;
   sendPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
   appendStreamToken: (token: string) => void;
   setActiveCodeBlock: (blockId: string) => void;
@@ -625,6 +641,7 @@ async function dispatchRemoteWithRetry(params: {
   temperature: number;
   repeatPenalty?: number;
   repeatLastN?: number;
+  jsonSchema?: Record<string, unknown>;
   maxTokens: number;
   numCtx?: number;
   images?: string[];
@@ -658,6 +675,7 @@ async function dispatchRemoteWithRetry(params: {
       temperature: params.temperature,
       repeatPenalty: params.repeatPenalty,
       repeatLastN: params.repeatLastN,
+      jsonSchema: params.jsonSchema,
       maxTokens: params.maxTokens,
       numCtx: params.numCtx,
       phase: params.phase,
@@ -689,6 +707,7 @@ async function dispatchRemoteWithRetry(params: {
       temperature: params.temperature,
       repeatPenalty: params.repeatPenalty,
       repeatLastN: params.repeatLastN,
+      jsonSchema: params.jsonSchema,
       maxTokens: params.maxTokens,
       numCtx: params.numCtx,
       phase: params.phase,
@@ -857,6 +876,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   networkModels: [],
   recentSettlements: [],
   activeNetworkJobs: [],
+  lanPeers: [],
   activeWorkerJobs: 0,
   lastHeartbeat: null,
   lastEarnedTick: 0,
@@ -1065,17 +1085,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
-  installAndActivateRecommendedEngine: async () => {
+  installAndActivateRecommendedEngine: async (customModelUri?: string) => {
     if (get().isInstallingEngine) return;
     const { ollamaUrl, engineRecommendation } = get();
     const rec = engineRecommendation || (await getEngineRecommendation(get().hardwareSpecs));
+    const normalizedCustom =
+      typeof customModelUri === 'string' ? normalizePullModelUri(customModelUri) : '';
+    const requestedModel = normalizedCustom || rec.modelId;
 
     set({
       engineRecommendation: rec,
       isInstallingEngine: true,
       engineInstallError: null,
       engineInstallProgress: {
-        modelId: rec.modelId,
+        modelId: requestedModel,
         status: 'pulling manifest',
         completedBytes: 0,
         totalBytes: 0,
@@ -1087,7 +1110,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       const result = await installRecommendedModel({
-        modelName: rec.modelId,
+        modelName: requestedModel,
         ollamaUrl,
         onProgress: (p) => set({ engineInstallProgress: p }),
       });
@@ -1114,13 +1137,60 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
 
+  pickAndLaunchGguf: async (customUri?: string) => {
+    if (get().isInstallingEngine) return;
+    const trimmedCustom = typeof customUri === 'string' ? customUri.trim() : '';
+    const targetUri = trimmedCustom || (await pickGgufModel());
+    if (!targetUri) return;
+
+    const shortLabel = targetUri.split('/').pop() || targetUri;
+    set({
+      isInstallingEngine: true,
+      engineInstallError: null,
+      engineInstallProgress: {
+        modelId: shortLabel,
+        status: 'starting llama-server',
+        completedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        speedMbps: 0,
+        done: false,
+      },
+    });
+
+    try {
+      const launched = await launchGgufModel(targetUri);
+      writeStorage(STORAGE_KEYS.ollamaUrl, launched.endpoint);
+      set({ ollamaUrl: launched.endpoint });
+      await get().refreshOllama();
+      get().setSelectedModel(launched.modelId);
+      set({
+        isInstallingEngine: false,
+        engineInstallError: null,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Errore durante l avvio diretto di llama-server con il modello GGUF.';
+      set({
+        isInstallingEngine: false,
+        engineInstallError: msg,
+      });
+    }
+  },
+
   // Helper interno per registrare il nodo sul server all'avvio e caricare i crediti salvati
   syncInitialRegistration: async (specs: HardwareSpecs, resolvedName: string) => {
     const { serverUrl, nodeId } = get();
+    const effectiveCoordinatorUrl =
+      syndNetworkClient.getActiveServerUrl() || getPrimaryCoordinatorUrl(serverUrl, DEFAULT_COORDINATOR_URL);
     const registerWithId = async (targetNodeId: string | null) => {
       const signedAuth = await signRegisterRequest(targetNodeId);
       const reg = await registerNodeOnServer(
-        serverUrl,
+        effectiveCoordinatorUrl,
         specs,
         resolvedName,
         targetNodeId,
@@ -1301,8 +1371,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   refreshLeaderboard: async () => {
     const { serverUrl, nodeId } = get();
+    const effectiveCoordinatorUrl =
+      syndNetworkClient.getActiveServerUrl() || getPrimaryCoordinatorUrl(serverUrl, DEFAULT_COORDINATOR_URL);
     try {
-      const data = await fetchLeaderboardFromServer(serverUrl);
+      const data = await fetchLeaderboardFromServer(effectiveCoordinatorUrl);
       const selfEntry = nodeId ? data.leaderboard.find((n) => n.nodeId === nodeId) : undefined;
 
       set((state) => ({
@@ -1326,6 +1398,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }));
     } catch {
       set({ serverConnected: false });
+    }
+    void get().refreshLanPeers();
+  },
+
+  refreshLanPeers: async () => {
+    if (!isTauriRuntime()) return;
+    const state = get();
+    try {
+      const peers = await (state.nodeId
+        ? announceLanBeacon({
+            nodeId: state.nodeId,
+            alias: state.nodeName || state.hardwareSpecs?.nodeLabel || 'Node',
+            tier: state.tier,
+            ramGb: state.hardwareSpecs?.ramGb ?? 0,
+            gpuVramGb: state.hardwareSpecs?.gpuVramGb ?? 0,
+            estimatedTflops: state.hardwareSpecs?.estimatedTotalTflops ?? 0,
+            isSharing: state.isSharing,
+            workerReady: state.isSharing && state.ollamaStatus.running,
+            engineBackend: state.ollamaStatus.backend || 'ollama',
+            models: state.models.slice(0, 12).map((m) => m.name),
+            coordinatorPort: null,
+          })
+        : getLanPeers());
+      const coordinatorUrls = peers
+        .map((p) => p.coordinatorUrl)
+        .filter((u): u is string => typeof u === 'string' && u.length > 0);
+      if (coordinatorUrls.length > 0) {
+        syndNetworkClient.mergeCoordinatorUrls(coordinatorUrls);
+      }
+      set({ lanPeers: peers });
+    } catch {
+      // Discovery LAN best-effort senza blocchi
     }
   },
 
@@ -1888,6 +1992,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: foreman.systemOverride,
               temperature: 0.1,
+              jsonSchema: FOREMAN_BLUEPRINT_JSON_SCHEMA,
               maxTokens: 520,
               numCtx: 2048,
               phase: 'planning' as unknown as 'draft',
@@ -1919,6 +2024,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: foreman.systemOverride,
               temperature: 0.1,
+              jsonSchema: FOREMAN_BLUEPRINT_JSON_SCHEMA,
               maxTokens: 520,
               numCtx: 2048,
               emitStream: false,
@@ -2972,6 +3078,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ isTogglingShare: true, networkError: null });
 
     try {
+      const effectiveCoordinatorUrl =
+        syndNetworkClient.getActiveServerUrl() || getPrimaryCoordinatorUrl(state.serverUrl, DEFAULT_COORDINATOR_URL);
       if (targetSharing) {
         const startWithId = async (
           targetNodeId: string | null,
@@ -2979,7 +3087,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ) => {
           const signedAuth = await signRegisterRequest(targetNodeId);
           return startSharingMode({
-            serverUrl: state.serverUrl,
+            serverUrl: effectiveCoordinatorUrl,
             nodeName: state.nodeName,
             existingNodeId: targetNodeId,
             authToken: targetAuthToken,
@@ -3015,7 +3123,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         try {
           await syncAuthTokenToBackend(resolvedToken);
         } catch (syncErr) {
-          await stopSharingMode(state.serverUrl, res.nodeId || state.nodeId, resolvedToken).catch(
+          await stopSharingMode(effectiveCoordinatorUrl, res.nodeId || state.nodeId, resolvedToken).catch(
             () => {}
           );
           writeStorage(STORAGE_KEYS.authToken, null);
@@ -3038,7 +3146,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       } else {
         const res = await stopSharingMode(
-          state.serverUrl,
+          effectiveCoordinatorUrl,
           state.nodeId,
           state.authToken
         );
@@ -3205,15 +3313,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const prevIsSharing = get().isSharing;
     const prevNodeId = get().nodeId;
     const prevAuthToken = get().authToken;
-    const cleanServer =
-      serverUrl.trim().replace(/\/+$/, '') || DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL;
+    const cleanServer = normalizeCoordinatorUrls(
+      serverUrl,
+      DEFAULT_PUBLIC_OR_LOCAL_SERVER_URL
+    ).join(', ');
     const cleanOllama = ollamaUrl.trim().replace(/\/+$/, '') || 'http://localhost:11434';
     const cleanApiKey = typeof engineApiKey === 'string' ? engineApiKey.trim() : get().engineApiKey;
     const cleanName = nodeName.trim() || get().nodeName || generateAnonymousAlias();
     const serverChanged = cleanServer !== prevServer;
 
     if (serverChanged && prevIsSharing) {
-      await stopSharingMode(prevServer, prevNodeId, prevAuthToken);
+      await stopSharingMode(
+        getPrimaryCoordinatorUrl(prevServer, DEFAULT_COORDINATOR_URL),
+        prevNodeId,
+        prevAuthToken
+      );
     }
 
     writeStorage(STORAGE_KEYS.nodeName, cleanName);
@@ -4375,6 +4489,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             language,
             systemOverride: systemPrompt,
             temperature: 0.1,
+            jsonSchema: AGENT_PLAN_JSON_SCHEMA,
             maxTokens: 900,
             numCtx: adaptivePlanCtx,
             phase: 'draft',
@@ -4402,6 +4517,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               language,
               systemOverride: systemPrompt,
               temperature: 0.1,
+              jsonSchema: AGENT_PLAN_JSON_SCHEMA,
               maxTokens: 900,
               numCtx: adaptivePlanCtx,
               emitStream: false,
@@ -4432,6 +4548,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           language,
           systemOverride: systemPrompt,
           temperature: 0.1,
+          jsonSchema: AGENT_PLAN_JSON_SCHEMA,
           maxTokens: 900,
           numCtx: adaptivePlanCtx,
           emitStream: false,

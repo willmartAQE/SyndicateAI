@@ -109,6 +109,15 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_settlements_created ON task_settlements(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_settlements_requester ON task_settlements(requester_node_id);
   CREATE INDEX IF NOT EXISTS idx_settlements_worker ON task_settlements(worker_node_id);
+
+  CREATE TABLE IF NOT EXISTS peer_trust (
+    peer_id TEXT PRIMARY KEY,
+    score REAL NOT NULL DEFAULT 50,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    last_updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_peer_trust_score ON peer_trust(score DESC);
 `);
 
 // Migrazione sicura per database esistenti creati prima dell'aggiunta delle metriche calibrate
@@ -143,6 +152,9 @@ const settlementColumns = new Set(
 );
 if (!settlementColumns.has('worker_tier_factor')) {
   db.exec('ALTER TABLE task_settlements ADD COLUMN worker_tier_factor REAL;');
+}
+if (!settlementColumns.has('receipt_hash')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN receipt_hash TEXT;');
 }
 // Allinea eventuali record storici legacy precedenti alla scala calibrata TF (crediti/s) * secondi
 const legacySettlements = db
@@ -424,6 +436,65 @@ const stmtLeaderboard = db.prepare(`
   ORDER BY credits DESC, last_heartbeat DESC
   LIMIT 50
 `);
+const stmtFindPeerTrust = db.prepare('SELECT * FROM peer_trust WHERE peer_id = ?');
+const stmtUpsertPeerTrust = db.prepare(`
+  INSERT INTO peer_trust (peer_id, score, success_count, failure_count, last_updated_at)
+  VALUES (@peer_id, @score, @success_count, @failure_count, @last_updated_at)
+  ON CONFLICT(peer_id) DO UPDATE SET
+    score = excluded.score,
+    success_count = excluded.success_count,
+    failure_count = excluded.failure_count,
+    last_updated_at = excluded.last_updated_at
+`);
+
+const PEER_TRUST_BASELINE = 50;
+const PEER_TRUST_MIN = 0;
+const PEER_TRUST_MAX = 100;
+const PEER_TRUST_HALF_LIFE_HOURS = 12;
+const PEER_TRUST_CIRCUIT_THRESHOLD = 20;
+
+function computeDecayedTrustScore(rawScore, lastUpdatedMs, nowMs = Date.now()) {
+  const base = Number.isFinite(Number(rawScore)) ? Number(rawScore) : PEER_TRUST_BASELINE;
+  const last = Number(lastUpdatedMs) || 0;
+  if (last <= 0 || nowMs <= last) {
+    return Math.max(PEER_TRUST_MIN, Math.min(PEER_TRUST_MAX, base));
+  }
+  const ageHours = (nowMs - last) / 3_600_000;
+  const decay = Math.pow(0.5, ageHours / PEER_TRUST_HALF_LIFE_HOURS);
+  const decayed = PEER_TRUST_BASELINE + (base - PEER_TRUST_BASELINE) * decay;
+  return Math.max(PEER_TRUST_MIN, Math.min(PEER_TRUST_MAX, Number(decayed.toFixed(2))));
+}
+
+function getPeerTrustScore(peerId, nowMs = Date.now()) {
+  if (!peerId) return PEER_TRUST_BASELINE;
+  const row = stmtFindPeerTrust.get(peerId);
+  if (!row) return PEER_TRUST_BASELINE;
+  return computeDecayedTrustScore(row.score, row.last_updated_at, nowMs);
+}
+
+function recordPeerTrustOutcome(peerId, outcome, nowMs = Date.now()) {
+  if (!peerId) return PEER_TRUST_BASELINE;
+  const existing = stmtFindPeerTrust.get(peerId);
+  const decayedPrev = existing
+    ? computeDecayedTrustScore(existing.score, existing.last_updated_at, nowMs)
+    : PEER_TRUST_BASELINE;
+  const delta = outcome === 'success' ? 2 : -10;
+  const nextScore = Math.max(
+    PEER_TRUST_MIN,
+    Math.min(PEER_TRUST_MAX, Number((decayedPrev + delta).toFixed(2)))
+  );
+  const successCount = (existing?.success_count || 0) + (outcome === 'success' ? 1 : 0);
+  const failureCount = (existing?.failure_count || 0) + (outcome === 'failure' ? 1 : 0);
+  stmtUpsertPeerTrust.run({
+    peer_id: peerId,
+    score: nextScore,
+    success_count: successCount,
+    failure_count: failureCount,
+    last_updated_at: nowMs,
+  });
+  return nextScore;
+}
+
 const stmtStats = db.prepare(`
   SELECT
     COUNT(*) AS totalNodes,
@@ -448,11 +519,11 @@ const stmtInsertSettlement = db.prepare(`
   INSERT INTO task_settlements (
     id, session_id, requester_node_id, worker_node_id, worker_name, worker_tier,
     worker_tier_factor, model, phase, worker_tflops, duration_sec, tokens_generated,
-    compute_units, credits_transferred, created_at
+    compute_units, credits_transferred, receipt_hash, created_at
   ) VALUES (
     @id, @session_id, @requester_node_id, @worker_node_id, @worker_name, @worker_tier,
     @worker_tier_factor, @model, @phase, @worker_tflops, @duration_sec, @tokens_generated,
-    @compute_units, @credits_transferred, @created_at
+    @compute_units, @credits_transferred, @receipt_hash, @created_at
   )
 `);
 const stmtRecentSettlements = db.prepare(`
@@ -471,6 +542,7 @@ const stmtRecentSettlements = db.prepare(`
     tokens_generated AS tokensGenerated,
     compute_units AS computeUnits,
     credits_transferred AS creditsTransferred,
+    receipt_hash AS receiptHash,
     created_at AS createdAt
   FROM task_settlements
   ORDER BY created_at DESC
@@ -492,6 +564,7 @@ const stmtNodeSettlements = db.prepare(`
     tokens_generated AS tokensGenerated,
     compute_units AS computeUnits,
     credits_transferred AS creditsTransferred,
+    receipt_hash AS receiptHash,
     created_at AS createdAt
   FROM task_settlements
   WHERE requester_node_id = @nodeId OR worker_node_id = @nodeId
@@ -906,21 +979,31 @@ function filterFastWorkerPool(candidates, maxSpeedGap = 8, maxBusyJobsPerFastNod
 }
 
 function compareRankedWorkers(a, b) {
+  const trustA = Number.isFinite(a.trustScore) ? a.trustScore : PEER_TRUST_BASELINE;
+  const trustB = Number.isFinite(b.trustScore) ? b.trustScore : PEER_TRUST_BASELINE;
+  const trustedA = trustA >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0;
+  const trustedB = trustB >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0;
+  if (trustedB !== trustedA) return trustedB - trustedA;
+
   const capA = a.maxConcurrentJobs || 3;
   const capB = b.maxConcurrentJobs || 3;
   const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < capA ? 1 : 0;
   const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < capB ? 1 : 0;
   if (bucketB !== bucketA) return bucketB - bucketA;
 
+  // Penalizza gradualmente la velocita' stimata solo per i nodi sotto la baseline di trust (50)
+  const trustScaleA = trustA < PEER_TRUST_BASELINE ? 0.4 + 0.6 * (trustA / PEER_TRUST_BASELINE) : 1.0;
+  const trustScaleB = trustB < PEER_TRUST_BASELINE ? 0.4 + 0.6 * (trustB / PEER_TRUST_BASELINE) : 1.0;
   const penaltyA = isBatchingBackend(a.workerBackend) ? 0.25 : 0.65;
   const penaltyB = isBatchingBackend(b.workerBackend) ? 0.25 : 0.65;
-  const adjSpeedA = (a.effectiveSpeed || 0) / (1 + (a.busyCount || 0) * penaltyA);
-  const adjSpeedB = (b.effectiveSpeed || 0) / (1 + (b.busyCount || 0) * penaltyB);
+  const adjSpeedA = ((a.effectiveSpeed || 0) * trustScaleA) / (1 + (a.busyCount || 0) * penaltyA);
+  const adjSpeedB = ((b.effectiveSpeed || 0) * trustScaleB) / (1 + (b.busyCount || 0) * penaltyB);
   if (Math.abs(adjSpeedB - adjSpeedA) >= 0.5) return adjSpeedB - adjSpeedA;
 
   return (
     (b.capabilityBand || 0) - (a.capabilityBand || 0) ||
     (b.tierRank || 0) - (a.tierRank || 0) ||
+    (Math.abs(trustB - trustA) >= 1 ? trustB - trustA : 0) ||
     (b.tflops || 0) - (a.tflops || 0) ||
     (a.busyCount || 0) - (b.busyCount || 0)
   );
@@ -990,6 +1073,7 @@ function selectBestWorker({
       effectiveSpeed,
       capabilityBand,
       tierRank: TIER_RANK[row.tier] || 0,
+      trustScore: getPeerTrustScore(worker.nodeId),
     };
 
     allCandidates.push(candidate);
@@ -1084,6 +1168,7 @@ function selectDistinctWorkers({
       tflops,
       effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
       tierRank: TIER_RANK[row.tier] || 0,
+      trustScore: getPeerTrustScore(worker.nodeId),
     });
   }
 
@@ -1201,6 +1286,7 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
       tflops,
       effectiveSpeed,
       tierRank: TIER_RANK[row.tier] || 0,
+      trustScore: getPeerTrustScore(worker.nodeId),
     });
   }
 
@@ -1208,6 +1294,8 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
 
   candidates.sort(
     (a, b) =>
+      (b.trustScore >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0) -
+        (a.trustScore >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0) ||
       a.alreadyInSwarm - b.alreadyInSwarm ||
       a.busyCount - b.busyCount ||
       b.effectiveSpeed - a.effectiveSpeed ||
@@ -1216,6 +1304,19 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
   );
 
   return candidates[0];
+}
+
+function computeSettlementReceiptHash({
+  jobId,
+  requesterNodeId,
+  workerNodeId,
+  model,
+  computeUnits,
+  creditsTransferred,
+  createdAt,
+}) {
+  const canonical = `${jobId}|${requesterNodeId}|${workerNodeId}|${model}|${computeUnits}|${creditsTransferred}|${createdAt}`;
+  return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
 /**
@@ -1271,6 +1372,16 @@ const settleTaskCreditsTx = db.transaction((params) => {
     stmtUpdateNodeTokPerSec.run({ id: workerNodeId, measured_tok_s: nextTokPerSec });
   }
 
+  const receiptHash = computeSettlementReceiptHash({
+    jobId,
+    requesterNodeId,
+    workerNodeId,
+    model,
+    computeUnits,
+    creditsTransferred,
+    createdAt: now,
+  });
+
   stmtInsertSettlement.run({
     id: jobId,
     session_id: sessionId || null,
@@ -1286,6 +1397,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     tokens_generated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
     compute_units: computeUnits,
     credits_transferred: creditsTransferred,
+    receipt_hash: receiptHash,
     created_at: now,
   });
 
@@ -1304,6 +1416,7 @@ const settleTaskCreditsTx = db.transaction((params) => {
     tokensGenerated: Math.max(0, Math.floor(Number(tokensGenerated) || 0)),
     computeUnits,
     creditsTransferred,
+    receiptHash,
     benchmarkAdmin: Boolean(benchmarkAdmin),
     requesterBalanceAfter: Number(Number(updatedRequester.credits).toFixed(6)),
     workerBalanceAfter: Number(Number(updatedWorker.credits).toFixed(6)),
@@ -1869,6 +1982,15 @@ function handleSwarmSubtaskFailure(job, code, error) {
   if (!swarm) return;
   swarm.jobIds.delete(job.jobId);
 
+  if (
+    job.workerNodeId &&
+    code !== 'PAYLOAD_TIMEOUT' &&
+    code !== 'SETTLEMENT_ERROR' &&
+    code !== 'INVALID_ENCRYPTED_PAYLOAD'
+  ) {
+    recordPeerTrustOutcome(job.workerNodeId, 'failure');
+  }
+
   const meta = swarm.subtaskMeta?.get(job.subtaskId);
   const canReassign =
     swarm.allowReassign === true &&
@@ -2183,6 +2305,7 @@ function cleanupWorkerDisconnect(ws) {
           'Il nodo worker remoto si è disconnesso durante l’elaborazione.'
         );
       } else {
+        recordPeerTrustOutcome(job.workerNodeId, 'failure');
         sendWsJson(job.requesterWs, {
           type: 'task-error',
           requestId: job.requestId,
@@ -2204,6 +2327,7 @@ function cleanupWorkerDisconnect(ws) {
 
   for (const [jobId, tJob] of Array.from(activeTrainingJobs.entries())) {
     if (tJob.workerWs === ws) {
+      recordPeerTrustOutcome(tJob.workerNodeId, 'failure');
       const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-disconnected' });
       sendWsJson(tJob.requesterWs, {
         type: 'training-error',
@@ -2473,6 +2597,7 @@ wss.on('connection', (ws) => {
 
       const onSingleTaskTimeout = (timedOut) => {
         if (timedOut.state === 'running') {
+          recordPeerTrustOutcome(timedOut.workerNodeId, 'failure');
           sendWsJson(timedOut.workerWs, { type: 'worker-task-cancel', jobId });
         }
         sendWsJson(timedOut.requesterWs, {
@@ -2530,6 +2655,9 @@ wss.on('connection', (ws) => {
             typeof msg.temperature === 'number' ? msg.temperature : undefined,
           maxTokens: typeof msg.maxTokens === 'number' ? msg.maxTokens : undefined,
           numCtx: typeof msg.numCtx === 'number' ? msg.numCtx : undefined,
+          ...(msg.jsonSchema && typeof msg.jsonSchema === 'object' && !Array.isArray(msg.jsonSchema)
+            ? { jsonSchema: msg.jsonSchema }
+            : {}),
           ...(Array.isArray(msg.images) && msg.images.length > 0
             ? { images: msg.images }
             : {}),
@@ -2988,6 +3116,7 @@ wss.on('connection', (ws) => {
           now: nowTs,
           benchmarkAdmin: job.benchmarkAdmin === true,
         });
+        recordPeerTrustOutcome(job.workerNodeId, 'success');
 
         const responsePayload = job.e2e
           ? { e2e: true, encryptedResponse: msg.encryptedResponse || null }
@@ -3079,6 +3208,7 @@ wss.on('connection', (ws) => {
       if (job.swarmId) {
         handleSwarmSubtaskFailure(job, 'WORKER_EXECUTION_ERROR', errMsg);
       } else {
+        recordPeerTrustOutcome(job.workerNodeId, 'failure');
         sendWsJson(job.requesterWs, {
           type: 'task-error',
           requestId: job.requestId,
@@ -3310,6 +3440,7 @@ wss.on('connection', (ws) => {
       if (!tJob || tJob.workerWs !== ws) return;
 
       const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training' });
+      recordPeerTrustOutcome(tJob.workerNodeId, 'success');
       sendWsJson(tJob.requesterWs, {
         type: 'training-complete',
         requestId: tJob.requestId,
@@ -3329,6 +3460,7 @@ wss.on('connection', (ws) => {
       if (!tJob || tJob.workerWs !== ws) return;
 
       const settlement = releaseAndSettleTrainingJob(tJob, { phase: 'lora-training-error' });
+      recordPeerTrustOutcome(tJob.workerNodeId, 'failure');
       sendWsJson(tJob.requesterWs, {
         type: 'training-error',
         requestId: tJob.requestId,
@@ -3390,6 +3522,81 @@ app.get('/health', (_req, res) => {
     benchmarkCreditFree: true,
     ...stats,
     timestamp: now,
+  });
+});
+
+// Federazione gratuita tra coordinatori (gossip URL per failover senza SPOF)
+const COORDINATOR_GOSSIP_TTL_MS = 30 * 60_000;
+const federatedCoordinators = new Map();
+for (const rawSeed of [
+  process.env.PUBLIC_COORDINATOR_URL || '',
+  ...(process.env.COORDINATOR_SEEDS || '').split(/[\s,;]+/),
+]) {
+  const cleanSeed = String(rawSeed || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\/.+/i.test(cleanSeed)) {
+    federatedCoordinators.set(cleanSeed, {
+      url: cleanSeed,
+      source: 'seed',
+      lastSeenAt: Date.now(),
+    });
+  }
+}
+
+function getActiveFederatedCoordinators(now = Date.now()) {
+  for (const [url, entry] of federatedCoordinators.entries()) {
+    if (entry.source !== 'seed' && now - entry.lastSeenAt > COORDINATOR_GOSSIP_TTL_MS) {
+      federatedCoordinators.delete(url);
+    }
+  }
+  return Array.from(federatedCoordinators.values()).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+}
+
+app.get('/peers/coordinators', (_req, res) => {
+  const now = Date.now();
+  res.json({
+    coordinators: getActiveFederatedCoordinators(now),
+    timestamp: now,
+  });
+});
+
+app.post('/peers/coordinators/announce', (req, res) => {
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim().replace(/\/+$/, '') : '';
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ error: 'URL coordinatore non valido.' });
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return res.status(400).json({ error: 'Protocollo coordinatore non supportato.' });
+  }
+  const host = parsedUrl.hostname.toLowerCase();
+  const isPrivateOrLocal =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[0-1])\./.test(host);
+  const allowPrivate = process.env.COORDINATOR_ALLOW_PRIVATE_GOSSIP === '1';
+  if (isPrivateOrLocal && !allowPrivate) {
+    return res.status(400).json({ error: 'Solo URL pubblici o LAN autorizzati in gossip.' });
+  }
+
+  const now = Date.now();
+  const existing = federatedCoordinators.get(rawUrl);
+  federatedCoordinators.set(rawUrl, {
+    url: rawUrl,
+    source: existing?.source || 'gossip',
+    lastSeenAt: now,
+  });
+  if (federatedCoordinators.size > 64) {
+    const oldest = Array.from(federatedCoordinators.entries()).find(([, v]) => v.source !== 'seed');
+    if (oldest) federatedCoordinators.delete(oldest[0]);
+  }
+  res.json({
+    ok: true,
+    coordinators: getActiveFederatedCoordinators(now),
   });
 });
 

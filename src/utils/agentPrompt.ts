@@ -416,53 +416,13 @@ export function buildAgentExecutionPrompt(params: {
     })
     .join('\n\n');
 
-  const parts = [
-    `USER REQUEST: ${userRequest}`,
+  // Static -> Dynamic ordering so Ollama / vLLM / LocalAI reuse the invariant prefix in KV-cache across retries
+  const parts: string[] = [
+    '=== PROJECT CONTEXT ===',
+    context.treeText,
     ...(projectMemory && projectMemory.trim().length > 0
       ? ['', projectMemory.trim()]
       : []),
-    ...(conversationHistory
-      ? [`PREVIOUS DIALOG (BACKGROUND ONLY — FOLLOW CURRENT USER REQUEST IF IT SPECIFIES A NEW APPROACH):\n${conversationHistory}`]
-      : []),
-    `APPROVED PLAN:\n${planSummary}`,
-    '',
-    '=== PROJECT CONTEXT ===',
-    context.treeText,
-    '',
-    '=== TARGET FILES CURRENT CONTENT ===',
-    fileContentsSection,
-  ];
-
-  if (ragContext && ragContext.trim().length > 0) {
-    parts.push('', ragContext.trim());
-  }
-
-  if (investigationNotes) {
-    parts.push(
-      '',
-      '=== INVESTIGATED FILES / DOCS / SEARCH RESULTS ===',
-      investigationNotes
-    );
-  }
-
-  if (previousError) {
-    const isSyntaxErr =
-      /\b(?:SyntaxError|node --check|tsc|py_compile|json-parse|js-balance-check|Unexpected end of input|Parentesi|Blocchi aperti)\b/i.test(
-        previousError
-      );
-    parts.push(
-      '',
-      '=== VERIFICATION / COMMAND ERROR OUTPUT (MUST DIAGNOSE AND FIX NOW) ===',
-      previousError,
-      ...(isSyntaxErr
-        ? [
-            'SYNTAX REPAIR RULE: The file currently fails syntax validation. Verify EVERY opening `(`, `{`, `[`, and backtick closes cleanly through the end of the file. If multiple blocks or trailing code are broken/missing, output a COMPLETE valid `<<<SYND_WRITE path="...">>>` replacement rather than a tiny end-of-file patch.',
-          ]
-        : [])
-    );
-  }
-
-  parts.push(
     '',
     '=== QUALITY & COMPLETENESS CONTRACT ===',
     ...(isDocTask
@@ -526,6 +486,47 @@ export function buildAgentExecutionPrompt(params: {
     `- Create directory (if needed): <<<SYND_MKDIR path="${mkdirExamplePath}" />>>`,
     '- Delete file (ONLY if user/plan explicitly asks to delete): <<<SYND_DELETE path="obsolete.tmp" />>>',
     `- Run finite command (if needed, NO commas/&&): <<<SYND_CMD>>>${cmdExample}<<<END_SYND_CMD>>>`,
+    '',
+    `USER REQUEST: ${userRequest}`,
+    ...(conversationHistory
+      ? [`PREVIOUS DIALOG (BACKGROUND ONLY — FOLLOW CURRENT USER REQUEST IF IT SPECIFIES A NEW APPROACH):\n${conversationHistory}`]
+      : []),
+    `APPROVED PLAN:\n${planSummary}`,
+    '',
+    '=== TARGET FILES CURRENT CONTENT ===',
+    fileContentsSection,
+  ];
+
+  if (ragContext && ragContext.trim().length > 0) {
+    parts.push('', ragContext.trim());
+  }
+
+  if (investigationNotes) {
+    parts.push(
+      '',
+      '=== INVESTIGATED FILES / DOCS / SEARCH RESULTS ===',
+      investigationNotes
+    );
+  }
+
+  if (previousError) {
+    const isSyntaxErr =
+      /\b(?:SyntaxError|node --check|tsc|py_compile|json-parse|js-balance-check|Unexpected end of input|Parentesi|Blocchi aperti)\b/i.test(
+        previousError
+      );
+    parts.push(
+      '',
+      '=== VERIFICATION / COMMAND ERROR OUTPUT (MUST DIAGNOSE AND FIX NOW) ===',
+      previousError,
+      ...(isSyntaxErr
+        ? [
+            'SYNTAX REPAIR RULE: The file currently fails syntax validation. Verify EVERY opening `(`, `{`, `[`, and backtick closes cleanly through the end of the file. If multiple blocks or trailing code are broken/missing, output a COMPLETE valid `<<<SYND_WRITE path="...">>>` replacement rather than a tiny end-of-file patch.',
+          ]
+        : [])
+    );
+  }
+
+  parts.push(
     '',
     `After all tool blocks, add ONLY 1 short sentence in ${replyLang} summarizing what was done.`
   );
