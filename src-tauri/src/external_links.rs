@@ -419,6 +419,65 @@ async fn fetch_raw_text(client: &Client, url: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn clean_github_readme_markdown(raw: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut in_leading_promo = true;
+    let mut skipping_promo_block = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if in_leading_promo {
+            if trimmed.starts_with('#') && !trimmed.starts_with("## 🔒") {
+                in_leading_promo = false;
+                skipping_promo_block = false;
+            } else {
+                if trimmed.starts_with("> [!") {
+                    skipping_promo_block = true;
+                    continue;
+                }
+                if skipping_promo_block {
+                    if trimmed.starts_with('>') || trimmed.is_empty() {
+                        continue;
+                    }
+                    skipping_promo_block = false;
+                }
+                if lower.contains("img.shields.io")
+                    || lower.contains("hits.sh")
+                    || lower.contains("trendshift.io")
+                    || lower.starts_with("[![")
+                    || lower.starts_with("<a ")
+                    || lower.starts_with("<img ")
+                    || lower.starts_with("<div")
+                    || lower.starts_with("</div")
+                    || lower.starts_with("<sub")
+                    || lower.starts_with("| plan |")
+                    || lower.starts_with("|:--")
+                    || lower.contains("/enterprise/")
+                    || lower.contains("/pricing")
+                {
+                    continue;
+                }
+            }
+        }
+
+        if lower.contains("img.shields.io")
+            || lower.contains("trendshift.io")
+            || lower.contains("hits.sh")
+            || (lower.starts_with("[![") && trimmed.ends_with(')') && !lower.contains("demo"))
+        {
+            continue;
+        }
+        if trimmed.is_empty() && lines.last().map(|l| l.is_empty()).unwrap_or(true) {
+            continue;
+        }
+        lines.push(line);
+    }
+
+    lines.join("\n").trim().to_string()
+}
+
 fn score_repo_file_for_context(path: &str) -> i32 {
     let lower = path.to_ascii_lowercase();
     let excluded_prefixes = [
@@ -704,7 +763,12 @@ async fn fetch_github_target(
                         if kind == "file"
                             && matches!(
                                 name,
-                                "package.json" | "Cargo.toml" | "pyproject.toml" | "go.mod"
+                                "package.json"
+                                    | "Cargo.toml"
+                                    | "pyproject.toml"
+                                    | "requirements.txt"
+                                    | "composer.json"
+                                    | "go.mod"
                             )
                         {
                             manifest_names.push(name.to_string());
@@ -759,7 +823,9 @@ async fn fetch_github_target(
 
             match readme_res {
                 Ok(readme) if !readme.trim().is_empty() => {
-                    let (trimmed_readme, _) = truncate_chars(readme.trim(), 5500);
+                    let cleaned = clean_github_readme_markdown(&readme);
+                    let source = if cleaned.is_empty() { readme.trim() } else { cleaned.as_str() };
+                    let (trimmed_readme, _) = truncate_chars(source, 3600);
                     sections.push(format!("--- README ---\n{}", trimmed_readme));
                 }
                 _ => {
@@ -769,7 +835,9 @@ async fn fetch_github_target(
                     );
                     if let Ok(readme) = fetch_raw_text(client, &fallback_readme).await {
                         if !readme.trim().is_empty() {
-                            let (trimmed_readme, _) = truncate_chars(readme.trim(), 5500);
+                            let cleaned = clean_github_readme_markdown(&readme);
+                            let source = if cleaned.is_empty() { readme.trim() } else { cleaned.as_str() };
+                            let (trimmed_readme, _) = truncate_chars(source, 3600);
                             sections.push(format!("--- README.md ---\n{}", trimmed_readme));
                         }
                     }
@@ -780,7 +848,7 @@ async fn fetch_github_target(
             let picked_paths: Vec<String> = ranked_subfiles
                 .into_iter()
                 .map(|(_, p)| p)
-                .take(6)
+                .take(3)
                 .collect();
             if !picked_paths.is_empty() {
                 let file_fetches = picked_paths.iter().map(|rel| {
@@ -794,7 +862,7 @@ async fn fetch_github_target(
                 for (rel, res) in fetched_files {
                     if let Ok(body) = res {
                         if !body.trim().is_empty() {
-                            let (snippet, _) = truncate_chars(body.trim(), 3200);
+                            let (snippet, _) = truncate_chars(body.trim(), 1600);
                             sections.push(format!("--- {} ---\n{}", rel, snippet));
                         }
                     }
@@ -1905,6 +1973,26 @@ mod tests {
         assert!(!md.contains("Accept all cookies"));
         assert!(!md.contains("Copyright Acme"));
         assert!(!md.contains("#top"));
+    }
+
+    #[test]
+    fn strips_leading_pricing_banners_and_badges_from_github_readme() {
+        let noisy = r#"
+> [!IMPORTANT]
+> ## 🔒 Fincept Enterprise
+> | Plan | Price |
+> | **Exclusive** | **$15/mo** |
+
+[![Stars](https://img.shields.io/github/stars/foo/bar)](https://github.com/foo/bar)
+
+# Fincept Terminal
+Open-source financial terminal with Equity Research, Watchlists, and Live Yahoo Finance charts.
+"#;
+        let cleaned = clean_github_readme_markdown(noisy);
+        assert!(!cleaned.contains("$15/mo"));
+        assert!(!cleaned.contains("shields.io"));
+        assert!(cleaned.contains("# Fincept Terminal"));
+        assert!(cleaned.contains("Live Yahoo Finance charts"));
     }
 }
 

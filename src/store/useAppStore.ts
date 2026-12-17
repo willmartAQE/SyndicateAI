@@ -4207,7 +4207,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
       const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
-      const localTflops = get().hardwareSpecs?.estimatedTotalTflops || 0;
+      const localHwSpecs = get().hardwareSpecs;
+      const localTflops = localHwSpecs?.estimatedTotalTflops || 0;
       const { routeViaP2P, eligibleWorkers } = selectAgentP2pRoute({
         leaderboard,
         requesterNodeId: nodeId,
@@ -4215,6 +4216,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         routingMode,
         localAvailable,
         localTflops,
+        localVramGb: localHwSpecs?.gpuVramGb || 0,
+        localRamGb: localHwSpecs?.ramGb || 0,
+        isAppleSiliconLocal:
+          Boolean(localHwSpecs?.os === 'macos' && localHwSpecs?.cpuModel.toLowerCase().includes('apple')),
         isLargeProject,
       });
 
@@ -4244,6 +4249,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         language,
       });
 
+      let externalWebContext = '';
       if (agentRoute.shouldFetchWeb) {
         set({
           agentStatusText:
@@ -4251,12 +4257,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ? 'Searching & reading web references / docs...'
               : 'Ricerca & lettura fonti web e docs...',
         });
+        const beforeLinks = enrichedAgentPrompt;
         const linkRes = await enrichPromptWithExternalLinks(
           trimmed,
           enrichedAgentPrompt,
           language
         );
         enrichedAgentPrompt = linkRes.enrichedPrompt;
+        externalWebContext = enrichedAgentPrompt.slice(beforeLinks.length).trim();
         const linkWarn = buildExternalLinksWarningMessage(linkRes.fetchedLinks, language);
         if (linkWarn) {
           set((state) => ({
@@ -4577,6 +4585,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const planObj: AgentActionPlan = {
         id: planId,
         prompt: enrichedAgentPrompt,
+        rawPrompt: planningRequest,
+        externalContext: externalWebContext || undefined,
         explanation: parsedPlan.explanation,
         files: parsedPlan.files,
         commands: parsedPlan.commands,
@@ -4798,7 +4808,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const systemPrompt = buildAgentSystemPrompt(context, language);
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
       const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
-      const localTflops = get().hardwareSpecs?.estimatedTotalTflops || 0;
+      const localHwSpecs = get().hardwareSpecs;
+      const localTflops = localHwSpecs?.estimatedTotalTflops || 0;
       const { routeViaP2P, eligibleWorkers } = selectAgentP2pRoute({
         leaderboard,
         requesterNodeId: nodeId,
@@ -4806,6 +4817,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         routingMode,
         localAvailable,
         localTflops,
+        localVramGb: localHwSpecs?.gpuVramGb || 0,
+        localRamGb: localHwSpecs?.ramGb || 0,
+        isAppleSiliconLocal:
+          Boolean(localHwSpecs?.os === 'macos' && localHwSpecs?.cpuModel.toLowerCase().includes('apple')),
         isLargeProject,
       });
       const shouldUseP2PExec = Boolean(plan.routedViaNetwork) || routeViaP2P;
@@ -5026,8 +5041,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return `${rawPrompt.slice(0, headBudget)}\n\n... [contesto intermedio compresso per rientrare nella finestra di contesto ${targetCtx} token] ...\n\n${rawPrompt.slice(-tailBudget)}`;
       };
 
+      const corePlanPrompt = plan.rawPrompt || plan.prompt;
       const execSampling = evaluatePromptRoute({
-        prompt: plan.prompt,
+        prompt: corePlanPrompt,
         mode: 'agent',
       }).samplingProfile;
 
@@ -5174,6 +5190,40 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       };
 
+      const cascadeFileOrderRank = (filePath: string): number => {
+        const lower = filePath.toLowerCase();
+        // Ordine universale di dipendenza:
+        // 0: Manifest/Config/Outline -> 1: Backend/Core/Tipi -> 2: Markup/Template -> 3: Logica Client/Capitoli -> 4: Stili CSS -> 5: Altro
+        if (
+          /(?:^|\/)(?:requirements\.txt|package\.json|tsconfig\.json|composer\.json|pyproject\.toml|cargo\.toml|go\.mod|outline\.md|readme\.md)$/i.test(
+            lower
+          )
+        ) {
+          return 0;
+        }
+        if (
+          /\.(?:py|rs|go)$/.test(lower) ||
+          /(?:^|\/)(?:server|backend|api|types|models)\.[jt]s$/.test(lower)
+        ) {
+          return 1;
+        }
+        if (/\.(?:html?|php|phtml)$/.test(lower)) return 2;
+        if (/\.(?:js|mjs|jsx|ts|tsx|md)$/.test(lower)) return 3;
+        if (/\.(?:css|scss)$/.test(lower)) return 4;
+        return 5;
+      };
+      const hasMultiFileWebStack =
+        plannedWriteTargets.some((f) => /\.(?:html?|php)$/i.test(f.path)) &&
+        plannedWriteTargets.some((f) => /\.(?:css|scss|js|mjs|ts|tsx|jsx|py)$/i.test(f.path));
+      const isCompactModelForCascade =
+        !hasProTierWorker ||
+        /\b(?:1\.5b|3b|4b|6b|7b|8b|9b)\b/i.test(selectedModel);
+      const useCascadeOnFirstPass =
+        !isPdfAssemblyTask &&
+        plannedWriteTargets.length >= 2 &&
+        plannedWriteTargets.length <= 8 &&
+        (hasMultiFileWebStack || isCompactModelForCascade);
+
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const attemptCommands: CommandOutputResult[] = [];
         set({
@@ -5192,67 +5242,194 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   : `Scrittura codice dal contesto raccolto (${attempt}/3)...`,
         });
 
-        const execHistory = isPdfAssemblyTask
-          ? ''
-          : formatRecentAgentHistoryForPrompt(
-              get().agentMessages.filter((m) => m.plan?.id !== planId)
-            );
-        const activeProjectRoot = get().agentProjectOverview?.projectRoot || '';
-        const projectMemoryBlock = isPdfAssemblyTask || !activeProjectRoot
-          ? ''
-          : formatProjectMemoryBlock(readPages(activeProjectRoot), 200);
-        const execPrompt = buildAgentExecutionPrompt({
-          userRequest: plan.prompt,
-          bookPdfAssembly: isPdfAssemblyTask,
-          planSummary: planSummaryText,
-          targetFiles,
-          context,
-          language,
-          previousError,
-          investigationNotes:
-            investigationNotesList.length > 0
-              ? investigationNotesList.join('\n\n---\n\n').slice(-18_000)
-              : undefined,
-          conversationHistory: execHistory,
-          ragContext: planRagContextCache.get(planId),
-          projectMemory: projectMemoryBlock,
-        });
-
-        const adaptiveExecCtx = Math.min(
-          execMaxCtx,
-          Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
-        );
-
-        const rawExecText = await runExecutionModel({
-          sessionTag: `exec-${attempt}`,
-          promptText: execPrompt,
-          phase: 'refine',
-          numCtx: adaptiveExecCtx,
-          emitStream: true,
-        });
-
-        const parsedActions = parseAgentToolActions(
-          rawExecText,
-          plan.files.map((f) => f.path)
-        );
-        const actions = isPdfAssemblyTask
-          ? parsedActions.actions.filter(
-              (action) =>
-                action.type === 'write_file' &&
-                action.path.toLowerCase() ===
-                  (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
-            )
-          : parsedActions.actions;
-        finalSummary = parsedActions.summaryText;
-
         const nextPendingMap: Record<string, AgentPendingChange> = {
           ...get().agentPendingChanges,
         };
         const cmdsToRun: string[] = [];
         const passTouchedPaths: string[] = [];
+        const succeededPathsThisPass = new Set<string>();
+        const failedPatchTargets: Array<{ path: string; error: string }> = [];
         let investigatedInPass = false;
         let attemptChangedContent = false;
         patchErrorThisPass = undefined;
+        let rawExecText = '';
+        let actions: ReturnType<typeof parseAgentToolActions>['actions'] = [];
+
+        if (attempt === 0 && useCascadeOnFirstPass) {
+          const orderedCascadeTargets = [...plannedWriteTargets].sort(
+            (a, b) => cascadeFileOrderRank(a.path) - cascadeFileOrderRank(b.path)
+          );
+          const cascadeSummaryLines: string[] = [];
+          for (let ci = 0; ci < orderedCascadeTargets.length; ci += 1) {
+            const pf = orderedCascadeTargets[ci];
+            const curTarget = targetFiles.find((t) => t.path === pf.path);
+            set({
+              agentStreamingText: '',
+              agentStatusText:
+                language === 'en'
+                  ? `Sequential step ${ci + 1}/${orderedCascadeTargets.length}: \`${pf.path}\`...`
+                  : `Scrittura sequenziale ${ci + 1}/${orderedCascadeTargets.length}: \`${pf.path}\`...`,
+            });
+            const cascadePrompt = buildAgentSingleFilePrompt({
+              userRequest: corePlanPrompt,
+              bookPdfAssembly: false,
+              filePath: pf.path,
+              fileAction: pf.action,
+              fileSummary: pf.summary,
+              currentContent: curTarget?.currentContent,
+              relatedFiles: targetFiles,
+              externalContext: plan.externalContext,
+              investigationNotes:
+                investigationNotesList.length > 0
+                  ? investigationNotesList.join('\n\n---\n\n').slice(-6_000)
+                  : undefined,
+              previousError,
+              forceFullWrite: (curTarget?.currentContent?.length || 0) <= 6000,
+              language,
+            });
+            const cascadeCtx = Math.min(
+              execMaxCtx,
+              Math.max(
+                4096,
+                Math.ceil((systemPrompt.length + cascadePrompt.length) / 3 / 1024) * 1024 +
+                  execMaxTokens
+              )
+            );
+            const cascadeRaw = await runExecutionModel({
+              sessionTag: `cascade-0-${ci}`,
+              promptText: cascadePrompt,
+              phase: 'refine',
+              numCtx: cascadeCtx,
+              emitStream: true,
+            }).catch(() => '');
+
+            if (cascadeRaw) {
+              const parsedCascade = parseAgentToolActions(cascadeRaw, [pf.path]);
+              const cascadeAct = parsedCascade.actions.find(
+                (a): a is Extract<typeof a, { type: 'write_file' | 'edit_file' }> =>
+                  a.type === 'write_file' || a.type === 'edit_file'
+              );
+              if (cascadeAct?.type === 'write_file') {
+                if (
+                  await commitWriteToProject(
+                    cascadeAct.path,
+                    cascadeAct.content,
+                    nextPendingMap,
+                    passTouchedPaths,
+                    { unclosed: cascadeAct.unclosed }
+                  )
+                ) {
+                  attemptChangedContent = true;
+                  succeededPathsThisPass.add(cascadeAct.path);
+                  cascadeSummaryLines.push(`✅ \`write_file(${cascadeAct.path})\``);
+                } else {
+                  failedPatchTargets.push({
+                    path: pf.path,
+                    error:
+                      patchErrorThisPass ||
+                      `Write block for "${pf.path}" failed static validation or was unchanged.`,
+                  });
+                }
+              } else if (cascadeAct?.type === 'edit_file') {
+                const patchRes = await resolveSurgicalPatchContent(
+                  cascadeAct.path,
+                  cascadeAct.edits
+                );
+                if (patchRes.ok) {
+                  if (
+                    await commitWriteToProject(
+                      cascadeAct.path,
+                      patchRes.nextContent,
+                      nextPendingMap,
+                      passTouchedPaths
+                    )
+                  ) {
+                    attemptChangedContent = true;
+                    succeededPathsThisPass.add(cascadeAct.path);
+                    cascadeSummaryLines.push(`✂️ \`edit_file(${cascadeAct.path})\``);
+                  }
+                } else {
+                  patchErrorThisPass = patchRes.error;
+                  failedPatchTargets.push({
+                    path: cascadeAct.path,
+                    error:
+                      patchRes.error ||
+                      'Surgical patch SEARCH block did not match current file.',
+                  });
+                }
+              } else {
+                failedPatchTargets.push({
+                  path: pf.path,
+                  error: `No valid <<<SYND_WRITE path="${pf.path}">>> block returned during sequential step.`,
+                });
+              }
+            } else {
+              failedPatchTargets.push({
+                path: pf.path,
+                error: `Empty model response during sequential step for "${pf.path}".`,
+              });
+            }
+          }
+          finalSummary =
+            cascadeSummaryLines.length > 0
+              ? cascadeSummaryLines.join('\n')
+              : language === 'en'
+                ? 'Sequential file-by-file pass completed.'
+                : 'Generazione sequenziale file-per-file completata.';
+        } else {
+          const execHistory = isPdfAssemblyTask
+            ? ''
+            : formatRecentAgentHistoryForPrompt(
+                get().agentMessages.filter((m) => m.plan?.id !== planId)
+              );
+          const activeProjectRoot = get().agentProjectOverview?.projectRoot || '';
+          const projectMemoryBlock = isPdfAssemblyTask || !activeProjectRoot
+            ? ''
+            : formatProjectMemoryBlock(readPages(activeProjectRoot), 200);
+          const execPrompt = buildAgentExecutionPrompt({
+            userRequest: plan.prompt,
+            bookPdfAssembly: isPdfAssemblyTask,
+            planSummary: planSummaryText,
+            targetFiles,
+            context,
+            language,
+            previousError,
+            investigationNotes:
+              investigationNotesList.length > 0
+                ? investigationNotesList.join('\n\n---\n\n').slice(-18_000)
+                : undefined,
+            conversationHistory: execHistory,
+            ragContext: planRagContextCache.get(planId),
+            projectMemory: projectMemoryBlock,
+          });
+
+          const adaptiveExecCtx = Math.min(
+            execMaxCtx,
+            Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
+          );
+
+          rawExecText = await runExecutionModel({
+            sessionTag: `exec-${attempt}`,
+            promptText: execPrompt,
+            phase: 'refine',
+            numCtx: adaptiveExecCtx,
+            emitStream: true,
+          });
+
+          const parsedActions = parseAgentToolActions(
+            rawExecText,
+            plan.files.map((f) => f.path)
+          );
+          actions = isPdfAssemblyTask
+            ? parsedActions.actions.filter(
+                (action) =>
+                  action.type === 'write_file' &&
+                  action.path.toLowerCase() ===
+                    (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
+              )
+            : parsedActions.actions;
+          finalSummary = parsedActions.summaryText;
+        }
 
         for (const action of actions) {
           if (action.type === 'read_file') {
@@ -5396,6 +5573,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               )
             ) {
               attemptChangedContent = true;
+              succeededPathsThisPass.add(action.path);
             }
           } else if (action.type === 'edit_file') {
             const patchRes = await resolveSurgicalPatchContent(action.path, action.edits);
@@ -5409,9 +5587,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 )
               ) {
                 attemptChangedContent = true;
+                succeededPathsThisPass.add(action.path);
               }
             } else {
               patchErrorThisPass = patchRes.error;
+              failedPatchTargets.push({
+                path: action.path,
+                error: patchRes.error || 'Surgical patch SEARCH block did not match current file.',
+              });
             }
           } else if (action.type === 'delete_file') {
             let orig = originalContents.get(action.path);
@@ -5456,18 +5639,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               });
               const curTarget = targetFiles.find((t) => t.path === pf.path);
               const singlePrompt = buildAgentSingleFilePrompt({
-                userRequest: plan.prompt,
+                userRequest: corePlanPrompt,
                 bookPdfAssembly: isPdfAssemblyTask,
                 filePath: pf.path,
                 fileAction: pf.action,
                 fileSummary: pf.summary,
                 currentContent: curTarget?.currentContent,
                 relatedFiles: targetFiles,
+                externalContext: plan.externalContext,
                 investigationNotes:
                   investigationNotesList.length > 0
-                    ? investigationNotesList.join('\n\n---\n\n').slice(-10_000)
+                    ? investigationNotesList.join('\n\n---\n\n').slice(-6_000)
                     : undefined,
                 previousError,
+                forceFullWrite: attempt >= 1,
                 language,
               });
               const singleCtx = Math.min(
@@ -5499,6 +5684,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     )
                   ) {
                     attemptChangedContent = true;
+                    succeededPathsThisPass.add(fileAct.path);
+                  } else {
+                    failedPatchTargets.push({
+                      path: pf.path,
+                      error:
+                        patchErrorThisPass ||
+                        `Write block for "${pf.path}" produced no committed changes.`,
+                    });
                   }
                 } else if (fileAct?.type === 'edit_file') {
                   const patchRes = await resolveSurgicalPatchContent(fileAct.path, fileAct.edits);
@@ -5512,9 +5705,122 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       )
                     ) {
                       attemptChangedContent = true;
+                      succeededPathsThisPass.add(fileAct.path);
                     }
                   } else {
                     patchErrorThisPass = patchRes.error;
+                    failedPatchTargets.push({
+                      path: fileAct.path,
+                      error:
+                        patchRes.error ||
+                        'Surgical patch SEARCH block did not match current file.',
+                    });
+                  }
+                } else {
+                  failedPatchTargets.push({
+                    path: pf.path,
+                    error: `No valid <<<SYND_WRITE path="${pf.path}">>> block returned.`,
+                  });
+                }
+              } else {
+                failedPatchTargets.push({
+                  path: pf.path,
+                  error: `Empty response when generating "${pf.path}".`,
+                });
+              }
+            }
+          }
+
+          const pendingPatchRecoveries = failedPatchTargets.filter(
+            (ft) => !succeededPathsThisPass.has(ft.path)
+          );
+          if (pendingPatchRecoveries.length > 0 && attempt < 3) {
+            const seenPatchPaths = new Set<string>();
+            for (const failedTarget of pendingPatchRecoveries) {
+              if (seenPatchPaths.has(failedTarget.path)) continue;
+              seenPatchPaths.add(failedTarget.path);
+              const curTarget = targetFiles.find((t) => t.path === failedTarget.path);
+              const plannedMeta = plannedWriteTargets.find((pf) => pf.path === failedTarget.path);
+              set({
+                agentStreamingText: '',
+                agentStatusText:
+                  language === 'en'
+                    ? `Recovering \`${failedTarget.path}\` with full rewrite...`
+                    : `Ripristino mirato di \`${failedTarget.path}\`...`,
+              });
+              const recoveryPrompt = buildAgentSingleFilePrompt({
+                userRequest: corePlanPrompt,
+                bookPdfAssembly: isPdfAssemblyTask,
+                filePath: failedTarget.path,
+                fileAction: plannedMeta?.action || 'modify',
+                fileSummary:
+                  plannedMeta?.summary ||
+                  `Fix remaining error cleanly: ${failedTarget.error.slice(0, 180)}`,
+                currentContent: curTarget?.currentContent,
+                relatedFiles: targetFiles,
+                externalContext: plan.externalContext,
+                investigationNotes:
+                  investigationNotesList.length > 0
+                    ? investigationNotesList.join('\n\n---\n\n').slice(-6_000)
+                    : undefined,
+                previousError: failedTarget.error,
+                forceFullWrite: true,
+                language,
+              });
+              const recoveryCtx = Math.min(
+                16384,
+                Math.max(
+                  4096,
+                  Math.ceil((systemPrompt.length + recoveryPrompt.length) / 3 / 1024) * 1024 +
+                    execMaxTokens
+                )
+              );
+              const recoveryRaw = await runExecutionModel({
+                sessionTag: `recover-${attempt}`,
+                promptText: recoveryPrompt,
+                phase: 'refine',
+                numCtx: recoveryCtx,
+                emitStream: true,
+              }).catch(() => '');
+
+              if (recoveryRaw) {
+                const parsedRecovery = parseAgentToolActions(recoveryRaw, [failedTarget.path]);
+                const recoveryAct = parsedRecovery.actions.find(
+                  (a): a is Extract<typeof a, { type: 'write_file' | 'edit_file' }> =>
+                    a.type === 'write_file' || a.type === 'edit_file'
+                );
+                if (recoveryAct?.type === 'write_file') {
+                  if (
+                    await commitWriteToProject(
+                      recoveryAct.path,
+                      recoveryAct.content,
+                      nextPendingMap,
+                      passTouchedPaths,
+                      { unclosed: recoveryAct.unclosed }
+                    )
+                  ) {
+                    attemptChangedContent = true;
+                    succeededPathsThisPass.add(recoveryAct.path);
+                    patchErrorThisPass = undefined;
+                  }
+                } else if (recoveryAct?.type === 'edit_file') {
+                  const patchRes2 = await resolveSurgicalPatchContent(
+                    recoveryAct.path,
+                    recoveryAct.edits
+                  );
+                  if (patchRes2.ok) {
+                    if (
+                      await commitWriteToProject(
+                        recoveryAct.path,
+                        patchRes2.nextContent,
+                        nextPendingMap,
+                        passTouchedPaths
+                      )
+                    ) {
+                      attemptChangedContent = true;
+                      succeededPathsThisPass.add(recoveryAct.path);
+                      patchErrorThisPass = undefined;
+                    }
                   }
                 }
               }
@@ -5580,11 +5886,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           await get().selectAgentFile(touchedPaths[0]);
         }
 
+        const stillMissingPlanned = plannedWriteTargets.filter(
+          (pf) => !writtenFilesThisPlan.has(pf.path)
+        );
         lastCommandFailed = Boolean(patchErrorThisPass);
         previousError = patchErrorThisPass;
+        if (!lastCommandFailed && stillMissingPlanned.length > 0 && attempt < 2) {
+          lastCommandFailed = true;
+          previousError = `Planned target file(s) still missing or unchanged: ${stillMissingPlanned
+            .map((f) => f.path)
+            .join(', ')}. Complete them using full <<<SYND_WRITE path="...">>> blocks.`;
+        }
 
-        // Validazione parallela su core CPU locali (JSON, Node --check, py_compile, tsc, cargo check)
-        if (touchedPaths.length > 0) {
+        // Validazione parallela su core CPU locali solo se non ci sono errori patch irrisolti e ci sono state modifiche o al primo passaggio
+        if (
+          touchedPaths.length > 0 &&
+          !patchErrorThisPass &&
+          (attemptChangedContent || attempt === 0 || passTouchedPaths.length > 0)
+        ) {
           set({
             agentStatusText:
               language === 'en'
@@ -5632,11 +5951,49 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 path: tf.path,
                 content: tf.currentContent as string,
               }));
+            const liveTreePaths = Array.from(
+              new Set([
+                ...allTreeFiles,
+                ...Object.entries(nextPendingMap)
+                  .filter(([, entry]) => entry.action !== 'delete')
+                  .map(([p]) => p),
+              ])
+            );
             const webIssues = validateFrontendProjectIntegrity(
               webFilesForCheck,
-              allTreeFiles
+              liveTreePaths
             );
             if (webIssues.length > 0) {
+              // Se HTML referenzia asset locali mancanti (.css/.js) dimenticati dal Piano Fase 1,
+              // li accoda automaticamente nei target cosi' il giro di recovery li genera subito uno per uno.
+              for (const iss of webIssues) {
+                const missingAssetMatch = iss.match(
+                  /^\[([^\]]+)\]\s+Asset locale referenziato non trovato:\s+"([^"]+)"/
+                );
+                if (missingAssetMatch) {
+                  const htmlDir = missingAssetMatch[1].includes('/')
+                    ? missingAssetMatch[1].slice(0, missingAssetMatch[1].lastIndexOf('/'))
+                    : '';
+                  const cleanRef = missingAssetMatch[2]
+                    .trim()
+                    .replace(/^\.\//, '')
+                    .replace(/^\//, '')
+                    .split('?')[0];
+                  if (cleanRef && /\.(?:css|scss|js|mjs)$/i.test(cleanRef) && !cleanRef.includes('..')) {
+                    const resolvedRef =
+                      htmlDir && !cleanRef.startsWith(`${htmlDir}/`) && !cleanRef.includes('/')
+                        ? `${htmlDir}/${cleanRef}`
+                        : cleanRef;
+                    if (!plannedWriteTargets.some((pf) => pf.path === resolvedRef)) {
+                      plannedWriteTargets.push({
+                        path: resolvedRef,
+                        action: 'create',
+                        summary: `Asset locale referenziato da ${missingAssetMatch[1]}`,
+                      });
+                    }
+                  }
+                }
+              }
               const webErrText = webIssues.join('\n');
               const webRecord: CommandOutputResult = {
                 command: 'frontend-integrity-check',
@@ -5774,15 +6131,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       }
 
-      // Deep Loop Audit & Upgrade (quando attivo e ci sono file toccati senza errori bloccanti)
+      // Verifica finale stile Antigravity: gira sempre su task multi-file (>=2) o quando Deep Loop e' attivo
       const touchedAfterLoop = Object.keys(get().agentPendingChanges);
-      if (
+      const shouldRunRequirementAudit =
         !loopHaltedReason &&
         !lastCommandFailed &&
         !isPdfAssemblyTask &&
-        deepLoopLevel !== 'off' &&
-        touchedAfterLoop.length > 0
-      ) {
+        touchedAfterLoop.length > 0 &&
+        (deepLoopLevel !== 'off' || touchedAfterLoop.length >= 2);
+      if (shouldRunRequirementAudit) {
         set({
           agentStreamingText: '',
           agentStatusText:
@@ -5801,7 +6158,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         if (auditFiles.length > 0) {
           const auditPrompt = buildAgentDeepReviewPrompt({
-            userRequest: plan.prompt,
+            userRequest: corePlanPrompt,
             writtenFiles: auditFiles,
             language,
           });
@@ -5887,6 +6244,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ...get().agentPendingChanges,
             };
             let auditWrote = false;
+            const auditFailedPaths: Array<{ path: string; error: string }> = [];
             for (const act of auditActions) {
               if (act.type === 'write_file') {
                 if (await commitWriteToProject(act.path, act.content, nextPendingMap)) {
@@ -5898,19 +6256,88 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   if (await commitWriteToProject(act.path, patchRes.nextContent, nextPendingMap)) {
                     auditWrote = true;
                   }
+                } else {
+                  auditFailedPaths.push({
+                    path: act.path,
+                    error: patchRes.error || 'Surgical patch failed during Deep Loop audit.',
+                  });
                 }
               }
             }
-            if (auditWrote) {
-              set({ agentPendingChanges: nextPendingMap });
-              if (auditSummary) {
-                finalSummary = auditSummary;
+            if (auditWrote || auditFailedPaths.length > 0) {
+              if (auditWrote) {
+                set({ agentPendingChanges: nextPendingMap });
+                if (auditSummary) {
+                  finalSummary = auditSummary;
+                }
+                const updatedPaths = Object.keys(nextPendingMap);
+                for (const tp of updatedPaths.slice(0, 6)) {
+                  await get().selectAgentFile(tp);
+                }
+                const postAuditCpu = await runParallelCpuValidation(updatedPaths).catch(() => null);
+                const postAuditWebFiles = targetFiles
+                  .filter(
+                    (tf) =>
+                      typeof tf.currentContent === 'string' &&
+                      nextPendingMap[tf.path]?.action !== 'delete'
+                  )
+                  .map((tf) => ({
+                    path: tf.path,
+                    content: tf.currentContent as string,
+                  }));
+                const postAuditWebIssues = validateFrontendProjectIntegrity(
+                  postAuditWebFiles,
+                  allTreeFiles
+                );
+                if ((postAuditCpu && !postAuditCpu.success) || postAuditWebIssues.length > 0) {
+                  const errParts: string[] = [];
+                  if (postAuditCpu && !postAuditCpu.success) {
+                    errParts.push(
+                      postAuditCpu.issues
+                        .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`)
+                        .join('\n')
+                    );
+                  }
+                  if (postAuditWebIssues.length > 0) {
+                    errParts.push(postAuditWebIssues.join('\n'));
+                  }
+                  const combinedAuditErr = errParts.join('\n');
+                  const firstBrokenFile =
+                    postAuditCpu?.issues[0]?.file ||
+                    postAuditWebFiles[0]?.path;
+                  if (firstBrokenFile) {
+                    const brokenTarget = targetFiles.find((t) => t.path === firstBrokenFile);
+                    const auditFixPrompt = buildAgentSingleFilePrompt({
+                      userRequest: corePlanPrompt,
+                      bookPdfAssembly: isPdfAssemblyTask,
+                      filePath: firstBrokenFile,
+                      fileAction: 'modify',
+                      fileSummary: `Repair validation error introduced during Deep Loop audit`,
+                      currentContent: brokenTarget?.currentContent,
+                      relatedFiles: targetFiles,
+                      externalContext: plan.externalContext,
+                      previousError: combinedAuditErr,
+                      forceFullWrite: true,
+                      language,
+                    });
+                    const auditFixRaw = await runExecutionModel({
+                      sessionTag: 'audit-fix',
+                      promptText: auditFixPrompt,
+                      phase: 'refine',
+                      numCtx: adaptiveAuditCtx,
+                      emitStream: false,
+                    }).catch(() => '');
+                    if (auditFixRaw) {
+                      const parsedFix = parseAgentToolActions(auditFixRaw, [firstBrokenFile]);
+                      const fixWrite = parsedFix.actions.find((a) => a.type === 'write_file');
+                      if (fixWrite && fixWrite.type === 'write_file') {
+                        await commitWriteToProject(fixWrite.path, fixWrite.content, nextPendingMap);
+                        set({ agentPendingChanges: nextPendingMap });
+                      }
+                    }
+                  }
+                }
               }
-              const updatedPaths = Object.keys(nextPendingMap);
-              for (const tp of updatedPaths.slice(0, 6)) {
-                await get().selectAgentFile(tp);
-              }
-              await runParallelCpuValidation(updatedPaths).catch(() => null);
             }
           }
         }
@@ -5919,6 +6346,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await get().refreshAgentProjectTree();
       const writtenList = Array.from(writtenFilesThisPlan);
       if (writtenList.length > 0) {
+        finalSummary = finalSummary
+          .replace(/^(?:✅\s*`write_file|✂️\s*`edit_file)\(([^)]+)\)`\s*$/gm, (line, p) =>
+            writtenFilesThisPlan.has(String(p).trim()) ? line : ''
+          )
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
         void get().reindexProjectRag(false);
       }
       const zeroEffectFailure =

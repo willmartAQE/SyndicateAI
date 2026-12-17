@@ -109,7 +109,16 @@ const ANALYTICAL_QUESTION_RE =
   /\b(?:spiegami|spiega|analizza|cos['’]?è|cosa fa|di cosa si tratta|come funziona|riassumi|confronta|valuta|puoi vedere|perch[eé]|che succede|controlla|verifica|ispeziona|vedi i log|che errore|che cos['’]?è|explain|analyze|what is|what does|how does|summarize|compare|review|why|check|inspect|what went wrong)\b/i;
 
 const SURGICAL_FIX_RE =
-  /\b(?:correggi|sistema|risolvi|aggiusta|fix|patch|rinomina|aggiorna riga|solo questo|solo la|sola funzione|errore di sintassi|syntax error|typo|bug|rimuovi comment|chiudi parentesi|tweak)\b/i;
+  /\b(?:correggi|sistema|risolvi|aggiusta|ripara|fix|patch|rinomina|aggiorna riga|solo questo|solo la|sola funzione|errore di sintassi|syntax error|typo|bug|rimuovi comment|chiudi parentesi|tweak)\b/i;
+
+const ERROR_DIAGNOSIS_FIX_RE =
+  /\b(?:risolvi\s+questo\s+errore|analizza\s+e\s+risolvi|errore\s+emerso|syntaxerror|typeerror|referenceerror|frontend-integrity-check|cpu-validate|exit\s+1|traceback|exception|stack\s*trace|unexpected\s+(?:token|identifier))\b/i;
+
+const EXPLICIT_CONTINUATION_RE =
+  /^(?:continua|procedi|vai\s+avanti|riprendi|prosegui|fallo|continue|proceed|go\s+ahead|resume|keep\s+going)[.!]?$/i;
+
+const AGENT_FEEDBACK_FIX_RE =
+  /\b(?:non\s+[eè]\s+cambiato\s+nulla|non\s+ha\s+cambiato|non\s+modifica\s+(?:nulla|niente)|non\s+fa\s+(?:quanto\s+richiesto|quello|niente|nulla)|non\s+funziona|non\s+va\b|manca\s+ancora|non\s+vedo|rimasto\s+uguale|tutto\s+uguale|nothing\s+changed|didn['’]?t\s+change|still\s+not\s+working|doesn['’]?t\s+work|didn['’]?t\s+work|still\s+missing|not\s+updated)\b/i;
 
 const FULL_CREATION_OR_REWRITE_RE =
   /\b(?:crea da zero|riscrivi tutto|riscrivi da zero|nuovo progetto|nuova app|inizializza|scaffold|boilerplate|build from scratch|rewrite entire|rewrite from scratch|generate full)\b/i;
@@ -456,6 +465,9 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
   const hasWorkspaceClues = hasAtMentions || hasAttachments || WORKSPACE_EDIT_CLUE_RE.test(trimmed);
   const isAnalyticalQuestion = ANALYTICAL_QUESTION_RE.test(trimmed);
   const hasSurgicalVerb = SURGICAL_FIX_RE.test(trimmed);
+  const isErrorDiagnosisFix = ERROR_DIAGNOSIS_FIX_RE.test(trimmed);
+  const isAgentFeedbackFix = mode === 'agent' && AGENT_FEEDBACK_FIX_RE.test(trimmed);
+  const isExplicitContinuation = mode === 'agent' && EXPLICIT_CONTINUATION_RE.test(trimmed);
   const hasFullRewriteCue = FULL_CREATION_OR_REWRITE_RE.test(trimmed);
   const hasDestructiveCue = DESTRUCTIVE_BULK_RE.test(trimmed);
   const trivialPrompt = isTrivialPrompt(trimmed);
@@ -470,12 +482,23 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
 
   let codeScore = 0.08 + cal.codeGeneration;
   if (explicitCodeReq) codeScore += 0.68;
+  if (hasSurgicalVerb) codeScore += 0.55;
+  if (isErrorDiagnosisFix || isAgentFeedbackFix) codeScore += 0.55;
+  if (isExplicitContinuation) codeScore += 0.55;
   if (isBookPdfAssemblyRequest(trimmed)) codeScore += 0.45;
   if (hasCodeClues) codeScore += 0.22;
   if (hasAttachments && !isAnalyticalQuestion) codeScore += 0.14;
   if (mode === 'agent' && !pureGreeting) codeScore += 0.12;
   if (explicitUrls.length > 0 && isAnalyticalQuestion && !explicitCodeReq) codeScore -= 0.35;
-  if (isAnalyticalQuestion && !explicitCodeReq && !hasSurgicalVerb) codeScore -= 0.28;
+  if (
+    isAnalyticalQuestion &&
+    !explicitCodeReq &&
+    !hasSurgicalVerb &&
+    !isErrorDiagnosisFix &&
+    !isAgentFeedbackFix
+  ) {
+    codeScore -= 0.28;
+  }
   if (pureGreeting) codeScore = 0;
   const codeGeneration = clamp01(codeScore);
 
@@ -491,19 +514,50 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
 
   let projectScore = 0.05;
   if (isSlashCommand || hasAtMentions) projectScore += 0.85;
-  if (hasWorkspaceClues) projectScore += 0.45;
+  if (
+    hasWorkspaceClues ||
+    isErrorDiagnosisFix ||
+    isAgentFeedbackFix ||
+    isExplicitContinuation
+  ) {
+    projectScore += 0.45;
+  }
   if (mode === 'agent' && !pureGreeting) projectScore += 0.3;
   if (explicitUrls.length > 0 && !hasWorkspaceClues && mode === 'chat') projectScore -= 0.25;
   if (pureGreeting) projectScore = 0;
   const projectContextNeeded = clamp01(projectScore);
 
   let readOnlyScore = 0.05 + cal.readOnlyInquiry;
-  if (!pureGreeting && !isSlashCommand && isAnalyticalQuestion) readOnlyScore += 0.55;
+  if (
+    !pureGreeting &&
+    !isSlashCommand &&
+    isAnalyticalQuestion &&
+    !isErrorDiagnosisFix &&
+    !isAgentFeedbackFix
+  ) {
+    readOnlyScore += 0.55;
+  }
   if (trimmed.endsWith('?')) readOnlyScore += 0.16;
-  if (!explicitCodeReq && !hasSurgicalVerb && !hasFullRewriteCue && !hasDestructiveCue) {
+  if (
+    !explicitCodeReq &&
+    !hasSurgicalVerb &&
+    !isErrorDiagnosisFix &&
+    !isAgentFeedbackFix &&
+    !isExplicitContinuation &&
+    !hasFullRewriteCue &&
+    !hasDestructiveCue
+  ) {
     readOnlyScore += 0.18;
   }
-  if (explicitCodeReq || hasSurgicalVerb || hasFullRewriteCue || hasDestructiveCue) {
+  if (
+    explicitCodeReq ||
+    hasSurgicalVerb ||
+    isErrorDiagnosisFix ||
+    isAgentFeedbackFix ||
+    isExplicitContinuation ||
+    hasFullRewriteCue ||
+    hasDestructiveCue
+  ) {
     readOnlyScore -= 0.45;
   }
   if (pureGreeting) readOnlyScore = 0;

@@ -464,6 +464,8 @@ export interface AgentPlannedFileChange {
 export interface AgentActionPlan {
   id: string;
   prompt: string;
+  rawPrompt?: string;
+  externalContext?: string;
   explanation: string;
   files: AgentPlannedFileChange[];
   commands: string[];

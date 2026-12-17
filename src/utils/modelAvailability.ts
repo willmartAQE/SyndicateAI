@@ -598,6 +598,9 @@ export function selectAgentP2pRoute(params: {
   routingMode: string;
   localAvailable: boolean;
   localTflops: number;
+  localVramGb?: number;
+  localRamGb?: number;
+  isAppleSiliconLocal?: boolean;
   isLargeProject: boolean;
 }): { routeViaP2P: boolean; eligibleWorkers: LeaderboardEntry[] } {
   const {
@@ -607,6 +610,9 @@ export function selectAgentP2pRoute(params: {
     routingMode,
     localAvailable,
     localTflops,
+    localVramGb = 0,
+    localRamGb = 0,
+    isAppleSiliconLocal = false,
     isLargeProject,
   } = params;
 
@@ -656,23 +662,47 @@ export function selectAgentP2pRoute(params: {
   const localSpeed = localSelf
     ? getEffectiveWorkerSpeed(localSelf)
     : Math.max(0.5, localTflops * 6);
-  const isSlowLocalNode = localSpeed < 8 || localTflops < 1.5;
+  const localModelB = extractModelParamBillions(selectedModel);
+  const isCpuBoundLowSpec =
+    (localVramGb > 0 ? localVramGb < 6 && !isAppleSiliconLocal : localTflops < 2.5) ||
+    (localRamGb > 0 && localRamGb <= 8);
+  const isSlowLocalNode = localSpeed < 10 || localTflops < 2.5 || isCpuBoundLowSpec;
 
   if (isLargeProject || isSlowLocalNode) {
-    const minOffloadTflops = Math.max(localTflops * 1.5, 1.5);
     const minOffloadSpeed = isSlowLocalNode
-      ? Math.max(localSpeed * 2.5, 12)
+      ? Math.max(localSpeed * 1.4, 8)
       : Math.max(localSpeed * 1.5, 10);
-    const fasterTierWorkers = candidateWorkers.filter(
-      (w) =>
-        (w.tier === 'S' ||
-          w.tier === 'A' ||
-          (w.estimatedTflops >= minOffloadTflops && (w.gpuVramGb || 0) >= 6.0)) &&
-        getEffectiveWorkerSpeed(w) >= minOffloadSpeed
-    );
+    const fasterTierWorkers = candidateWorkers.filter((w) => {
+      const workerMaxB = Math.max(
+        0,
+        ...(w.models || []).map((m) => extractModelParamBillions(m))
+      );
+      const hasStrongerResources =
+        w.tier === 'S' ||
+        w.tier === 'A' ||
+        (w.gpuVramGb || 0) >= 6.0 ||
+        workerMaxB >= Math.max(14, localModelB * 1.8);
+      return hasStrongerResources && getEffectiveWorkerSpeed(w) >= minOffloadSpeed;
+    });
+    if (fasterTierWorkers.length > 0) {
+      return {
+        routeViaP2P: true,
+        eligibleWorkers: fasterTierWorkers,
+      };
+    }
+  }
+
+  // Macchina locale capace (Apple Silicon / GPU >= 6GB): offloa in Auto solo verso nodi flagship Tier S con modelli >= 14B
+  const flagshipUpgradeWorkers = candidateWorkers.filter(
+    (w) =>
+      w.tier === 'S' &&
+      (w.gpuVramGb || 0) >= 12 &&
+      (w.models || []).some((m) => /(?:14b|22b|27b|32b|70b)/i.test(m))
+  );
+  if (flagshipUpgradeWorkers.length > 0) {
     return {
-      routeViaP2P: fasterTierWorkers.length > 0,
-      eligibleWorkers: fasterTierWorkers,
+      routeViaP2P: true,
+      eligibleWorkers: flagshipUpgradeWorkers,
     };
   }
 

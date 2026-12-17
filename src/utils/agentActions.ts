@@ -1,5 +1,8 @@
 import { AgentPlannedFileChange } from '../types';
-import { isBookPdfAssemblyRequest, isGreenfieldWebAppRequest } from './agentPrompt';
+import {
+  isBookPdfAssemblyRequest,
+  isGreenfieldWebAppRequest,
+} from './agentPrompt';
 
 export interface SurgicalEditBlock {
   search: string;
@@ -53,7 +56,8 @@ export function enforceBookPdfAssemblyPlan(
 }
 
 /**
- * Evita piani monchi (es. un solo `src/main.ts`) quando l'utente chiede una Web App su cartella vuota.
+ * Evita che una richiesta generica di Web App client-side su cartella vuota degeneri in un singolo `src/main.ts` Node,
+ * lasciando invece piena autonomia architetturale all'Agente quando progetta backend o stack espliciti.
  */
 export function enforceGreenfieldWebAppPlan(
   plan: ParsedAgentPlanResponse,
@@ -61,8 +65,16 @@ export function enforceGreenfieldWebAppPlan(
   projectPaths: string[]
 ): ParsedAgentPlanResponse {
   if (!isGreenfieldWebAppRequest(userRequest, projectPaths)) return plan;
-  const hasHtmlInPlan = plan.files.some((f) => /\.html?$/i.test(f.path));
-  if (hasHtmlInPlan && plan.files.length >= 2) return plan;
+  const hasConcreteMultiFilePlan =
+    plan.files.length >= 2 &&
+    plan.files.some((f) => /\.(?:html?|php|py|js|ts|tsx|jsx)$/i.test(f.path));
+  if (hasConcreteMultiFilePlan) return plan;
+
+  const hasSingleNonStubEntry =
+    plan.files.length === 1 &&
+    !/^src\/main\.ts$/i.test(plan.files[0].path) &&
+    /\.(?:html?|php|py)$/i.test(plan.files[0].path);
+  if (hasSingleNonStubEntry) return plan;
 
   const extraUsefulFiles = plan.files.filter(
     (f) =>
@@ -76,17 +88,17 @@ export function enforceGreenfieldWebAppPlan(
     {
       path: 'index.html',
       action: 'create',
-      summary: 'Pagina HTML principale con layout dashboard, controlli interattivi e container grafici',
+      summary: 'Entry-point HTML principale con struttura semantica, controlli interattivi e asset collegati',
     },
     {
       path: 'styles.css',
       action: 'create',
-      summary: 'Foglio di stile completo responsive per tema analitico e componenti UI',
+      summary: 'Foglio di stile completo responsive con variabili CSS e layout componenti',
     },
     {
       path: 'app.js',
       action: 'create',
-      summary: 'Logica applicativa client-side, dataset realistico offline/fallback e rendering grafici Canvas/SVG',
+      summary: 'Logica applicativa, gestione eventi DOM, dati e rendering interattivo',
     },
     ...extraUsefulFiles,
   ];
@@ -97,7 +109,7 @@ export function enforceGreenfieldWebAppPlan(
 }
 
 const DAEMON_OR_GLOBAL_CMD_RE =
-  /^(?:https?-server\b|npx\s+(?:https?-server|serve|vite|live-server|nodemon)\b|python3?\s+-m\s+(?:http\.server|uvicorn|gunicorn|flask)\b|(?:npm|pnpm|yarn|bun)\s+(?:run\s+(?:dev|start|preview|serve)|start)\b|vite\b|(?:npm|pnpm)\s+(?:install|i)\s+(?:-g|--global)\b)/i;
+  /^(?:https?-server\b|npx\s+(?:https?-server|serve|vite|live-server|nodemon)\b|python3?\s+-m\s+(?:http\.server|uvicorn|gunicorn|flask)\b|php\s+-S\b|(?:npm|pnpm|yarn|bun)\s+(?:run\s+(?:dev|start|preview|serve)|start)\b|vite\b|(?:npm|pnpm)\s+(?:install|i)\s+(?:-g|--global)\b)/i;
 
 const FINITE_AGENT_ALLOWED_BINARIES = new Set([
   'npm',
@@ -107,6 +119,9 @@ const FINITE_AGENT_ALLOWED_BINARIES = new Set([
   'bun',
   'node',
   'tsc',
+  'tsx',
+  'ts-node',
+  'deno',
   'vitest',
   'jest',
   'eslint',
@@ -121,6 +136,8 @@ const FINITE_AGENT_ALLOWED_BINARIES = new Set([
   'pip3',
   'uv',
   'ruff',
+  'php',
+  'composer',
   'go',
   'mvn',
   'gradle',
@@ -206,6 +223,9 @@ export function inferMonacoLanguage(filePath: string): string {
       return 'rust';
     case 'py':
       return 'python';
+    case 'php':
+    case 'phtml':
+      return 'php';
     case 'json':
     case 'lock':
       return 'json';
@@ -397,7 +417,7 @@ export interface StreamingWritePreview {
  */
 export function extractStreamingWritePreview(rawText: string): StreamingWritePreview | null {
   if (!rawText) return null;
-  const openRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>>>\r?\n?/g;
+  const openRegex = /<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
   let lastMatch: RegExpExecArray | null = null;
   for (const m of rawText.matchAll(openRegex)) {
     lastMatch = m;
@@ -409,7 +429,7 @@ export function extractStreamingWritePreview(rawText: string): StreamingWritePre
   if (!filePath) return null;
 
   const afterOpen = rawText.slice(lastMatch.index + lastMatch[0].length);
-  const closeMatch = afterOpen.match(/<<<END_SYND_WRITE>{2,3}/);
+  const closeMatch = afterOpen.match(/<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}/i);
   if (closeMatch && typeof closeMatch.index === 'number') {
     return {
       path: filePath,
@@ -430,47 +450,47 @@ export function extractStreamingWritePreview(rawText: string): StreamingWritePre
 export function extractStreamingOperations(rawText: string): string[] {
   if (!rawText) return [];
   const ops: string[] = [];
-  for (const m of rawText.matchAll(/<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `read: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const u = m[1].trim();
     const label = `fetch: ${u}`;
     if (u && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const q = m[1].trim();
     const label = `search: ${q}`;
     if (q && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const q = m[1].trim();
     const label = `ctx: ${q}`;
     if (q && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `write: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `edit: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `delete: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi)) {
     const p = m[1].trim().replace(/^\.\//, '');
     const label = `mkdir: ${p}`;
     if (p && !ops.includes(label)) ops.push(label);
   }
-  for (const m of rawText.matchAll(/<<<SYND_CMD>{1,3}\s*([^\n<]+)/gi)) {
+  for (const m of rawText.matchAll(/<{2,3}SYND_CMD>{1,3}\s*([^\n<]+)/gi)) {
     const cmd = m[1].trim();
     const label = `cmd: ${cmd}`;
     if (cmd && !ops.includes(label)) ops.push(label);
@@ -479,7 +499,7 @@ export function extractStreamingOperations(rawText: string): string[] {
 }
 
 const SYND_TOOL_DELIMITER_RE =
-  /<<<(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_CTX_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_EDIT|END_SYND_EDIT|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
+  /<{2,3}(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_CTX_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_EDIT|END_SYND_EDIT|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
 
 const SHELL_FENCE_LANGS = new Set([
   'bash',
@@ -519,13 +539,20 @@ function isValidAgentFileContent(filePath: string, content: string): boolean {
   return true;
 }
 
-function unwrapOuterMarkdownFence(rawContent: string): string {
+function unwrapOuterMarkdownFence(rawContent: string, filePath?: string): string {
   const trimmed = rawContent.trim();
   const m = trimmed.match(/^```[a-zA-Z0-9_+-]*[^\n]*\r?\n([\s\S]*?)\r?\n```\s*$/);
-  if (m && typeof m[1] === 'string') {
-    return m[1].replace(/\n$/, '');
+  let cleaned = m && typeof m[1] === 'string' ? m[1] : rawContent;
+  if (filePath && /\.(?:js|mjs|ts)$/i.test(filePath)) {
+    cleaned = cleaned
+      .replace(/^\s*<script(?:\s+[^>]*)?>\s*\r?\n?/i, '')
+      .replace(/\r?\n?\s*<\/script>\s*$/i, '');
+  } else if (filePath && /\.css$/i.test(filePath)) {
+    cleaned = cleaned
+      .replace(/^\s*<style(?:\s+[^>]*)?>\s*\r?\n?/i, '')
+      .replace(/\r?\n?\s*<\/style>\s*$/i, '');
   }
-  return rawContent.replace(/\n$/, '');
+  return cleaned.replace(/\n$/, '');
 }
 
 function guessPlannedPathByLang(
@@ -543,6 +570,7 @@ function guessPlannedPathByLang(
     if (l === 'js' || l === 'javascript' || l === 'mjs') return ext === 'js' || ext === 'mjs';
     if (l === 'ts' || l === 'typescript') return ext === 'ts' || ext === 'tsx';
     if (l === 'py' || l === 'python') return ext === 'py';
+    if (l === 'php') return ext === 'php' || ext === 'phtml';
     if (l === 'json') return ext === 'json';
     return false;
   });
@@ -551,12 +579,13 @@ function guessPlannedPathByLang(
 
 function parseSurgicalEditBlocks(rawBody: string): SurgicalEditBlock[] {
   const edits: SurgicalEditBlock[] = [];
+  const rawConflictMarkerRe = /^(?:<{5,}\s*(?:SEARCH|HEAD)?|={5,}\s*|>{5,}\s*(?:REPLACE)?)\s*$/m;
   const blockRe =
-    /<<<SEARCH>{1,3}\r?\n?([\s\S]*?)\r?\n?<<<REPLACE>{1,3}\r?\n?([\s\S]*?)(?=\r?\n?<<<SEARCH>{1,3}|$)/gi;
+    /<{2,3}SEARCH>{1,3}\r?\n?([\s\S]*?)\r?\n?<{2,3}REPLACE>{1,3}\r?\n?([\s\S]*?)(?=\r?\n?<{2,3}SEARCH>{1,3}|$)/gi;
   for (const m of rawBody.matchAll(blockRe)) {
     const search = unwrapOuterMarkdownFence(m[1]).replace(/\r\n/g, '\n');
     const replace = unwrapOuterMarkdownFence(m[2]).replace(/\r\n/g, '\n');
-    if (search.trim().length > 0) {
+    if (search.trim().length > 0 && !rawConflictMarkerRe.test(replace)) {
       edits.push({ search, replace });
     }
   }
@@ -566,7 +595,7 @@ function parseSurgicalEditBlocks(rawBody: string): SurgicalEditBlock[] {
     for (const m of rawBody.matchAll(legacyRe)) {
       const search = m[1].replace(/\r\n/g, '\n');
       const replace = m[2].replace(/\r\n/g, '\n');
-      if (search.trim().length > 0) {
+      if (search.trim().length > 0 && !rawConflictMarkerRe.test(replace)) {
         edits.push({ search, replace });
       }
     }
@@ -696,8 +725,8 @@ export function parseAgentToolActions(
 ): { actions: ParsedAgentToolAction[]; summaryText: string } {
   const actions: ParsedAgentToolAction[] = [];
 
-  // 0. Investigation tools: <<<SYND_READ>>>, <<<SYND_FETCH>>>, <<<SYND_SEARCH>>> (tollerante su >>/>>> e case)
-  const readRegex = /<<<SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  // 0. Investigation tools: <<<SYND_READ>>>, <<<SYND_FETCH>>>, <<<SYND_SEARCH>>> (tollerante su <</<<< e >>/>>>)
+  const readRegex = /<{2,3}SYND_READ\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(readRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
     if (filePath && isValidAgentPlanPath(filePath)) {
@@ -705,7 +734,7 @@ export function parseAgentToolActions(
     }
   }
 
-  const fetchRegex = /<<<SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  const fetchRegex = /<{2,3}SYND_FETCH\s+url=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(fetchRegex)) {
     const url = match[1].trim();
     if (/^https?:\/\//i.test(url)) {
@@ -713,7 +742,7 @@ export function parseAgentToolActions(
     }
   }
 
-  const searchRegex = /<<<SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  const searchRegex = /<{2,3}SYND_SEARCH\s+query=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(searchRegex)) {
     const query = match[1].trim();
     if (query.length >= 2) {
@@ -721,7 +750,7 @@ export function parseAgentToolActions(
     }
   }
 
-  const ctxSearchRegex = /<<<SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  const ctxSearchRegex = /<{2,3}SYND_CTX_SEARCH\s+(?:query|queries)=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(ctxSearchRegex)) {
     const rawQ = match[1].trim();
     const queries = rawQ
@@ -734,12 +763,12 @@ export function parseAgentToolActions(
     }
   }
 
-  // 1. Delimitatori espliciti <<<SYND_WRITE path="...">>> con tolleranza su chiusure imperfette o adiacenti
-  const openWriteRegex = /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
+  // 1. Delimitatori espliciti <<<SYND_WRITE path="...">>> (tollerante su <</<<< e chiusure imperfette)
+  const openWriteRegex = /<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
   const closeWriteMarkerRe =
-    /(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)/i;
+    /(?:<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)/i;
   const nextToolMarkerRe =
-    /<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b/i;
+    /<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b/i;
 
   const writeMatches = Array.from(rawText.matchAll(openWriteRegex));
   for (let i = 0; i < writeMatches.length; i += 1) {
@@ -760,7 +789,7 @@ export function parseAgentToolActions(
     }
 
     const rawBody = rest.slice(0, endOffset);
-    const cleanBody = unwrapOuterMarkdownFence(rawBody);
+    const cleanBody = unwrapOuterMarkdownFence(rawBody, filePath);
     // Se il tag finale mancava del tutto a fine stream, traccia `unclosed: true` cosi' lo store puo' rifiutare
     // di sovrascrivere un file esistente con un output troncato a meta' (es. limite maxTokens).
     const hadExplicitClose = Boolean(
@@ -784,12 +813,12 @@ export function parseAgentToolActions(
   }
 
   const writeRegex =
-    /<<<SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_WRITE>{1,3}|<<<\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
+    /<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
 
   // 1b. Patch chirurgiche <<<SYND_EDIT path="...">>><<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>
-  const openEditRegex = /<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
+  const openEditRegex = /<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
   const closeEditMarkerRe =
-    /(?:<<<?END_SYND_EDIT>{1,3}|<<<\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)/i;
+    /(?:<{2,3}\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)/i;
   const editMatches = Array.from(rawText.matchAll(openEditRegex));
   for (const match of editMatches) {
     if (typeof match.index !== 'number') continue;
@@ -820,10 +849,10 @@ export function parseAgentToolActions(
   }
 
   const editRegex =
-    /<<<SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<<<?END_SYND_EDIT>{1,3}|<<<\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)|(?=<<<SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
+    /<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
 
   // 2. <<<SYND_DELETE path="..." />>> (tollerante su />> e />>>)
-  const deleteRegex = /<<<SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  const deleteRegex = /<{2,3}SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(deleteRegex)) {
     const filePath = match[1].trim().replace(/^\.\//, '');
     if (filePath && isValidAgentPlanPath(filePath)) {
@@ -832,7 +861,7 @@ export function parseAgentToolActions(
   }
 
   // 3. <<<SYND_MKDIR path="..." />>>
-  const mkdirRegex = /<<<SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
+  const mkdirRegex = /<{2,3}SYND_MKDIR\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
   for (const match of rawText.matchAll(mkdirRegex)) {
     const dirPath = match[1].trim().replace(/^\.\//, '');
     if (dirPath && isValidAgentPlanPath(dirPath)) {
@@ -841,7 +870,7 @@ export function parseAgentToolActions(
   }
 
   // 4. <<<SYND_CMD>>>...<<<END_SYND_CMD>>>
-  const cmdRegex = /<<<SYND_CMD>{1,3}\s*([\s\S]*?)\s*(?:<<<?END_SYND_CMD>{1,3}|<\/SYND_CMD>)/gi;
+  const cmdRegex = /<{2,3}SYND_CMD>{1,3}\s*([\s\S]*?)\s*(?:<{2,3}\/?(?:END_)?SYND_CMD>{1,3}|<\/SYND_CMD>)/gi;
   for (const match of rawText.matchAll(cmdRegex)) {
     for (const cmd of sanitizeAgentCommands([match[1]])) {
       actions.push({ type: 'run_command', command: cmd });
@@ -864,7 +893,7 @@ export function parseAgentToolActions(
         const beforeSlice = rawText.slice(Math.max(0, match.index - 180), match.index);
         const headerLines = beforeSlice.trim().split(/\r?\n/).slice(-2).join(' ');
         const headerPathMatch = headerLines.match(
-          /([A-Za-z0-9_./-]+\.(?:html?|css|scss|jsx?|tsx?|py|rs|json|md))\b/i
+          /([A-Za-z0-9_./-]+\.(?:html?|css|scss|jsx?|tsx?|mjs|cjs|mts|cts|php|py|rs|json|md))\b/i
         );
         if (headerPathMatch) {
           pathHint = headerPathMatch[1].replace(/^\.\//, '');
@@ -916,11 +945,37 @@ export function parseAgentToolActions(
     .replace(deleteRegex, (_, p) => `\n🗑️ \`delete_file(${p})\``)
     .replace(mkdirRegex, (_, p) => `\n📁 \`create_directory(${p})\``)
     .replace(cmdRegex, (_, c) => `\n💻 \`run_command(${c})\``)
-    .replace(/<<<\/?(?:END_)?(?:SYND_[A-Z_]+|SEARCH|REPLACE)(?:\s+[^>\n]*)?\/?>{0,3}/gi, '')
+    .replace(/<{2,3}\/?(?:END_)?(?:SYND_[A-Z_]+|SEARCH|REPLACE)(?:\s+[^>\n]*)?\/?>{0,3}/gi, '')
+    .replace(/<\/SYND_(?:WRITE|EDIT|CMD)>/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
   return { actions, summaryText: summaryText || rawText.trim() };
+}
+
+function resolveTemplateAssetPath(rawRef: string): { path: string; isDynamicTemplate: boolean } {
+  const ref = rawRef.trim();
+  const urlForMatch = ref.match(/url_for\(\s*['"]static['"]\s*,\s*filename=['"]([^'"]+)['"]\s*\)/i);
+  if (urlForMatch?.[1]) {
+    return {
+      path: `static/${urlForMatch[1].replace(/^\.\//, '').replace(/^\//, '').split('?')[0]}`,
+      isDynamicTemplate: false,
+    };
+  }
+  const djangoStaticMatch = ref.match(/\{%\s*static\s+['"]([^'"]+)['"]\s*%\}/i);
+  if (djangoStaticMatch?.[1]) {
+    return {
+      path: `static/${djangoStaticMatch[1].replace(/^\.\//, '').replace(/^\//, '').split('?')[0]}`,
+      isDynamicTemplate: false,
+    };
+  }
+  if (ref.includes('{{') || ref.includes('{%') || ref.includes('<?')) {
+    return { path: ref, isDynamicTemplate: true };
+  }
+  return {
+    path: ref.replace(/^\.\//, '').replace(/^\//, '').split('?')[0],
+    isDynamicTemplate: false,
+  };
 }
 
 /**
@@ -937,26 +992,31 @@ export function validateFrontendProjectIntegrity(
       p.trim().replace(/^\.\//, '')
     )
   );
-  const htmlFiles = files.filter((f) => /\.html?$/i.test(f.path));
+  const htmlFiles = files.filter((f) => /\.(?:html?|php|phtml)$/i.test(f.path));
   const scriptFiles = files.filter((f) => /\.(?:js|mjs|jsx|ts|tsx)$/i.test(f.path));
 
   const htmlIds = new Set<string>();
   for (const html of htmlFiles) {
+    const seenHtmlIds = new Set<string>();
     for (const m of html.content.matchAll(/\bid=["']([A-Za-z0-9_-]+)["']/g)) {
+      if (seenHtmlIds.has(m[1])) {
+        issues.push(
+          `[${html.path}] Attributo DOM duplicato id="${m[1]}" nello stesso file HTML (rimuovi il duplicato).`
+        );
+      }
+      seenHtmlIds.add(m[1]);
       htmlIds.add(m[1]);
     }
     for (const m of html.content.matchAll(
-      /<(?:script|link)[^>]+(?:src|href)=["']([^"']+)["']/gi
+      /<(?:script|link)[^>]+(?:src|href)=(?:"([^"]+)"|'([^']+)')/gi
     )) {
-      const ref = m[1].trim();
-      if (
-        !ref ||
-        /^(?:https?:|\/\/|data:|#|mailto:)/i.test(ref) ||
-        ref.includes('{{')
-      ) {
+      const ref = (m[1] || m[2] || '').trim();
+      if (!ref || /^(?:https?:|\/\/|data:|#|mailto:)/i.test(ref)) {
         continue;
       }
-      const normalized = ref.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
+      const resolved = resolveTemplateAssetPath(ref);
+      if (resolved.isDynamicTemplate) continue;
+      const normalized = resolved.path;
       if (
         !pathSet.has(normalized) &&
         !pathSet.has(`public/${normalized}`) &&
@@ -969,12 +1029,26 @@ export function validateFrontendProjectIntegrity(
       }
     }
     if (
+      /\.html?$/i.test(html.path) &&
       html.content.length > 80 &&
       !/<html[\s>]/i.test(html.content) &&
       !/<body[\s>]/i.test(html.content)
     ) {
       issues.push(
         `[${html.path}] Struttura HTML incompleta: manca <!DOCTYPE html><html><head>...<body>...</body></html>`
+      );
+    }
+    const referencedScripts = Array.from(
+      html.content.matchAll(/<script[^>]+src=(?:"([^"]+)"|'([^']+)')/gi)
+    ).map((m) => resolveTemplateAssetPath(m[1] || m[2] || '').path);
+    const standaloneAppJs = scriptFiles.find((s) => /(?:^|\/)(?:app|main)\.m?js$/i.test(s.path));
+    if (
+      !pathSet.has('package.json') &&
+      standaloneAppJs &&
+      !referencedScripts.some((ref) => ref === standaloneAppJs.path || ref.endsWith(`/${standaloneAppJs.path}`))
+    ) {
+      issues.push(
+        `[${html.path}] Script applicativo "${standaloneAppJs.path}" presente nel progetto ma non collegato con <script src="./${standaloneAppJs.path}"></script>.`
       );
     }
   }
@@ -1095,6 +1169,47 @@ export function validateFrontendProjectIntegrity(
         );
       }
     }
+
+    if (htmlFiles.length > 0 && /\.(?:js|mjs)$/i.test(js.path)) {
+      for (const fnMatch of js.content.matchAll(
+        /\b(renderChart|drawChart|updateChart|renderAssetsList|updateUI)\s*\(\s*\)\s*\{/g
+      )) {
+        const fnName = fnMatch[1];
+        const occurrences = js.content.match(new RegExp(`\\b${fnName}\\b`, 'g'))?.length || 0;
+        const referencedInHtml = htmlFiles.some((h) => h.content.includes(fnName));
+        if (occurrences <= 1 && !referencedInHtml) {
+          issues.push(
+            `[${js.path}] Funzione di rendering "${fnName}()" definita ma mai invocata nel flusso dati/init.`
+          );
+        }
+      }
+    }
+  }
+
+  const allScriptText = scriptFiles.map((s) => s.content).join('\n');
+  for (const html of htmlFiles) {
+    for (const m of html.content.matchAll(
+      /<[^>]*\bid=["']([A-Za-z0-9_-]+)["'][^>]*style=["'][^"']*display\s*:\s*none[^"']*["'][^>]*>/gi
+    )) {
+      const hiddenId = m[1];
+      const hasShowCode =
+        allScriptText.includes(hiddenId) && /\.style\.display\s*=/.test(allScriptText);
+      if (!hasShowCode) {
+        issues.push(
+          `[${html.path}] Elemento #${hiddenId} ha style="display:none" fisso ma nessuno script lo rende visibile.`
+        );
+      }
+    }
+    for (const m of html.content.matchAll(
+      /\bonclick=["']\s*(?:[A-Za-z_$][\w$]*\.)?([A-Za-z_$][\w$]*)\s*\(/gi
+    )) {
+      const handlerName = m[1];
+      if (!allScriptText.includes(handlerName)) {
+        issues.push(
+          `[${html.path}] Handler onclick="${handlerName}()" non definito negli script del progetto.`
+        );
+      }
+    }
   }
 
   return Array.from(new Set(issues));
@@ -1188,6 +1303,22 @@ export function reviewStaticContent(content: string): ReviewFinding[] {
     findings.push({
       severity: 'warning',
       message: 'Async function/callback without try/catch or .catch() error handling.',
+    });
+  }
+
+  if (/^(?:<<<<<<<\s*(?:SEARCH|HEAD)?|=======\s*|>>>>>>>\s*(?:REPLACE)?)\s*$/m.test(content)) {
+    findings.push({
+      severity: 'critical',
+      message:
+        'Unresolved conflict/patch marker (<<<<<<<, =======, or >>>>>>>) detected in output.',
+    });
+  }
+
+  if (/[A-Za-z_$][A-Za-z0-9_$]*\s*\(\s*\.\.\.\s*\)/.test(content)) {
+    findings.push({
+      severity: 'critical',
+      message:
+        'Placeholder ellipsis "(...)" detected inside a call expression (for example Math.max(...)). Replace with complete working arguments.',
     });
   }
 

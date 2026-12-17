@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -132,9 +132,12 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "bun",
     "node",
     "tsc",
+    "tsx",
+    "ts-node",
     "vite",
     "vitest",
     "jest",
+    "deno",
     "eslint",
     "prettier",
     "cargo",
@@ -147,6 +150,8 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "pip3",
     "uv",
     "ruff",
+    "php",
+    "composer",
     "go",
     "mvn",
     "gradle",
@@ -1471,7 +1476,8 @@ fn collect_log_tail(project_root: &Path) -> (Option<String>, usize) {
 
 fn collect_dynamic_source_candidates(nodes: &[ProjectTreeNode], out: &mut Vec<String>) {
     let source_exts = [
-        "ts", "tsx", "js", "jsx", "mjs", "rs", "py", "go", "java", "css", "html", "json", "toml",
+        "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "php", "rs", "py", "go", "java",
+        "css", "html", "json", "toml",
     ];
     for node in nodes {
         if out.len() >= 18 {
@@ -1491,6 +1497,57 @@ fn collect_dynamic_source_candidates(nodes: &[ProjectTreeNode], out: &mut Vec<St
             }
         }
     }
+}
+
+static ENV_RUNTIMES_CACHE: OnceLock<String> = OnceLock::new();
+
+fn detect_environment_runtimes_summary() -> &'static str {
+    ENV_RUNTIMES_CACHE.get_or_init(|| {
+        let probes: [(&str, &[&str]); 7] = [
+            ("python3", &["--version"]),
+            ("node", &["--version"]),
+            ("npm", &["--version"]),
+            ("php", &["-v"]),
+            ("cargo", &["--version"]),
+            ("go", &["version"]),
+            ("git", &["--version"]),
+        ];
+        let mut available = Vec::new();
+        let mut unavailable = Vec::new();
+        for (bin, args) in probes {
+            let out = silent_command(bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output();
+            match out {
+                Ok(res) if res.status.success() => {
+                    let raw = String::from_utf8_lossy(&res.stdout);
+                    let first_line = raw.lines().next().unwrap_or("").trim();
+                    let short_ver = first_line
+                        .split_whitespace()
+                        .find(|tok| tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) || tok.starts_with('v'))
+                        .unwrap_or("");
+                    if short_ver.is_empty() {
+                        available.push(bin.to_string());
+                    } else {
+                        available.push(format!("{} {}", bin, short_ver.trim_start_matches('v')));
+                    }
+                }
+                _ => unavailable.push(bin.to_string()),
+            }
+        }
+        if unavailable.is_empty() {
+            format!("Available runtimes: {}", available.join(", "))
+        } else {
+            format!(
+                "Available runtimes: {} | Not installed on PATH: {}",
+                available.join(", "),
+                unavailable.join(", ")
+            )
+        }
+    })
 }
 
 /// Costruisce il contesto persistente del progetto per il System Prompt dell'Agente AI.
@@ -1591,6 +1648,7 @@ pub async fn build_project_context(
                 "Project: {} ({} files, {} lines)",
                 project_name, total_files, total_lines
             ),
+            detect_environment_runtimes_summary().to_string(),
             format!("Project structure:\n{}", tree_text),
         ];
 
@@ -2006,7 +2064,7 @@ pub(crate) fn validate_project_files_parallel(
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
-            if ext == "ts" || ext == "tsx" {
+            if ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" {
                 has_ts = true;
             } else if ext == "rs" {
                 has_rs = true;
@@ -2015,9 +2073,12 @@ pub(crate) fn validate_project_files_parallel(
         }
     }
 
-    let ts_root_has_config = has_ts
-        && project_root.join("tsconfig.json").is_file()
-        && project_root.join("node_modules/.bin/tsc").exists();
+    let local_tsc = if cfg!(target_os = "windows") {
+        project_root.join("node_modules/.bin/tsc.cmd")
+    } else {
+        project_root.join("node_modules/.bin/tsc")
+    };
+    let ts_root_has_config = has_ts && project_root.join("tsconfig.json").is_file();
     let rs_manifest = if has_rs {
         if project_root.join("src-tauri/Cargo.toml").is_file() {
             Some("src-tauri/Cargo.toml".to_string())
@@ -2133,6 +2194,31 @@ pub(crate) fn validate_project_files_parallel(
                             }
                         }
                     }
+                    "ts" | "tsx" | "mts" | "cts" => {
+                        if let Some(diag) = fs::read_to_string(abs)
+                            .ok()
+                            .and_then(|c| diagnose_js_balance_issues(&c))
+                        {
+                            if let Ok(mut guard) = issues_lock.lock() {
+                                guard.push(CpuValidationIssue {
+                                    file: rel.clone(),
+                                    tool: "ts-balance-check".to_string(),
+                                    message: diag,
+                                });
+                            }
+                        }
+                    }
+                    "php" | "phtml" => {
+                        if let Some(Err(msg)) = run_quick_validator("php", &["-l", &abs_str], project_root) {
+                            if let Ok(mut guard) = issues_lock.lock() {
+                                guard.push(CpuValidationIssue {
+                                    file: rel.clone(),
+                                    tool: "php -l".to_string(),
+                                    message: msg,
+                                });
+                            }
+                        }
+                    }
                     "py" => {
                         let py_res = run_quick_validator(
                             "python3",
@@ -2163,14 +2249,13 @@ pub(crate) fn validate_project_files_parallel(
 
         if ts_root_has_config {
             scope.spawn(|| {
-                let tsc_bin = if cfg!(target_os = "windows") {
-                    project_root.join("node_modules/.bin/tsc.cmd")
+                let tsc_bin = if local_tsc.exists() {
+                    local_tsc.to_string_lossy().to_string()
                 } else {
-                    project_root.join("node_modules/.bin/tsc")
+                    "tsc".to_string()
                 };
-                let tsc_str = tsc_bin.to_string_lossy().to_string();
                 if let Some(Err(msg)) =
-                    run_quick_validator(&tsc_str, &["--noEmit"], project_root)
+                    run_quick_validator(&tsc_bin, &["--noEmit"], project_root)
                 {
                     if let Ok(mut guard) = issues_lock.lock() {
                         guard.push(CpuValidationIssue {
@@ -2408,6 +2493,10 @@ mod tests {
         assert!(parse_and_validate_command("python3 -c \"print(open('.env').read())\"").is_err());
         assert!(parse_and_validate_command("npm test -- --testNamePattern=hotkey").is_ok());
         assert!(parse_and_validate_command("cargo test keyboard").is_ok());
+        assert!(parse_and_validate_command("php -l index.php").is_ok());
+        assert!(parse_and_validate_command("composer install").is_ok());
+        assert!(parse_and_validate_command("npx tsc --noEmit").is_ok());
+        assert!(parse_and_validate_command("tsx src/index.ts").is_ok());
     }
 
     #[test]
@@ -2550,6 +2639,12 @@ mod tests {
         assert!(res_ok.success, "expected valid HTML to pass: {:?}", res_ok.issues);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_local_environment_runtimes_non_empty() {
+        let summary = detect_environment_runtimes_summary();
+        assert!(summary.contains("Available runtimes:"));
     }
 }
 

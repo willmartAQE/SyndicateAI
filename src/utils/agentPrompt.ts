@@ -184,11 +184,42 @@ const DOC_BOOK_INTENT_RE =
 export const WEB_UI_INTENT_RE =
   /\b(html|css|sito\s*web|website|webpage|web\s*app|webapp|app\s*web|pagina\s*web|dashboard|interfaccia\s*web|frontend|react|vue|tailwind|browser|dom|landing)\b/i;
 
+export type RequestedTechStack = 'php' | 'python' | 'typescript' | 'node' | 'rust' | 'go' | null;
+
+const EXPLICIT_PHP_RE = /\b(?:php|laravel|symfony|composer|wordpress|\.php)\b/i;
+const EXPLICIT_PYTHON_RE = /\b(?:python|python3|fastapi|flask|django|streamlit|pytest|uvicorn|\.py)\b/i;
+const EXPLICIT_TYPESCRIPT_RE = /\b(?:typescript|tsx|ts-node|tsconfig|next\.?js|vite\s*\+?\s*ts|\.tsx?)\b/i;
+const EXPLICIT_NODE_RE = /\b(?:node\.?js|nodejs|express(?:\.js)?|fastify|nestjs|koa|npm\s+project|package\.json)\b/i;
+const EXPLICIT_RUST_RE = /\b(?:rust|cargo|tauri|actix|axum|rocket|\.rs)\b/i;
+const EXPLICIT_GO_RE = /\b(?:golang|go\s+mod|gin|fiber|echo\s+server|\.go)\b/i;
+const EXPLICIT_BACKEND_NEED_RE =
+  /\b(?:database|sqlite|postgres(?:ql)?|mysql|mariadb|mongodb|redis|api\s*server|backend|scraping|websocket|cron|auth(?:entication)?|autenticazione)\b/i;
+
+function stripExternalContextForDetection(text: string): string {
+  const idx = text.search(/\n===\s*(?:CONTESTO WEB|EXTERNAL WEB)\b/i);
+  return idx >= 0 ? text.slice(0, idx) : text;
+}
+
+export function detectRequestedTechStack(userRequest: string): RequestedTechStack {
+  const cleanReq = stripExternalContextForDetection(userRequest);
+  if (EXPLICIT_PYTHON_RE.test(cleanReq)) return 'python';
+  if (EXPLICIT_PHP_RE.test(cleanReq)) return 'php';
+  if (EXPLICIT_TYPESCRIPT_RE.test(cleanReq)) return 'typescript';
+  if (EXPLICIT_NODE_RE.test(cleanReq)) return 'node';
+  if (EXPLICIT_RUST_RE.test(cleanReq)) return 'rust';
+  if (EXPLICIT_GO_RE.test(cleanReq)) return 'go';
+  return null;
+}
+
 export function isGreenfieldWebAppRequest(
   userRequest: string,
   projectPaths: string[]
 ): boolean {
-  if (!WEB_UI_INTENT_RE.test(userRequest)) return false;
+  const cleanReq = stripExternalContextForDetection(userRequest);
+  if (!WEB_UI_INTENT_RE.test(cleanReq)) return false;
+  if (detectRequestedTechStack(cleanReq) !== null || EXPLICIT_BACKEND_NEED_RE.test(cleanReq)) {
+    return false;
+  }
   const meaningful = projectPaths.filter((p) => {
     const clean = p.trim().toLowerCase();
     return clean && clean !== '.gitignore' && !clean.startsWith('.syndai/') && !clean.startsWith('.git/');
@@ -256,6 +287,67 @@ function pickPromptExamplePaths(
       readExamplePath: 'app.js',
       mkdirExamplePath: 'assets',
       cmdExample: 'node --check app.js',
+    };
+  }
+  const requestedStack = detectRequestedTechStack(userRequest);
+  if (requestedStack === 'php') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'index.php',
+      readExamplePath: 'index.php',
+      mkdirExamplePath: 'src',
+      cmdExample: 'php -l index.php',
+    };
+  }
+  if (requestedStack === 'python') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'app.py',
+      readExamplePath: 'requirements.txt',
+      mkdirExamplePath: 'src',
+      cmdExample: 'python3 -m py_compile app.py',
+    };
+  }
+  if (requestedStack === 'typescript') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'src/index.ts',
+      readExamplePath: 'tsconfig.json',
+      mkdirExamplePath: 'src',
+      cmdExample: 'npx tsc --noEmit',
+    };
+  }
+  if (requestedStack === 'node') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'server.js',
+      readExamplePath: 'package.json',
+      mkdirExamplePath: 'src',
+      cmdExample: 'node --check server.js',
+    };
+  }
+  if (requestedStack === 'rust') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'src/main.rs',
+      readExamplePath: 'Cargo.toml',
+      mkdirExamplePath: 'src',
+      cmdExample: 'cargo check',
+    };
+  }
+  if (requestedStack === 'go') {
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'main.go',
+      readExamplePath: 'go.mod',
+      mkdirExamplePath: 'internal',
+      cmdExample: 'go build ./...',
     };
   }
   const firstReal =
@@ -380,12 +472,17 @@ export function buildAgentPlanPrompt(
     ...(isGreenfieldWebApp
       ? [
           '',
-          '=== GREENFIELD WEB APP ARCHITECTURE ===',
-          'This project is an empty/new folder requesting a browser web app (no package.json yet).',
-          'Plan a COMPLETE standalone browser application runnable directly via `index.html`, `styles.css`, and `app.js` (NOT a single `src/main.ts` Node script and NO unbundled `npm` dependencies like `node-fetch`).',
-          'Do NOT invent fake REST API domains (such as `api.wallstreetborsa.it`): use rich, realistic client-side datasets + interactive Canvas/SVG charts and analytics in `app.js` (with optional verified public endpoints only if gracefully backed by local sample data).',
+          '=== CLIENT-SIDE WEB APP NOTE ===',
+          'On an empty directory for a standalone browser app (e.g. `index.html`, `styles.css`, `app.js`), prefer clean modular frontend files; if the task actually benefits from a backend API, live scraping, or server persistence, you may autonomously choose an available runtime from `Available runtimes` (Python, Node.js, PHP, TypeScript).',
         ]
-      : []),
+      : [
+          '',
+          '=== AUTONOMOUS ARCHITECTURAL REASONING (BEFORE CHOOSING FILES) ===',
+          'The user does NOT need to specify languages, libraries, or architecture. Decide autonomously like a Principal Engineer:',
+          '1. Analyze the goal & environment: check `Available runtimes` in context and decide whether the task needs a backend/API/DB/computation (e.g. Python, Node/TypeScript, PHP, Rust, Go), a standalone browser app (`index.html`, `styles.css`, `app.js`), or structured Markdown (`outline.md`, `chapters/*.md`).',
+          '2. Honor explicit constraints when given (requested languages, live/real APIs vs local data, depth, format), and pick finite verification commands that work on `Available runtimes` (never blocking dev servers like `uvicorn`, `flask run`, `php -S`, or `npm start`).',
+          '3. Design a cohesive multi-file structure with clear responsibilities rather than dumping everything into one stub file.',
+        ]),
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — FAST STRICT JSON ONLY) ===',
     `Output ONLY ONE valid \`\`\`json ... \`\`\` block (NO intro text, NO markdown headings, NO prose outside JSON, NO code yet).`,
@@ -398,9 +495,9 @@ export function buildAgentPlanPrompt(
     '  "files": [',
     ...(isGreenfieldWebApp
       ? [
-          '    { "path": "index.html", "action": "create", "summary": "Main HTML entry with dashboard containers, controls and chart canvas" },',
-          '    { "path": "styles.css", "action": "create", "summary": "Complete dark analytical theme styling and responsive layout" },',
-          '    { "path": "app.js", "action": "create", "summary": "Interactive analytics logic, realistic datasets, Canvas/SVG charts and DOM handlers" }',
+          '    { "path": "index.html", "action": "create", "summary": "Main HTML entry with semantic layout and linked assets" },',
+          '    { "path": "styles.css", "action": "create", "summary": "Complete stylesheet with design tokens and responsive layout" },',
+          '    { "path": "app.js", "action": "create", "summary": "Interactive application logic and DOM/data handlers" }',
         ]
       : [
           `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "Short target edit" }`,
@@ -496,8 +593,8 @@ export function buildAgentExecutionPrompt(params: {
               ]),
         ]
       : [
-          '- API/Network tasks: NEVER invent fake domains (like `wallstreetborsa.it` or `api.example.com`), NEVER import Node-only packages like `node-fetch` in browser code, and NEVER import local modules you did not create (`./chartRenderer`). If no backend API exists yet, implement realistic structured client-side datasets + live interactive SVG/Canvas rendering with clear controls.',
-          '- Theme/UI tasks: apply the full design system (CSS variables, colors, typography scale, spacing, layout grid, styled cards/tables, badges, hover/focus states, responsive rules) — NOT just body background/font.',
+          '- Follow every explicit constraint in the user request (languages, real vs simulated data, error handling, output format). Never fabricate static/mock arrays when real data or external APIs are requested, and surface real network/runtime errors cleanly.',
+          '- Design complete, modular code: verify all imports, routes, DOM IDs, CSS selectors, and dependency manifests align across files, and apply full styling rather than minimal placeholders.',
         ]),
     ...(bookPdfAssembly
       ? [
@@ -617,17 +714,106 @@ export function buildAgentDeepReviewPrompt(params: {
     'Strictly audit the written files above against EVERY requirement in ORIGINAL USER REQUEST:',
     ...(isDocTask
       ? [
-          '1. Completeness & Depth: Are chapters, sections, core concepts, actionable explanations, and real examples richly written rather than vague one-line summaries or `...` placeholders?',
-          `2. Accuracy & Format: Are the files proper Markdown (\`.md\`) with up-to-date references/year (${currentYear}), coherent structure, and zero leftover HTML/CSS boilerplate?`,
+          '1. Completeness & Depth: Does every document/chapter cover the topic deeply with concrete explanations, coherent structure, and zero placeholder summaries or outdated years (`' + currentYear + '`)?',
+          '2. Consistency: Do headings, terminology, and references match across files without leftover unrelated markup?',
         ]
       : [
-          '1. Completeness: Did you fully implement every requested feature and visual design change, or only superficial tweaks (e.g., changing only background/font instead of full theme CSS, layout, cards, typography, states)?',
-          '2. Runtime & API correctness: Are ALL DOM IDs present in HTML, variables declared, API endpoints & query params real (never guessed `/v1/`), JSON fields parsed cleanly, and error/loading states rendered in UI?',
+          '1. Requirement Fidelity: Does the implementation satisfy EVERY explicit requirement in ORIGINAL USER REQUEST (languages, real external data vs local fallback, error states, features, depth)?',
+          '2. Cross-File Integration: Do backend routes, frontend API calls, DOM IDs/selectors, imports, and CSS styles align cleanly with zero stubs or broken references?',
         ]),
     `3. If EVERYTHING is complete, rich, and bug-free, reply ONLY with \`LGTM_VERIFIED\` followed by 1 concise sentence in ${replyLang}.`,
     '4. Otherwise, IMMEDIATELY emit surgical `<<<SYND_EDIT path="...">>><<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>` patches for localized fixes, or COMPLETE `<<<SYND_WRITE path="...">>>...<<<END_SYND_WRITE>>>` blocks only if >60% of a file must change.',
   ].join('\n');
 }
+
+/**
+ * Estrae i contratti reali dai file già presenti su disco (ID/classi DOM, rotte API, simboli pubblici e capitoli Markdown)
+ * in modo generico per garantire coerenza tra step successivi su qualsiasi stack o documento.
+ */
+export function buildCrossFileContractNotes(
+  files: Array<{ path: string; currentContent?: string }>
+): string | undefined {
+  const populated = files.filter(
+    (f) => typeof f.currentContent === 'string' && f.currentContent.trim().length > 0
+  );
+  if (populated.length === 0) return undefined;
+
+  const ids = new Set<string>();
+  const classes = new Set<string>();
+  const routes = new Set<string>();
+  const symbols = new Set<string>();
+  const headings = new Set<string>();
+
+  for (const file of populated) {
+    const body = file.currentContent || '';
+    const lower = file.path.toLowerCase();
+
+    if (/\.(?:html?|php|phtml)$/i.test(lower)) {
+      for (const m of body.matchAll(/\bid=["']([A-Za-z0-9_-]+)["']/g)) {
+        ids.add(`#${m[1]}`);
+      }
+      for (const m of body.matchAll(/\bclass=["']([^"']+)["']/g)) {
+        for (const cls of m[1].trim().split(/\s+/)) {
+          if (cls) classes.add(`.${cls}`);
+        }
+      }
+    }
+
+    if (/\.(?:py|php|js|mjs|ts|tsx|rs|go)$/i.test(lower)) {
+      for (const m of body.matchAll(
+        /(?:@(?:app|router|bp)\.(?:route|get|post|put|delete)\(\s*["']([^"']+)["']|\b(?:app|router)\.(?:get|post|put|delete)\(\s*["']([^"']+)["']|\bfetch\(\s*["'`](\/[^"'`]+)["'`])/g
+      )) {
+        const r = m[1] || m[2] || m[3];
+        if (r) routes.add(r);
+      }
+      for (const m of body.matchAll(
+        /^(?:export\s+(?:async\s+)?)?(?:def|class|function|pub\s+fn|func)\s+([A-Za-z_$][\w$]*)/gm
+      )) {
+        if (m[1]) symbols.add(`${file.path}:${m[1]}`);
+      }
+    }
+
+    if (/\.md$/i.test(lower)) {
+      for (const m of body.matchAll(/^#{1,2}\s+(.{2,80})$/gm)) {
+        headings.add(`${file.path}: ${m[1].trim()}`);
+      }
+    }
+
+    if (/(?:requirements\.txt|package\.json|composer\.json|pyproject\.toml|cargo\.toml)$/i.test(lower)) {
+      headings.add(`Manifest: ${file.path}`);
+    }
+  }
+
+  const lines: string[] = [];
+  if (ids.size > 0) lines.push(`DOM IDs: ${Array.from(ids).slice(0, 35).join(', ')}`);
+  if (classes.size > 0) lines.push(`DOM Classes: ${Array.from(classes).slice(0, 35).join(', ')}`);
+  if (routes.size > 0) lines.push(`API/HTTP Routes: ${Array.from(routes).slice(0, 20).join(', ')}`);
+  if (symbols.size > 0) lines.push(`Defined Symbols: ${Array.from(symbols).slice(0, 25).join(', ')}`);
+  if (headings.size > 0) lines.push(`Document Headings: ${Array.from(headings).slice(0, 20).join(' | ')}`);
+
+  if (lines.length === 0) return undefined;
+  return [
+    '=== EXTRACTED PROJECT CONTRACTS FROM WRITTEN FILES ===',
+    ...lines,
+    'Align strictly with these exact routes, symbol names, selectors, and document structure.',
+  ].join('\n');
+}
+
+export const buildHtmlContractNotes = buildCrossFileContractNotes;
+
+function formatWithLineNumbers(content: string): string {
+  return content
+    .split('\n')
+    .map((line, idx) => `L${idx + 1}: ${line}`)
+    .join('\n');
+}
+
+const UNIVERSAL_SINGLE_FILE_DISCIPLINE = [
+  '=== ENGINEERING DISCIPLINE ===',
+  '1. Honor every explicit requirement from USER REQUEST (requested stack, real vs simulated data, error handling, architecture, format).',
+  '2. Use real contracts from related files/context; never invent unverified modules, routes, or obsolete package versions.',
+  '3. Produce complete, substantive, runnable output (never `...` stubs, placeholder comments, or empty shells).',
+].join('\n');
 
 /**
  * Costruisce un prompt ultra-focalizzato su UN SOLO file target quando un modello locale/remoto
@@ -641,8 +827,10 @@ export function buildAgentSingleFilePrompt(params: {
   fileSummary: string;
   currentContent?: string;
   relatedFiles: Array<{ path: string; currentContent?: string }>;
+  externalContext?: string;
   investigationNotes?: string;
   previousError?: string;
+  forceFullWrite?: boolean;
   language: Language;
 }): string {
   const {
@@ -653,48 +841,80 @@ export function buildAgentSingleFilePrompt(params: {
     fileSummary,
     currentContent,
     relatedFiles,
+    externalContext,
     investigationNotes,
     previousError,
+    forceFullWrite,
     language,
   } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
   const bookPdfAssembly =
     Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
 
-  const contextBlock = relatedFiles
-    .filter((f) => f.path !== filePath && typeof f.currentContent === 'string')
+  const relatedCandidates = relatedFiles.filter(
+    (f) => f.path !== filePath && typeof f.currentContent === 'string'
+  );
+  const prioritizedRelated = /\.(?:js|mjs|ts|tsx|py|php)$/i.test(filePath)
+    ? [
+        ...relatedCandidates.filter((f) => !/\.(?:css|scss)$/i.test(f.path)),
+        ...relatedCandidates.filter((f) => /\.(?:css|scss)$/i.test(f.path)),
+      ]
+    : relatedCandidates;
+  const contextBlock = prioritizedRelated
     .slice(0, 4)
     .map((f) => `--- REFERENCE FILE: ${f.path} ---\n${f.currentContent}`)
     .join('\n\n');
 
-  const parts = [
-    `USER REQUEST: ${userRequest}`,
-    '',
-    `YOUR SINGLE TASK NOW: Fix/update \`${filePath}\` (${fileAction}: ${fileSummary || 'implement requested changes'}).`,
-    '',
-    currentContent !== undefined
-      ? `--- CURRENT CONTENT OF ${filePath} ---\n${currentContent}`
-      : `--- TARGET NEW FILE: ${filePath} ---\n(does not exist yet — create it in full)`,
-  ];
-
-  if (contextBlock) {
-    parts.push('', '=== RELATED PROJECT FILES FOR CONSISTENCY ===', contextBlock);
-  }
-  if (investigationNotes) {
-    parts.push('', '=== INVESTIGATED WEB / DOCUMENTATION CONTEXT ===', investigationNotes);
-  }
-  if (previousError) {
-    parts.push('', '=== CURRENT SYNTAX / VERIFICATION ERROR TO FIX COMPLETELY ===', previousError);
-  }
-
   const preferSurgicalPatch =
+    !forceFullWrite &&
     !(
       bookPdfAssembly &&
       /(?:^|\/)build_pdf\.py$/i.test(filePath)
     ) &&
     fileAction === 'modify' &&
     typeof currentContent === 'string' &&
-    currentContent.length > 350;
+    currentContent.length > 6000;
+
+  const formattedCurrentContent =
+    currentContent !== undefined
+      ? preferSurgicalPatch
+        ? formatWithLineNumbers(currentContent)
+        : currentContent
+      : undefined;
+
+  const parts = [
+    `USER REQUEST: ${userRequest}`,
+    '',
+    `YOUR SINGLE TASK NOW: Fix/update \`${filePath}\` (${fileAction}: ${fileSummary || 'implement requested changes'}).`,
+    '',
+    formattedCurrentContent !== undefined
+      ? `--- CURRENT CONTENT OF ${filePath} ---\n${formattedCurrentContent}`
+      : `--- TARGET NEW FILE: ${filePath} ---\n(does not exist yet — create it in full)`,
+  ];
+
+  const crossFileContract = buildCrossFileContractNotes(relatedFiles);
+  const compactExternalRef =
+    externalContext && externalContext.trim().length > 0
+      ? externalContext.trim().slice(0, 1800)
+      : undefined;
+  const combinedNotes = [
+    UNIVERSAL_SINGLE_FILE_DISCIPLINE,
+    crossFileContract,
+    investigationNotes,
+    compactExternalRef,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (contextBlock) {
+    parts.push('', '=== RELATED PROJECT FILES FOR CONSISTENCY ===', contextBlock);
+  }
+  if (combinedNotes) {
+    parts.push('', '=== INVESTIGATED WEB / DOM CONTEXT ===', combinedNotes);
+  }
+  if (previousError) {
+    parts.push('', '=== CURRENT SYNTAX / VERIFICATION ERROR TO FIX COMPLETELY ===', previousError);
+  }
 
   parts.push(
     '',
