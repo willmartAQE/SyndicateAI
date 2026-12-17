@@ -1274,7 +1274,7 @@
             <div>
               <span class="badge b-violet">.dmg / .pkg</span>
               <h3 style="margin-top: 8px">macOS (Apple Silicon & Intel)</h3>
-              <p data-i18n="instPkgMac">Universal .dmg disk image and .pkg system installer (macOS 10.15+).</p>
+              <p data-i18n="instPkgMac">Universal .dmg disk image and .pkg system installer (macOS 10.15+). Clear Chrome/Safari quarantine once if prompted: <code class="mono" style="color: var(--cyan)">xattr -cr "/Applications/Syndicate AI.app"</code></p>
             </div>
             <a
               class="btn btn-primary"
@@ -1342,20 +1342,20 @@
             </thead>
             <tbody>
               <tr>
-                <td><strong>macOS Apple Silicon</strong> (<span class="mono">Syndicate.AI_0.1.58_aarch64.dmg</span>)</td>
-                <td class="mono" style="font-size:12px; word-break:break-all">2a76e995724926eb4a347fd71ad5be2a36b59f66fcf8fbedd01e5f1034286fa9</td>
+                <td><strong>macOS Apple Silicon</strong> (<span class="mono">Syndicate.AI_0.1.60_aarch64.dmg</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">362e3134bec0faaefa69de6b02af1c2b7b6a3b84a2bed4d4a212ff6946116fe3</td>
               </tr>
               <tr>
-                <td><strong>macOS Intel</strong> (<span class="mono">Syndicate.AI_0.1.58_x64.dmg</span>)</td>
-                <td class="mono" style="font-size:12px; word-break:break-all">2ee005b504c3fd878996eafc814ef673d3b58da9c9d67fba1502c7f4b935c0a4</td>
+                <td><strong>macOS Intel</strong> (<span class="mono">Syndicate.AI_0.1.60_x64.dmg</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">0791c482e0d7dec548415e57a77195b9d455400497560363034dfbc69208ab55</td>
               </tr>
               <tr>
-                <td><strong>Windows NSIS</strong> (<span class="mono">Syndicate.AI_0.1.58_x64-setup.exe</span>)</td>
-                <td class="mono" style="font-size:12px; word-break:break-all">4739a3bd53a322dfe813b2e578172c2da62c563b7e5367bb4043948793f140a2</td>
+                <td><strong>Windows NSIS</strong> (<span class="mono">Syndicate.AI_0.1.60_x64-setup.exe</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">868202536ef371171ab16ed56882cb19863c3deb3e0dcceb6cabfd3b7bed3380</td>
               </tr>
               <tr>
-                <td><strong>Linux AppImage</strong> (<span class="mono">Syndicate.AI_0.1.58_amd64.AppImage</span>)</td>
-                <td class="mono" style="font-size:12px; word-break:break-all">2554d06c66d1a114345bd4ff9f299a35b0ce73f35c7a2b2214cd5e2290b5d6ef</td>
+                <td><strong>Linux AppImage</strong> (<span class="mono">Syndicate.AI_0.1.60_amd64.AppImage</span>)</td>
+                <td class="mono" style="font-size:12px; word-break:break-all">a8b1acc5d50db849fbd6fb5ca469790630fbd799bae02c903fc527b2a417d211</td>
               </tr>
             </tbody>
           </table>
@@ -1535,7 +1535,7 @@
           instSub:
             'Download a native one-click installer (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) or build from source. All native packages (.dmg, .exe/.msi, .rpm, .deb, .AppImage) and Git clones auto-update in-app (Release v0.1.60).',
           instPkgWin: 'NSIS setup (.exe) and WiX (.msi) installers — no Node.js or Rust needed.',
-          instPkgMac: 'Universal .dmg disk image and .pkg system installer (macOS 10.15+).',
+          instPkgMac: 'Universal .dmg & .pkg (macOS 10.15+). After downloading from a browser, clear quarantine once in Terminal: xattr -cr "/Applications/Syndicate AI.app"',
           instPkgLinux: 'Native .rpm, .deb, and portable .AppImage packages.',
           instPkgBtn: 'Download from GitHub Releases →',
           copyBtn: 'Copy',
@@ -1671,7 +1671,7 @@
           instSub:
             'Scarica l’installer nativo con un clic (.exe, .msi, .dmg, .pkg, .rpm, .deb, .AppImage) oppure compila dai sorgenti. Tutti i pacchetti nativi (.dmg, .exe/.msi, .rpm, .deb, .AppImage) e i cloni Git si aggiornano direttamente in-app (Release v0.1.60).',
           instPkgWin: 'Installer NSIS (.exe) e WiX (.msi) — non richiede Node.js o Rust sul PC.',
-          instPkgMac: 'Immagine disco .dmg e installer di sistema .pkg per Apple Silicon & Intel.',
+          instPkgMac: 'Immagine .dmg e installer .pkg (Apple Silicon & Intel). Dopo il download da browser rimuovi la quarantena una volta con: xattr -cr "/Applications/Syndicate AI.app"',
           instPkgLinux: 'Pacchetti nativi .rpm (Fedora), .deb (Ubuntu/Debian) e .AppImage.',
           instPkgBtn: 'Scarica da GitHub Releases →',
           copyBtn: 'Copia',

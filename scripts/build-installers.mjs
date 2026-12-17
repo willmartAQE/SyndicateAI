@@ -26,7 +26,7 @@ const targetArgs = targetTriple ? ` --target ${targetTriple}` : '';
 console.log(`[Syndicate AI] Compilazione installer nativi v${APP_VERSION}...`);
 
 if (process.platform === 'darwin') {
-  execSync(`npx tauri build${targetArgs} --bundles dmg,app`, {
+  execSync(`npx tauri build${targetArgs} --bundles app`, {
     cwd: PROJECT_DIR,
     stdio: 'inherit',
   });
@@ -35,10 +35,10 @@ if (process.platform === 'darwin') {
     ? path.join(PROJECT_DIR, 'src-tauri', 'target', targetTriple, 'release', 'bundle')
     : path.join(PROJECT_DIR, 'src-tauri', 'target', 'release', 'bundle');
   const appBundle = path.join(targetBaseDir, 'macos', 'Syndicate AI.app');
+  const dmgDir = path.join(targetBaseDir, 'dmg');
   const pkgDir = path.join(targetBaseDir, 'pkg');
 
   if (fs.existsSync(appBundle)) {
-    fs.mkdirSync(pkgDir, { recursive: true });
     const archSuffix = targetTriple
       ? targetTriple.startsWith('aarch64')
         ? 'aarch64'
@@ -48,7 +48,34 @@ if (process.platform === 'darwin') {
       : process.arch === 'arm64'
         ? 'aarch64'
         : process.arch;
-    const pkgOut = path.join(pkgDir, `Syndicate AI_${APP_VERSION}_${archSuffix}.pkg`);
+
+    // Ri-applica firma ad-hoc deep coerente quando non è presente un certificato Developer ID Apple
+    if (!process.env.APPLE_SIGNING_IDENTITY) {
+      execFileSync('codesign', ['--force', '--deep', '--sign', '-', appBundle], {
+        stdio: 'inherit',
+      });
+    }
+
+    fs.mkdirSync(dmgDir, { recursive: true });
+    const dmgOut = path.join(dmgDir, `Syndicate.AI_${APP_VERSION}_${archSuffix}.dmg`);
+    const dmgStage = path.join(targetBaseDir, '_dmg_stage');
+    fs.rmSync(dmgStage, { recursive: true, force: true });
+    fs.mkdirSync(dmgStage, { recursive: true });
+    execFileSync('cp', ['-R', appBundle, path.join(dmgStage, 'Syndicate AI.app')], {
+      stdio: 'inherit',
+    });
+    fs.symlinkSync('/Applications', path.join(dmgStage, 'Applications'));
+    fs.rmSync(dmgOut, { force: true });
+    execFileSync(
+      'hdiutil',
+      ['create', '-volname', 'Syndicate AI', '-srcfolder', dmgStage, '-ov', '-format', 'UDZO', dmgOut],
+      { stdio: 'inherit' }
+    );
+    fs.rmSync(dmgStage, { recursive: true, force: true });
+    console.log(`[Syndicate AI] Pacchetto .dmg creato: ${dmgOut}`);
+
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const pkgOut = path.join(pkgDir, `Syndicate.AI_${APP_VERSION}_${archSuffix}.pkg`);
 
     execFileSync(
       'pkgbuild',

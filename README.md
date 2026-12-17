@@ -77,7 +77,13 @@ Download the native installer for your OS from **[GitHub Releases](https://githu
 ollama pull qwen2.5-coder:7b
 ```
 
-*(Syndicate AI also checks and installs Ollama automatically on first launch if missing.)*
+*(Syndicate AI also checks and installs Ollama automatically on first launch if missing, or runs standalone `.gguf` files directly via built-in `llama-server`.)*
+
+> **macOS Apple Silicon ("is damaged and can't be opened" after browser download):**
+> Because open-source builds are distributed without a paid Apple Developer notarization certificate, Chrome/Safari tag downloaded `.dmg`/`.pkg` files with macOS quarantine. After moving `Syndicate AI.app` to `/Applications`, clear quarantine once in Terminal:
+> ```bash
+> xattr -cr "/Applications/Syndicate AI.app"
+> ```
 
 ### 2. Quick CLI Launcher (npm)
 
@@ -151,30 +157,30 @@ node worker-headless.mjs --server https://synd-ai-wm-01.fly.dev --engine-url htt
 - **SYND Credits**: New nodes start with **+20 SYND**. Local mode is always **0 SYND**; Sharing Mode earns Time-for-Compute credits based on tier (`Tier S`: `>= 64 GB RAM` or `>= 24 GB VRAM`, down to `Tier C`).
 
 <details>
-<summary>Official Release SHA-256 Checksums (v0.1.58) & Project Layout</summary>
+<summary>Official Release SHA-256 Checksums (v0.1.60) & Project Layout</summary>
 
-Verify your downloaded v0.1.58 installer before running:
+Verify your downloaded v0.1.60 installer before running:
 
 ```bash
 # macOS (Apple Silicon)
-shasum -a 256 Syndicate.AI_0.1.58_aarch64.dmg
+shasum -a 256 Syndicate.AI_0.1.60_aarch64.dmg
 # Windows (PowerShell)
-Get-FileHash Syndicate.AI_0.1.58_x64-setup.exe -Algorithm SHA256
+Get-FileHash Syndicate.AI_0.1.60_x64-setup.exe -Algorithm SHA256
 # Linux
-sha256sum Syndicate.AI_0.1.58_amd64.AppImage
+sha256sum Syndicate.AI_0.1.60_amd64.AppImage
 ```
 
 | Platform | Installer Asset | SHA-256 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.58_aarch64.dmg` | `2a76e995724926eb4a347fd71ad5be2a36b59f66fcf8fbedd01e5f1034286fa9` |
-| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.58_aarch64.pkg` | `cb2764b624e75e83f7e41931118a810aff591c7aa2f21dd5c9e12118169e14e5` |
-| **macOS (Intel)** | `Syndicate.AI_0.1.58_x64.dmg` | `2ee005b504c3fd878996eafc814ef673d3b58da9c9d67fba1502c7f4b935c0a4` |
-| **macOS (Intel pkg)** | `Syndicate.AI_0.1.58_x64.pkg` | `7afa20289ba2ed620c3213f066058573f0c5549d26595dc132bf0efb6665ef71` |
-| **Windows (NSIS)** | `Syndicate.AI_0.1.58_x64-setup.exe` | `4739a3bd53a322dfe813b2e578172c2da62c563b7e5367bb4043948793f140a2` |
-| **Windows (MSI)** | `Syndicate.AI_0.1.58_x64_en-US.msi` | `b8d6b5097562f8a16448fef31e1f636925983fa735d583c3e80c452bc2595b0e` |
-| **Linux (AppImage)** | `Syndicate.AI_0.1.58_amd64.AppImage` | `2554d06c66d1a114345bd4ff9f299a35b0ce73f35c7a2b2214cd5e2290b5d6ef` |
-| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.58_amd64.deb` | `4489c12867334bcd9cad391dde8479f62cd207fd337fc493720299545eccaa9c` |
-| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.58-1.x86_64.rpm` | `aa787c6608f8a199343c841c81d993b6aef03a5535243482543700fc538faa39` |
+| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.60_aarch64.dmg` | `362e3134bec0faaefa69de6b02af1c2b7b6a3b84a2bed4d4a212ff6946116fe3` |
+| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.60_aarch64.pkg` | `95b9a927c2536d93633ca2154b82fe269b9621c6217c5a06e70cf6feb43e81db` |
+| **macOS (Intel)** | `Syndicate.AI_0.1.60_x64.dmg` | `0791c482e0d7dec548415e57a77195b9d455400497560363034dfbc69208ab55` |
+| **macOS (Intel pkg)** | `Syndicate.AI_0.1.60_x64.pkg` | `2695ea02b45fb26414757624e4d0daa5c290fe9f326599b5f276af5219786da7` |
+| **Windows (NSIS)** | `Syndicate.AI_0.1.60_x64-setup.exe` | `868202536ef371171ab16ed56882cb19863c3deb3e0dcceb6cabfd3b7bed3380` |
+| **Windows (MSI)** | `Syndicate.AI_0.1.60_x64_en-US.msi` | `d1c68c472d9053ed639cf7616ceb122a91741648f590464a930b7a73f2df51b9` |
+| **Linux (AppImage)** | `Syndicate.AI_0.1.60_amd64.AppImage` | `a8b1acc5d50db849fbd6fb5ca469790630fbd799bae02c903fc527b2a417d211` |
+| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.60_amd64.deb` | `0426d13e3ea7024950f2f0cc30d442a52e07a6efd26388f752eca807bbf2b0ed` |
+| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.60-1.x86_64.rpm` | `c8a0fce0d1acf19eb288a8cfccd0b8ef41fabece89cc2fedf52eae1b9105838f` |
 
 ```text
 SyndicateAI/
