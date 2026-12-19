@@ -10,9 +10,9 @@ name: Build Extension VSIX
 # installano le dipendenze sia della root sia di `extension/`.
 #
 # Cross-arch: `darwin-x64` è costruito sul runner macOS arm64 e `win32-arm64` su
-# quello Windows x64 via `rustup target add`; `linux-arm64` usa `cross` (Docker),
-# che fornisce il toolchain/linker per la target arch (il core usa `rustls`, quindi
-# non serve OpenSSL di sistema).
+# quello Windows x64 via `rustup target add`; `linux-arm64` usa un runner Linux
+# ARM64 nativo (`ubuntu-24.04-arm`, disponibile per i repo pubblici), così il
+# crate è compilato sull'host senza `cross`/Docker.
 #
 # Pubblicazione: il job `publish` gira **solo** su tag `v*` e **solo** se il secret
 # `OVSX_PAT` è impostato (altrimenti salta con un avviso, senza fail). Ogni `.vsix`
@@ -58,11 +58,10 @@ jobs:
             label: darwin-x64
             target: darwin-x64
             rust-target: x86_64-apple-darwin
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             label: linux-arm64
             target: linux-arm64
             rust-target: aarch64-unknown-linux-gnu
-            use-cross: true
           - os: windows-latest
             label: win32-arm64
             target: win32-arm64
@@ -84,12 +83,6 @@ jobs:
         if: matrix.rust-target
         run: rustup target add ${{ matrix.rust-target }}
 
-      - name: Install cross (cross-arch Linux)
-        if: matrix.use-cross
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
-
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: core
@@ -103,8 +96,6 @@ jobs:
 
       - name: Build VSIX (extension + sidecar)
         working-directory: extension
-        env:
-          SYNDICATE_CARGO: ${{ matrix.use-cross && 'cross' || 'cargo' }}
         run: npm run package -- --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v4
