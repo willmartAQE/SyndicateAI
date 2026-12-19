@@ -744,6 +744,62 @@ test('validateFrontendProjectIntegrity flags unwired Vite entry, undeclared deps
   assert.deepEqual(clean, []);
 });
 
+test('validateFrontendProjectIntegrity flags a legacy root app.js orphaned by a Vite src/ entry (no false positive on the real entry)', () => {
+  const issues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1' },
+          devDependencies: { vite: '^6.2.0', '@vitejs/plugin-react': '^4.3.4' },
+        }),
+      },
+      { path: 'vite.config.js', content: "import { defineConfig } from 'vite';\nexport default defineConfig({});" },
+      {
+        path: 'index.html',
+        content:
+          '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>',
+      },
+      {
+        path: 'src/main.jsx',
+        content:
+          "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\nReactDOM.createRoot(document.getElementById('root')).render(<App />);",
+      },
+      { path: 'src/App.jsx', content: "import React from 'react';\nexport default function App() { return <div>ok</div>; }" },
+      // entry single-file legacy rimasto a root: JSX in .js + import relativi alla root
+      { path: 'app.js', content: "const Card = ({ children }) => <div>{children}</div>;\n" },
+    ],
+    ['package.json', 'vite.config.js', 'index.html', 'src/main.jsx', 'src/App.jsx', 'app.js']
+  );
+  assert.ok(issues.some((m) => m.includes('Entry legacy orfano') && m.includes('app.js')));
+
+  // Un progetto Vite con entry corretta non deve produrre falsi positivi sull'entry
+  const clean = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1' },
+          devDependencies: { vite: '^6.2.0' },
+        }),
+      },
+      { path: 'vite.config.js', content: "import { defineConfig } from 'vite';\nexport default defineConfig({});" },
+      {
+        path: 'index.html',
+        content:
+          '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>',
+      },
+      {
+        path: 'src/main.jsx',
+        content:
+          "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nReactDOM.createRoot(document.getElementById('root')).render(<div />);",
+      },
+    ],
+    ['package.json', 'vite.config.js', 'index.html', 'src/main.jsx']
+  );
+  assert.ok(!clean.some((m) => m.includes('Entry legacy orfano')));
+});
+
 test('findDuplicateTopLevelJsDeclarations flags duplicated function/async-function declarations and the missing-UI issue stays architecture-neutral', () => {
   // 3.11 — una `function`/`async function` duplicata allo scope principale è un SyntaxError
   // ("Identifier already declared") che il check deve intercettare (prima copriva solo const/let/class).

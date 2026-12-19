@@ -1489,6 +1489,26 @@ export function validateFrontendProjectIntegrity(
       );
     }
 
+    // Architettura mista (bug reale): l'HTML usa un entry bundler (`type="module" src="/src/..."`),
+    // ma a root resta un entry single-file legacy (app.js/main.js) NON collegato. In un progetto Vite
+    // quel file è orfano: se contiene JSX dentro `.js`, `node --check` fallisce ("Unexpected token '<'")
+    // e i suoi import relativi puntano alla root invece che a src/. Va rimosso per non bloccare il run.
+    const usesSrcModuleEntry =
+      /<script[^>]+type=["']module["'][^>]*\bsrc=["'][^"']*\/?src\/[^"']+["']/i.test(html.content) ||
+      /<script[^>]+src=["'][^"']*\/?src\/[^"']+["'][^>]*type=["']module["']/i.test(html.content);
+    if (usesSrcModuleEntry && pathSet.has('package.json')) {
+      const rootLegacyEntry = Array.from(pathSet).find(
+        (p) =>
+          /^(?:app|main|index|script|bundle)\.m?js$/i.test(p) &&
+          !referencedScripts.some((ref) => ref === p || ref.endsWith(`/${p}`))
+      );
+      if (rootLegacyEntry) {
+        issues.push(
+          `[${html.path}] Entry legacy orfano "${rootLegacyEntry}": l'HTML usa un entry Vite sotto src/ ma "${rootLegacyEntry}" resta a root, non collegato (JSX in .js / import relativi errati). Rimuovi "${rootLegacyEntry}".`
+        );
+      }
+    }
+
     // Script inline: un file riscritto/appeso più volte produce `let`/`const` duplicati o tag <script> sbilanciati
     // (codice fuori dai tag). Sono errori strutturali che rompono l'esecuzione e vanno rilevati anche in un singolo HTML.
     const inlineScriptBodies: string[] = [];

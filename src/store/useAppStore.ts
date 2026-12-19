@@ -6581,6 +6581,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     });
                   }
                 }
+                const orphanEntryMatch = iss.match(
+                  /^\[([^\]]+)\]\s+Entry legacy orfano\s+"([^"]+)"/
+                );
+                if (orphanEntryMatch) {
+                  const orphanPath = orphanEntryMatch[2].trim().replace(/^\.\//, '');
+                  if (orphanPath && !orphanPath.includes('..')) {
+                    // Non ricreare l'orfano se era in coda come "create" e pianifica la rimozione.
+                    const pendingIdx = plannedWriteTargets.findIndex((pf) => pf.path === orphanPath);
+                    if (pendingIdx >= 0) plannedWriteTargets.splice(pendingIdx, 1);
+                    if (
+                      !plannedWriteTargets.some((pf) => pf.path === orphanPath && pf.action === 'delete')
+                    ) {
+                      plannedWriteTargets.push({
+                        path: orphanPath,
+                        action: 'delete',
+                        summary: `Entry legacy orfano in architettura Vite (src/): rimozione di ${orphanPath}`,
+                      });
+                    }
+                  }
+                }
                 if (iss.includes('manca il frontend UI')) {
                   // Remediation architecture-aware: NON forzare un frontend vanilla
                   // (index.html/app.js/styles.css "serviti dal backend") quando il piano è già
@@ -6620,7 +6640,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     .replace(/^\.\//, '')
                     .replace(/^\//, '')
                     .split('?')[0];
-                  if (cleanRef && /\.(?:css|scss|js|mjs)$/i.test(cleanRef) && !cleanRef.includes('..')) {
+                  if (
+                    cleanRef &&
+                    /\.(?:css|scss|js|mjs|json|webmanifest)$/i.test(cleanRef) &&
+                    !cleanRef.includes('..')
+                  ) {
                     const resolvedRef =
                       htmlDir && !cleanRef.startsWith(`${htmlDir}/`) && !cleanRef.includes('/')
                         ? `${htmlDir}/${cleanRef}`
