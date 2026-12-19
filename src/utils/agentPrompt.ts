@@ -1050,6 +1050,9 @@ export function buildAgentSingleFilePrompt(params: {
     })
     .join('\n\n');
 
+  // Su un file esistente (modify) preferiamo SEMPRE la patch chirurgica <<<SYND_EDIT>>>
+  // invece della riscrittura integrale, così l'output resta breve e non tronca il file.
+  // La riscrittura completa resta disponibile via forceFullWrite (retry/recovery) o se non esiste contenuto.
   const preferSurgicalPatch =
     !forceFullWrite &&
     !(
@@ -1057,8 +1060,7 @@ export function buildAgentSingleFilePrompt(params: {
       /(?:^|\/)build_pdf\.py$/i.test(filePath)
     ) &&
     fileAction === 'modify' &&
-    typeof currentContent === 'string' &&
-    currentContent.length > 6000;
+    typeof currentContent === 'string';
 
   const formattedCurrentContent =
     currentContent !== undefined

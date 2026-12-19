@@ -263,7 +263,7 @@ test('validateFrontendProjectIntegrity catches hidden stuck containers, uncalled
   assert.ok(issues.some((m) => m.includes('renderChart()') && m.includes('mai invocata')));
 });
 
-test('buildHtmlContractNotes and buildAgentSingleFilePrompt propagate real DOM IDs and prefer full writes under 6KB', () => {
+test('buildHtmlContractNotes and buildAgentSingleFilePrompt propagate real DOM IDs and prefer surgical edits on existing files', () => {
   const files = [
     {
       path: 'index.html',
@@ -288,7 +288,43 @@ test('buildHtmlContractNotes and buildAgentSingleFilePrompt propagate real DOM I
     language: 'it',
   });
   assert.ok(single.includes('#downloaded-assets'));
-  assert.ok(single.includes('Start IMMEDIATELY with `<<<SYND_WRITE path="app.js">>>`'));
+  assert.ok(single.includes('<<<SYND_EDIT path="app.js">>>'));
+  assert.ok(!single.includes('Start IMMEDIATELY with `<<<SYND_WRITE path="app.js">>>`'));
+});
+
+test('buildAgentSingleFilePrompt forces a full <<<SYND_WRITE>>> during repair (forceFullWrite) after a failed surgical patch', () => {
+  const existing = 'const x = 1;\n'.repeat(60);
+  const patchError =
+    'Surgical <<<SYND_EDIT>>> in "app.js" failed (0 matched). Unmatched SEARCH block: export const getDB = async () => {. Output either exact SEARCH lines or a full <<<SYND_WRITE>>>.';
+
+  // Comportamento di default: su file esistente in modify preferisce la patch chirurgica.
+  const defaultPrompt = buildAgentSingleFilePrompt({
+    userRequest: 'Update app.js',
+    filePath: 'app.js',
+    fileAction: 'modify',
+    fileSummary: 'Fix logic',
+    currentContent: existing,
+    relatedFiles: [{ path: 'app.js', currentContent: existing }],
+    language: 'it',
+  });
+  assert.ok(defaultPrompt.includes('STRONGLY PREFERRED: Output surgical `<<<SYND_EDIT path="app.js">>>`'));
+
+  // Passaggio di riparazione: forceFullWrite deve imporre la riscrittura completa e NON la patch.
+  const repairPrompt = buildAgentSingleFilePrompt({
+    userRequest: 'Update app.js',
+    filePath: 'app.js',
+    fileAction: 'modify',
+    fileSummary: 'Fix logic',
+    currentContent: existing,
+    relatedFiles: [{ path: 'app.js', currentContent: existing }],
+    previousError: patchError,
+    forceFullWrite: true,
+    language: 'it',
+  });
+  assert.ok(repairPrompt.includes('Start IMMEDIATELY with `<<<SYND_WRITE path="app.js">>>`'));
+  assert.ok(!repairPrompt.includes('STRONGLY PREFERRED: Output surgical'));
+  assert.ok(repairPrompt.includes('=== CURRENT SYNTAX / VERIFICATION ERROR TO FIX COMPLETELY ==='));
+  assert.ok(repairPrompt.includes(patchError));
 });
 
 test('selectAgentP2pRoute routes weak local machines to faster shared GPU nodes while keeping strong local Macs local on 4B workers', () => {
@@ -556,6 +592,156 @@ test('validateFrontendProjectIntegrity catches duplicate top-level decls, fake/C
     ['server.js', 'package.json']
   );
   assert.equal(serverIssues.length, 0);
+});
+
+test('validateFrontendProjectIntegrity flags duplicated inline <script> decls and unbalanced <script> tags in a single HTML file', () => {
+  // Regressione: index.html riscritto/appeso più volte produce `let`/`const` duplicati negli <script> inline
+  // (SyntaxError) oppure JavaScript finito fuori dai tag. Va rilevato anche senza file .js separati.
+  const dupInline = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><head></head><body><div id="root"></div>',
+          '<script>',
+          'let residents = [];',
+          'let expensesData = [];',
+          '</script>',
+          '<script>',
+          'let residents = [];',
+          'let expensesData = [];',
+          '</script>',
+          '</body></html>',
+        ].join('\n'),
+      },
+    ],
+    ['index.html']
+  );
+  assert.ok(
+    dupInline.some(
+      (m) =>
+        m.includes('Dichiarazione duplicata allo scope globale degli <script> inline') &&
+        m.includes('residents')
+    )
+  );
+
+  const unbalanced = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><head></head><body><div id="root"></div>',
+          '<script>',
+          'let residents = [];',
+          '</body></html>',
+        ].join('\n'),
+      },
+    ],
+    ['index.html']
+  );
+  assert.ok(unbalanced.some((m) => m.includes('Tag <script> non bilanciati')));
+
+  // Un singolo <script> inline ben formato non deve produrre falsi positivi
+  const clean = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><head></head><body><div id="root"></div>',
+          '<script>',
+          'let residents = [];',
+          'function render() { return residents.length; }',
+          '</script>',
+          '</body></html>',
+        ].join('\n'),
+      },
+    ],
+    ['index.html']
+  );
+  assert.deepEqual(clean, []);
+});
+
+test('validateFrontendProjectIntegrity flags unwired Vite entry, undeclared deps, and missing named exports', () => {
+  const issues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          name: 'prova',
+          type: 'module',
+          scripts: { dev: 'vite', build: 'vite build' },
+          dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1', idb: '^8.0.0' },
+          devDependencies: { vite: '^6.2.0', '@vitejs/plugin-react': '^4.3.4' },
+        }),
+      },
+      {
+        path: 'vite.config.js',
+        content: "import { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [] });",
+      },
+      // index.html statico: NON collega l'entry e non ha il nodo di mount
+      {
+        path: 'index.html',
+        content: '<!DOCTYPE html><html><body><h1>Vecchia pagina statica</h1></body></html>',
+      },
+      {
+        path: 'src/main.jsx',
+        content:
+          "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\nReactDOM.createRoot(document.getElementById('root')).render(<App />);",
+      },
+      { path: 'src/constants.js', content: "export const DB_NAME = 'db';\nexport const STORES = ['a'];\n" },
+      {
+        path: 'src/db.js',
+        content: "import { openDB, DB_NAME, STORES } from './constants.js';\nexport default openDB;\n",
+      },
+      {
+        path: 'src/Layout.jsx',
+        content:
+          "import React from 'react';\nimport { Link } from 'react-router-dom';\nexport default function Layout() { return <Link to='/'>Home</Link>; }",
+      },
+    ],
+    ['package.json', 'vite.config.js', 'index.html', 'src/main.jsx', 'src/constants.js', 'src/db.js', 'src/Layout.jsx']
+  );
+
+  assert.ok(
+    issues.some((m) => m.includes('Progetto con bundler Vite') && m.includes('script type="module"'))
+  );
+  assert.ok(issues.some((m) => m.includes('elemento di mount #root')));
+  assert.ok(issues.some((m) => m.includes('Importa "react-router-dom"')));
+  assert.ok(issues.some((m) => m.includes('Importa { openDB }') && m.includes('non esporta')));
+
+  // Un progetto Vite correttamente collegato non deve produrre falsi positivi
+  const clean = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          dependencies: { react: '^18.3.1', 'react-dom': '^18.3.1', 'react-router-dom': '^6.0.0' },
+          devDependencies: { vite: '^6.2.0' },
+        }),
+      },
+      {
+        path: 'vite.config.js',
+        content: "import { defineConfig } from 'vite';\nexport default defineConfig({});",
+      },
+      {
+        path: 'index.html',
+        content:
+          '<!DOCTYPE html><html><body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>',
+      },
+      {
+        path: 'src/main.jsx',
+        content:
+          "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport Layout from './Layout.jsx';\nReactDOM.createRoot(document.getElementById('root')).render(<Layout />);",
+      },
+      {
+        path: 'src/Layout.jsx',
+        content:
+          "import { Link } from 'react-router-dom';\nexport default function Layout() { return <Link to='/'>Home</Link>; }",
+      },
+    ],
+    ['package.json', 'vite.config.js', 'index.html', 'src/main.jsx', 'src/Layout.jsx']
+  );
+  assert.deepEqual(clean, []);
 });
 
 test('enforceGreenfieldWebAppPlan appends UI files when web app plan only produced backend and validateFrontendProjectIntegrity checks full-stack parity', () => {

@@ -1355,6 +1355,59 @@ function findDuplicateTopLevelJsDeclarations(content: string): string[] {
   return duplicates;
 }
 
+/** Risolve un import relativo (`./x`, `../y`) nelle possibili estensioni/index. */
+function resolveRelativeImportPath(baseDir: string, rawRel: string): string[] {
+  const joinedParts = [...(baseDir ? baseDir.split('/') : []), ...rawRel.split('/')];
+  const resolvedParts: string[] = [];
+  for (const seg of joinedParts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') resolvedParts.pop();
+    else resolvedParts.push(seg);
+  }
+  const resolved = resolvedParts.join('/');
+  return [
+    resolved,
+    `${resolved}.js`,
+    `${resolved}.mjs`,
+    `${resolved}.jsx`,
+    `${resolved}.ts`,
+    `${resolved}.tsx`,
+    `${resolved}/index.js`,
+    `${resolved}/index.jsx`,
+    `${resolved}/index.ts`,
+    `${resolved}/index.tsx`,
+  ];
+}
+
+/** Estrae i nomi esportati a livello top-level (ESM) da un modulo. */
+function collectLocalExports(content: string): {
+  names: Set<string>;
+  hasStar: boolean;
+  hasDefault: boolean;
+} {
+  const names = new Set<string>();
+  let hasStar = false;
+  const hasDefault = /\bexport\s+default\b/.test(content);
+  if (!/\bexport\b/.test(content)) return { names, hasStar, hasDefault };
+  if (/\bexport\s+\*\s*(?:as\s+[A-Za-z_$][\w$]*\s*)?from\b/.test(content)) hasStar = true;
+
+  for (const m of content.matchAll(
+    /\bexport\s+(?:async\s+)?(?:const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*)/g
+  )) {
+    names.add(m[1]);
+  }
+  for (const m of content.matchAll(/\bexport\s*\{([^}]+)\}(?:\s*from\s*['"][^'"]+['"])?/g)) {
+    for (const part of m[1].split(',')) {
+      const seg = part.trim();
+      if (!seg) continue;
+      const alias = seg.split(/\s+as\s+/);
+      const exported = (alias[1] || alias[0]).trim().replace(/^type\s+/, '');
+      if (/^[A-Za-z_$][\w$]*$/.test(exported)) names.add(exported);
+    }
+  }
+  return { names, hasStar, hasDefault };
+}
+
 /**
  * Verifica statica cross-file per app web/frontend generate dall'Agente:
  * rileva asset HTML mancanti, ID DOM inesistenti, dichiarazioni duplicate, URL non esistenti/CORS-blocked e script duplicati.
@@ -1433,6 +1486,39 @@ export function validateFrontendProjectIntegrity(
         `[${html.path}] Script applicativo "${standaloneAppJs.path}" presente nel progetto ma non collegato con <script src="./${standaloneAppJs.path}"></script>.`
       );
     }
+
+    // Script inline: un file riscritto/appeso più volte produce `let`/`const` duplicati o tag <script> sbilanciati
+    // (codice fuori dai tag). Sono errori strutturali che rompono l'esecuzione e vanno rilevati anche in un singolo HTML.
+    const inlineScriptBodies: string[] = [];
+    for (const m of html.content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+      const attrs = m[1] || '';
+      if (/\bsrc\s*=/i.test(attrs)) continue;
+      if (
+        /\btype\s*=\s*["']?(?:module|application\/(?:json|ld\+json)|text\/(?:template|x-template|html))\b/i.test(
+          attrs
+        )
+      ) {
+        continue;
+      }
+      inlineScriptBodies.push(m[2] || '');
+    }
+    if (inlineScriptBodies.length > 0) {
+      const dupInline = findDuplicateTopLevelJsDeclarations(inlineScriptBodies.join('\n'));
+      if (dupInline.length > 0) {
+        issues.push(
+          `[${html.path}] Dichiarazione duplicata allo scope globale degli <script> inline (${dupInline
+            .slice(0, 3)
+            .join(', ')}) — causerebbe SyntaxError: il file sembra riscritto/appeso più volte, rimuovi i blocchi duplicati.`
+        );
+      }
+    }
+    const openScriptTags = (html.content.match(/<script\b/gi) || []).length;
+    const closeScriptTags = (html.content.match(/<\/script\s*>/gi) || []).length;
+    if (openScriptTags !== closeScriptTags) {
+      issues.push(
+        `[${html.path}] Tag <script> non bilanciati (${openScriptTags} aperti vs ${closeScriptTags} chiusi): del JavaScript è finito fuori dai tag <script> ed è ignorato dal browser.`
+      );
+    }
   }
 
   for (const js of scriptFiles) {
@@ -1509,6 +1595,45 @@ export function validateFrontendProjectIntegrity(
       if (!candidates.some((c) => pathSet.has(c))) {
         issues.push(
           `[${js.path}] Import locale inesistente: "${rawRel}" (modulo assente nel progetto).`
+        );
+      }
+    }
+
+    // Named export inesistente: `import { x } from './mod'` dove './mod' non esporta `x`
+    // (errore frequente: simbolo importato dal modulo sbagliato, es. openDB da constants.js invece di 'idb').
+    for (const im of js.content.matchAll(
+      /^\s*import\s+([^'"]+?)\s+from\s+['"](\.\.?\/[^'"]+)['"]/gm
+    )) {
+      const clause = im[1];
+      if (/^\s*type\b/.test(clause)) continue;
+      const brace = clause.match(/\{([^}]*)\}/);
+      if (!brace) continue;
+      const spec = im[2].split('?')[0];
+      const targetPath = resolveRelativeImportPath(baseDir, spec).find((c) =>
+        files.some((f) => f.path === c)
+      );
+      if (!targetPath || !/\.(?:js|mjs|jsx|ts|tsx)$/i.test(targetPath)) continue;
+      const targetFile = files.find((f) => f.path === targetPath);
+      if (!targetFile) continue;
+      const knownExports = collectLocalExports(targetFile.content);
+      if (knownExports.hasStar || (knownExports.names.size === 0 && !knownExports.hasDefault)) {
+        continue;
+      }
+      const importedNames: string[] = [];
+      for (const part of brace[1].split(',')) {
+        let seg = part.trim();
+        if (!seg || /^type\s+/.test(seg)) continue;
+        seg = seg.replace(/\s+as\s+[A-Za-z_$][\w$]*\s*$/, '').trim();
+        if (/^[A-Za-z_$][\w$]*$/.test(seg)) importedNames.push(seg);
+      }
+      const missing = importedNames.filter(
+        (n) => n !== 'default' && !knownExports.names.has(n)
+      );
+      if (missing.length > 0) {
+        issues.push(
+          `[${js.path}] Importa { ${missing.join(', ')} } da "${spec}" ma il modulo non esporta ${
+            missing.length === 1 ? 'questo simbolo' : 'questi simboli'
+          }: verifica il nome dell'export o l'origine dell'import.`
         );
       }
     }
@@ -1942,6 +2067,95 @@ export function validateFrontendProjectIntegrity(
           if (!matchedRoute) {
             issues.push(
               `[${js.path}] Chiama endpoint "${calledRoute}" non definito nei file backend (${backendServerFiles.map((b) => b.path).join(', ')}).`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Entry wiring del bundler (Vite): l'HTML di root DEVE collegare il JS/TS entry con
+  // <script type="module"> e contenere il nodo di mount, altrimenti il bundler serve un HTML
+  // statico e l'app (React/Vue) non viene mai montata.
+  const pkgFile = files.find((f) => /(?:^|\/)package\.json$/i.test(f.path));
+  const usesBundler =
+    pathSet.has('vite.config.js') ||
+    pathSet.has('vite.config.ts') ||
+    pathSet.has('vite.config.mjs') ||
+    (pkgFile ? /["']vite["']\s*:/.test(pkgFile.content) : false);
+  if (usesBundler) {
+    const rootHtml = htmlFiles.find((h) => /(?:^|\/)index\.html$/i.test(h.path));
+    const mountEntry = files.find((f) =>
+      /(?:^|\/)(?:src\/)?main\.(?:jsx|tsx|js|ts|mjs)$/i.test(f.path)
+    );
+    if (rootHtml && mountEntry) {
+      if (!/<script\b[^>]*\btype\s*=\s*["']module["']/i.test(rootHtml.content)) {
+        issues.push(
+          `[${rootHtml.path}] Progetto con bundler Vite ma l'HTML non carica il bundle: manca <script type="module" src="/${mountEntry.path}"></script>; il bundler servirà l'HTML statico e l'app non verrà montata.`
+        );
+      }
+      const mountIdMatch = mountEntry.content.match(
+        /getElementById\(\s*["']([A-Za-z0-9_-]+)["']\s*\)/
+      );
+      if (
+        mountIdMatch &&
+        !new RegExp(`\\bid=["']${mountIdMatch[1]}["']`).test(rootHtml.content)
+      ) {
+        issues.push(
+          `[${rootHtml.path}] Manca l'elemento di mount #${mountIdMatch[1]} richiesto da ${mountEntry.path}: aggiungi <div id="${mountIdMatch[1]}"></div> dove montare l'app.`
+        );
+      }
+    }
+  }
+
+  // Dipendenze non dichiarate: un import bare (`import x from 'pkg'`) assente da package.json
+  // fa fallire il build/runtime ("Cannot find module").
+  if (pkgFile) {
+    const declaredDeps = new Set<string>();
+    try {
+      const pkg = JSON.parse(pkgFile.content) as Record<string, unknown>;
+      for (const key of [
+        'dependencies',
+        'devDependencies',
+        'peerDependencies',
+        'optionalDependencies',
+      ]) {
+        const deps = pkg[key];
+        if (deps && typeof deps === 'object') {
+          for (const dep of Object.keys(deps as Record<string, unknown>)) declaredDeps.add(dep);
+        }
+      }
+    } catch {
+      // package.json non valido: altri controlli lo segnalano
+    }
+    if (declaredDeps.size > 0) {
+      for (const js of scriptFiles) {
+        for (const im of js.content.matchAll(
+          /^\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gm
+        )) {
+          const spec = im[1];
+          if (
+            spec.startsWith('.') ||
+            spec.startsWith('/') ||
+            spec.startsWith('@/') ||
+            spec.startsWith('~') ||
+            spec.startsWith('node:')
+          ) {
+            continue;
+          }
+          if (
+            /^(?:fs|path|os|url|http|https|crypto|child_process|events|stream|util|zlib|net|tls|querystring|assert|buffer|process|readline|worker_threads|timers|dns|dgram)(?:\/.*)?$/.test(
+              spec
+            )
+          ) {
+            continue;
+          }
+          const depName = spec.startsWith('@')
+            ? spec.split('/').slice(0, 2).join('/')
+            : spec.split('/')[0];
+          if (depName && !declaredDeps.has(depName)) {
+            issues.push(
+              `[${js.path}] Importa "${depName}" ma non è dichiarato in package.json: aggiungilo alle dependencies/devDependencies o rimuovi l'import (causerebbe "Cannot find module").`
             );
           }
         }

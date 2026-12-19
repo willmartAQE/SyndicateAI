@@ -731,8 +731,9 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
     complexityScore >= 2 &&
     noul.multiStepSwarm >= ACTION_THRESHOLDS.multiStepSwarm;
 
+  // L'incertezza del classificatore NON sospende l'auto-esecuzione: unico guardrail è la
+  // reale pericolosità/distruttività del piano. Evita il falso blocco "Protezione Pre-Router".
   const allowAutoExecution =
-    !isUncertain &&
     noul.destructiveOrBulkAction < ACTION_THRESHOLDS.destructiveOrBulkAction;
 
   const samplingProfile = resolveTaskSamplingProfile({

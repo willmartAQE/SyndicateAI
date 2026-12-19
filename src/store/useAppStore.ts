@@ -5667,7 +5667,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? investigationNotesList.join('\n\n---\n\n').slice(-6_000)
                 : undefined,
             previousError: passErrorContext,
-            forceFullWrite: (curTarget?.currentContent?.length || 0) <= 6000,
+            // In un passaggio di riparazione (passErrorContext valorizzato, es. patch chirurgica
+            // fallita con 0 match) forziamo la riscrittura completa: un SEARCH non allineato non
+            // può essere recuperato con un'altra patch, quindi il modello deve emettere <<<SYND_WRITE>>>.
+            forceFullWrite: Boolean(passErrorContext),
             language,
           });
           const numCtx = Math.min(
@@ -7061,7 +7064,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       relatedFiles: targetFiles,
                       externalContext: plan.externalContext,
                       previousError: combinedAuditErr,
-                      forceFullWrite: (brokenTarget?.currentContent?.length || 0) <= 6000,
+                      forceFullWrite: false,
                       language,
                     });
                     const auditFixRaw = await runExecutionModel({
