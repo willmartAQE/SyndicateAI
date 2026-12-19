@@ -97,12 +97,12 @@ Fondamenta dell'extension host. Cronologia (alias "affondi 2.x"):
 
 - [x] **3.6 — Allineamento identità dell'estensione alla repo ufficiale** — l'estensione adotta ora l'identità di **Syndicate AI** (`willmartAQE/SyndicateAI`): versione portata a **0.1.61** (allineata all'app Tauri `synd-ai`) in [`extension/package.json`](../../extension/package.json) + [`extension/package-lock.json`](../../extension/package-lock.json) e in [`core/Cargo.toml`](../../core/Cargo.toml) (così il sidecar riporta la stessa versione via `get_core_version`). Completati i **metadati di pubblicazione**: `icon` (`icon.png`, copiata da `src-tauri/icons/icon.png` e sbloccata in [`.vscodeignore`](../../extension/.vscodeignore)), `homepage`, `bugs`, `repository` (con `directory: extension`). La **`LICENSE`** (PolyForm-Noncommercial-1.0.0) è ora inclusa nel `.vsix` ([`extension/LICENSE`](../../extension/LICENSE) + `!LICENSE` in `.vscodeignore`), eliminando il warning di `vsce`; aggiunto anche un **`README`** di pubblicazione ([`extension/README.md`](../../extension/README.md) + `!README.md` in `.vscodeignore`). Rimosso l'artefatto obsoleto `syndicate-0.0.1-darwin-x64.vsix`. Verificato: `npm run package` → **`.vsix` `syndicate-0.1.61-darwin-x64.vsix` (38 file, ≈4.4 MB)** contenente `LICENSE.txt` [4.46 KB], `readme.md`, `icon.png` [103.45 KB], `bin/syndicate-core` (7.16 MB), `out/**` (31 file); nessun warning `vsce`.
 
-**Da fare (affondi 3.x successivi):**
-- [x] **Commit + PR del re-platforming** — branch `feat/vscode-sidecar-replatform`, commit `6347a6a` (113 file, +33.750/−15.268), **PR [#2](https://github.com/willmartAQE/SyndicateAI/pull/2) → `main`** (in attesa di merge). Escluso l'artefatto di tooling `.trae-html-share-packages/`.
-- **Merge della PR #2** su `main` (dopo il merge `extension/` è visibile pubblicamente → evidenza per il claim del namespace).
-- **Claim del namespace `syndicate-ai` su Open VSX** — issue Eclipse. Profilo attuale: GitHub `willmartAQE`, **nessun** publisher VS Code Marketplace, **nessun** dominio → ricade in **Option 4 (All Other Cases)**; per la via rapida **Option 1** serve prima pubblicare su VS Code Marketplace (sotto).
-- **VS Code Marketplace** — creare il publisher `syndicate-ai` + `vsce publish` con PAT Azure DevOps (abilita Option 1 e dà presenza su VS Code "liscio"). Nessuna pubblicazione finché non si fornisce il PAT.
-- **Abilitare la pubblicazione reale su Open VSX**: impostare il secret `OVSX_PAT` nel repo. Da fare solo su conferma esplicita dell'utente. Vedi spec §8.
+**Stato pubblicazione (Fase 3.x — aggiornato 2026-12-19):**
+- [x] **Re-platforming su `main`** — branch `feat/vscode-sidecar-replatform`, commit `6347a6a` (113 file, +33.750/−15.268), **PR [#2](https://github.com/willmartAQE/SyndicateAI/pull/2) merged**. Escluso l'artefatto di tooling `.trae-html-share-packages/`.
+- [x] **VS Code Marketplace** — publisher `syndicate-ai` creato; estensione **`syndicate-ai.syndicate` v0.1.61** pubblicata (target `darwin-x64`, stato *Public*): <https://marketplace.visualstudio.com/items?itemName=syndicate-ai.syndicate>.
+- [~] **Altri target Marketplace** — `darwin-x64` ✔; restano **win32-x64, win32-arm64, linux-x64, linux-arm64** (build via CI `workflow_dispatch`, poi upload UI o `vsce publish`).
+- [x] **Claim namespace Open VSX `syndicate-ai`** — issue Eclipse inviata con **Option 1** (publisher Marketplace `syndicate-ai` + repo `willmartAQE/SyndicateAI`, stesso account); **in attesa di approvazione manuale**.
+- **Dopo l'approvazione Open VSX**: impostare il secret `OVSX_PAT` e pubblicare (CLI `ovsx publish` o tag `v*` via CI). Vedi spec §8.
 
 ---
 
