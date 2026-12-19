@@ -5605,6 +5605,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               changedAny = true;
               succeededOut.add(cascadeAct.path);
               summaryLines.push(`✅ \`write_file(${cascadeAct.path})\``);
+              // Aggiorna subito l'albero progetto così i file appaiono live (non solo al commit).
+              void get().refreshAgentProjectTree();
             } else {
               failedOut.push({
                 path: pf.path,
@@ -5630,6 +5632,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 changedAny = true;
                 succeededOut.add(cascadeAct.path);
                 summaryLines.push(`✂️ \`edit_file(${cascadeAct.path})\``);
+                void get().refreshAgentProjectTree();
               }
             } else {
               patchErrorThisPass = patchRes.error;
@@ -6579,17 +6582,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   }
                 }
                 if (iss.includes('manca il frontend UI')) {
-                  for (const [uiPath, uiSummary] of [
-                    ['index.html', 'Entry-point HTML principale servito dal backend'],
-                    ['styles.css', 'Foglio di stile responsive completo'],
-                    ['app.js', 'Logica client collegata alle rotte /api/... del backend'],
-                  ] as const) {
-                    if (!plannedWriteTargets.some((pf) => pf.path === uiPath)) {
-                      plannedWriteTargets.push({
-                        path: uiPath,
-                        action: 'create',
-                        summary: uiSummary,
-                      });
+                  // Remediation architecture-aware: NON forzare un frontend vanilla
+                  // (index.html/app.js/styles.css "serviti dal backend") quando il piano è già
+                  // React/Vue/Vite, altrimenti si mescolano due architetture e l'entry-point resta
+                  // incoerente (es. index.html React + app.js vanilla). In quel caso si lascia che
+                  // l'agente generi l'entry coerente con lo stack richiesto.
+                  const isComponentUiPlan =
+                    plannedWriteTargets.some((pf) => /\.(?:jsx|tsx|vue)$/i.test(pf.path)) ||
+                    plannedWriteTargets.some((pf) => /(?:^|\/)vite\.config\.[^/]+$/i.test(pf.path)) ||
+                    targetFiles.some((tf) => /\.(?:jsx|tsx|vue)$/i.test(tf.path)) ||
+                    allTreeFiles.some((p) => /\.(?:jsx|tsx|vue)$/i.test(p));
+                  if (!isComponentUiPlan) {
+                    for (const [uiPath, uiSummary] of [
+                      ['index.html', 'Entry-point HTML principale'],
+                      ['styles.css', 'Foglio di stile responsive completo'],
+                      ['app.js', "Logica client dell'applicazione"],
+                    ] as const) {
+                      if (!plannedWriteTargets.some((pf) => pf.path === uiPath)) {
+                        plannedWriteTargets.push({
+                          path: uiPath,
+                          action: 'create',
+                          summary: uiSummary,
+                        });
+                      }
                     }
                   }
                 }

@@ -744,6 +744,50 @@ test('validateFrontendProjectIntegrity flags unwired Vite entry, undeclared deps
   assert.deepEqual(clean, []);
 });
 
+test('findDuplicateTopLevelJsDeclarations flags duplicated function/async-function declarations and the missing-UI issue stays architecture-neutral', () => {
+  // 3.11 — una `function`/`async function` duplicata allo scope principale è un SyntaxError
+  // ("Identifier already declared") che il check deve intercettare (prima copriva solo const/let/class).
+  const dupFn = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'db.js',
+        content: [
+          'export async function getTotalSpeseMese(anno, mese) { return 0; }',
+          'export function foo() { return 1; }',
+          'export async function getTotalSpeseMese(anno, mese) { return 1; }',
+        ].join('\n'),
+      },
+    ],
+    ['db.js']
+  );
+  assert.ok(dupFn.some((m) => m.includes('Dichiarazione duplicata allo scope principale') && m.includes('getTotalSpeseMese')));
+
+  // Nessun falso positivo: funzioni distinte non vengono segnalate
+  const cleanFns = validateFrontendProjectIntegrity(
+    [{ path: 'db.js', content: 'export function foo() { return 1; }\nexport function bar() { return 2; }' }],
+    ['db.js']
+  );
+  assert.ok(!cleanFns.some((m) => m.includes('Dichiarazione duplicata')));
+
+  // 3.12 — il messaggio di frontend mancante non deve più prescrivere un'architettura vanilla
+  // "servita dal backend"
+  const missingUi = validateFrontendProjectIntegrity(
+    [{ path: 'server.py', content: 'x = 1\n' }],
+    ['server.py'],
+    { requireWebUi: true }
+  );
+  assert.ok(missingUi.some((m) => m.includes('manca il frontend UI')));
+  assert.ok(!missingUi.some((m) => m.includes('serviti dal backend')));
+
+  // Con una UI a componenti già presente, l'avviso di frontend mancante non deve scattare
+  const withComponentUi = validateFrontendProjectIntegrity(
+    [{ path: 'src/App.jsx', content: 'export default function App() { return null; }' }],
+    ['src/App.jsx'],
+    { requireWebUi: true }
+  );
+  assert.ok(!withComponentUi.some((m) => m.includes('manca il frontend UI')));
+});
+
 test('enforceGreenfieldWebAppPlan appends UI files when web app plan only produced backend and validateFrontendProjectIntegrity checks full-stack parity', () => {
   const backendOnlyPlan = {
     explanation: 'Backend Python per dati live.',

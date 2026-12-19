@@ -1249,7 +1249,9 @@ function findDuplicateTopLevelJsDeclarations(content: string): string[] {
   const checkStatementLine = (rawLine: string, lineNo: number) => {
     if (braceDepth !== 0 || parenDepth !== 0) return;
     const trimmed = rawLine.trim();
-    const match = trimmed.match(/^(?:export\s+)?(?:const|let|class)\s+([A-Za-z_$][\w$]*)\b/);
+    const match = trimmed.match(
+      /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|class|function\*?)\s+([A-Za-z_$][\w$]*)\b/
+    );
     if (!match) return;
     const ident = match[1];
     if (seen.has(ident)) {
@@ -1915,7 +1917,7 @@ export function validateFrontendProjectIntegrity(
   }
   if (options.requireWebUi && htmlFiles.length === 0 && !hasReactOrVueUi) {
     issues.push(
-      '[index.html] Il task richiede una web app completa ma manca il frontend UI (.html/.css/.js). Genera index.html, styles.css e app.js serviti dal backend.'
+      "[index.html] Il task richiede una web app completa ma manca il frontend UI. Genera l'entry-point e il frontend coerenti con lo stack richiesto dal task (per Vite/React: index.html con <script type=\"module\"> e i componenti del progetto); non introdurre un'architettura diversa da quella richiesta."
     );
   }
 
