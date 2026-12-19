@@ -83,7 +83,14 @@ const NPX = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 function run(command, argv, cwd) {
   const shown = path.relative(repoRoot, cwd) || '.';
   console.log(`\n$ ${command} ${argv.join(' ')}   (cwd: ${shown})`);
-  const result = spawnSync(command, argv, { cwd, stdio: 'inherit', env: process.env });
+  // Su Windows gli shim `npm.cmd`/`npx.cmd` richiedono una shell: da Node 24
+  // `spawnSync` di un `.cmd` senza `shell: true` fallisce (status null).
+  const result = spawnSync(command, argv, {
+    cwd,
+    stdio: 'inherit',
+    env: process.env,
+    shell: process.platform === 'win32',
+  });
   if (result.status !== 0) {
     console.error(`\nComando fallito (exit ${result.status ?? 'n/d'}): ${command}`);
     process.exit(result.status ?? 1);
