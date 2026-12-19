@@ -11,7 +11,8 @@ name: Build Extension VSIX
 #
 # Cross-arch: `darwin-x64` è costruito sul runner macOS arm64 e `win32-arm64` su
 # quello Windows x64 via `rustup target add`; `linux-arm64` usa `cross` (Docker),
-# perché il core dipende da `native-tls`→OpenSSL su Linux.
+# che fornisce il toolchain/linker per la target arch (il core usa `rustls`, quindi
+# non serve OpenSSL di sistema).
 #
 # Pubblicazione: il job `publish` gira **solo** su tag `v*` e **solo** se il secret
 # `OVSX_PAT` è impostato (altrimenti salta con un avviso, senza fail). Ogni `.vsix`

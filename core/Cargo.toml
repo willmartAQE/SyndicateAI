@@ -18,7 +18,18 @@ path = "src/main.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "time", "io-util", "macros", "process"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+# Backend TLS `rustls` (puro Rust, con root bundle webpki): evita la dipendenza
+# da OpenSSL di sistema (`native-tls` → `openssl-sys`), che rende fragili le
+# build cross (es. `linux-arm64`) e aggiunge una dipendenza a runtime al
+# sidecar impacchettato.
+reqwest = { version = "0.12", default-features = false, features = [
+  "json",
+  "stream",
+  "http2",
+  "charset",
+  "macos-system-configuration",
+  "rustls-tls",
+] }
 futures-util = "0.3"
 sha2 = "0.10"
 sysinfo = "0.32"
