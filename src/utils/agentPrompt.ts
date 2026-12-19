@@ -182,7 +182,7 @@ export function buildAgentSystemPrompt(
 const DOC_BOOK_INTENT_RE =
   /\b(libro|book|manuale|manual|capitolo|capitoli|chapter|chapters|scaletta|indice|outline|ebook|romanzo|articolo|tesi|saggio|guida|pdf)\b/i;
 export const WEB_UI_INTENT_RE =
-  /\b(html|css|sito\s*web|website|webpage|web\s*app|webapp|app\s*web|pagina\s*web|dashboard|interfaccia\s*web|frontend|react|vue|tailwind|browser|dom|landing)\b/i;
+  /\b(html|css|sito\s*web|website|webpage|web\s*app(?:lication)?|webapp|app\s*web|pagina\s*web|dashboard|interfaccia\s*web|frontend|react|next\.?js|vue|tailwind|browser|dom|landing)\b/i;
 
 export type RequestedTechStack = 'php' | 'python' | 'typescript' | 'node' | 'rust' | 'go' | null;
 
@@ -194,6 +194,8 @@ const EXPLICIT_RUST_RE = /\b(?:rust|cargo|tauri|actix|axum|rocket|\.rs)\b/i;
 const EXPLICIT_GO_RE = /\b(?:golang|go\s+mod|gin|fiber|echo\s+server|\.go)\b/i;
 const EXPLICIT_BACKEND_NEED_RE =
   /\b(?:database|sqlite|postgres(?:ql)?|mysql|mariadb|mongodb|redis|api\s*server|backend|scraping|websocket|cron|auth(?:entication)?|autenticazione)\b/i;
+const EXPLICIT_LIVE_EXTERNAL_DATA_RE =
+  /\b(?:dati\s+reali|real[- ]?time\s+data|live\s+(?:data|feed|feeds|quotes?|prices?|api)|yahoo\s+finance|yfinance|api\s+reali|external\s+api|fetch\s+(?:real|live)|scraper|crawler|rss\s+feed)\b/i;
 
 function stripExternalContextForDetection(text: string): string {
   const idx = text.search(/\n===\s*(?:CONTESTO WEB|EXTERNAL WEB)\b/i);
@@ -211,13 +213,18 @@ export function detectRequestedTechStack(userRequest: string): RequestedTechStac
   return null;
 }
 
+export function needsServerBackend(userRequest: string): boolean {
+  const cleanReq = stripExternalContextForDetection(userRequest);
+  return EXPLICIT_BACKEND_NEED_RE.test(cleanReq) || EXPLICIT_LIVE_EXTERNAL_DATA_RE.test(cleanReq);
+}
+
 export function isGreenfieldWebAppRequest(
   userRequest: string,
   projectPaths: string[]
 ): boolean {
   const cleanReq = stripExternalContextForDetection(userRequest);
   if (!WEB_UI_INTENT_RE.test(cleanReq)) return false;
-  if (detectRequestedTechStack(cleanReq) !== null || EXPLICIT_BACKEND_NEED_RE.test(cleanReq)) {
+  if (detectRequestedTechStack(cleanReq) !== null || needsServerBackend(cleanReq)) {
     return false;
   }
   const meaningful = projectPaths.filter((p) => {
@@ -350,26 +357,144 @@ function pickPromptExamplePaths(
       cmdExample: 'go build ./...',
     };
   }
+  const runtimes = extractRuntimesLine(context.promptContext) || '';
+  if (needsServerBackend(userRequest)) {
+    if (/\bnode\b/i.test(runtimes) && !/\bpython3?\b/i.test(runtimes)) {
+      return {
+        isDocTask: false,
+        isGreenfieldWebApp: false,
+        examplePath: 'server.js',
+        readExamplePath: 'package.json',
+        mkdirExamplePath: 'src',
+        cmdExample: 'node --check server.js',
+      };
+    }
+    if (/\bphp\b/i.test(runtimes) && !/\bpython3?\b/i.test(runtimes)) {
+      return {
+        isDocTask: false,
+        isGreenfieldWebApp: false,
+        examplePath: 'index.php',
+        readExamplePath: 'composer.json',
+        mkdirExamplePath: 'src',
+        cmdExample: 'php -l index.php',
+      };
+    }
+    return {
+      isDocTask: false,
+      isGreenfieldWebApp: false,
+      examplePath: 'server.py',
+      readExamplePath: 'server.py',
+      mkdirExamplePath: 'src',
+      cmdExample: 'python3 -m py_compile server.py',
+    };
+  }
   const firstReal =
     context.mainFiles.find((f) => f.path && f.path !== 'package.json')?.path ||
     context.mainFiles[0]?.path ||
-    'src/main.ts';
+    (/\bpython3?\b/i.test(runtimes) && WEB_UI_INTENT_RE.test(userRequest)
+      ? 'server.py'
+      : WEB_UI_INTENT_RE.test(userRequest)
+        ? 'index.html'
+        : 'src/index.ts');
   return {
     isDocTask: false,
     isGreenfieldWebApp: false,
     examplePath: firstReal,
     readExamplePath: firstReal,
-    mkdirExamplePath: 'src/utils',
-    cmdExample: 'npm test',
+    mkdirExamplePath: WEB_UI_INTENT_RE.test(userRequest) ? 'assets' : 'src/utils',
+    cmdExample: /\.py$/i.test(firstReal) ? `python3 -m py_compile ${firstReal}` : 'npm test',
   };
+}
+
+export function extractRuntimesLine(promptContext: string | undefined): string | undefined {
+  if (!promptContext) return undefined;
+  return promptContext
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^Available runtimes:/i.test(line));
+}
+
+const PREPLAN_STOPWORDS = new Set([
+  'crea', 'genera', 'fai', 'costruisci', 'scrivi', 'modifica', 'aggiorna', 'risolvi',
+  'sistema', 'aggiungi', 'rimuovi', 'mostra', 'analizza', 'questa', 'questo', 'quello',
+  'come', 'dove', 'perche', 'voglio', 'vorrei', 'che', 'con', 'per', 'una', 'uno',
+  'del', 'della', 'dello', 'dei', 'degli', 'delle', 'nel', 'nella', 'sulla', 'sul',
+  'make', 'create', 'build', 'write', 'update', 'modify', 'fix', 'solve', 'add',
+  'remove', 'with', 'from', 'that', 'this', 'into', 'using', 'please', 'should',
+  'web', 'app', 'file', 'files', 'code', 'project', 'progetto',
+]);
+
+/**
+ * Estrae fino a 4 keyword tecniche significative dalla richiesta per l'esplorazione pre-piano stile Antigravity.
+ */
+export function extractSearchKeywordsForPrePlan(userRequest: string): string[] {
+  const clean = stripExternalContextForDetection(userRequest)
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^\w.\-/]+/g, ' ');
+  const out: string[] = [];
+  for (const tok of clean.split(/\s+/)) {
+    const t = tok.trim();
+    const lower = t.toLowerCase();
+    if (lower.length < 3 || PREPLAN_STOPWORDS.has(lower)) continue;
+    if (/^\d+$/.test(lower)) continue;
+    if (!out.includes(t)) {
+      out.push(t);
+    }
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/**
+ * Rileva richieste autenticamente troppo generiche/ambigue su repo esistenti prima di pianificare modifiche cieche.
+ */
+export function detectAmbiguousAgentRequest(
+  userRequest: string,
+  fileCount: number,
+  language: Language
+): { question: string; options: string[] } | null {
+  const trimmed = stripExternalContextForDetection(userRequest).trim();
+  if (!trimmed || fileCount < 2) return null;
+  if (trimmed.length > 55) return null;
+  if (
+    /@[a-z0-9_./-]+/i.test(trimmed) ||
+    /https?:\/\//i.test(trimmed) ||
+    /\.[a-z]{1,4}\b/i.test(trimmed) ||
+    /\b(?:error|errore|bug|syntaxerror|typeerror|exit\s+1|test|pdf|build|commit)\b/i.test(trimmed)
+  ) {
+    return null;
+  }
+  const vagueMatch = /^(?:migliora|sistema|pulisci|aggiorna|ottimizza|rifai|completa|continua\s+il\s+progetto|improve|clean\s*up|refactor|fix\s+it|update\s+project)(?:\s+(?:tutto|il\s+progetto|il\s+codice|questo|everything|this|all|code))?[.!?]*$/i.test(
+    trimmed
+  );
+  if (!vagueMatch) return null;
+  return language === 'en'
+    ? {
+        question: 'Which part of the project should I focus on?',
+        options: [
+          'Fix bugs & add automated tests across existing files',
+          'Refactor UI/UX layout & visual styling cleanly',
+          'Inspect project first and propose a concise audit',
+        ],
+      }
+    : {
+        question: 'Su quale aspetto del progetto vuoi che mi concentri?',
+        options: [
+          'Correggi bug, errori runtime e aggiungi test sui file esistenti',
+          'Migliora layout UI/UX, grafica e interattività',
+          'Analizza prima il progetto in sola lettura e proponi un piano',
+        ],
+      };
 }
 
 /**
  * Riduce la sezione `mainFiles` a max 4 file / 4.000 caratteri quando il blocco RAG fornisce chunk mirati.
  */
 export function compressPromptContextForRag(context: ProjectContextPayload): string {
+  const runtimesLine = extractRuntimesLine(context.promptContext);
   const parts: string[] = [
     `Project structure (${context.fileCount} files, ${context.totalLines} lines):`,
+    ...(runtimesLine ? [runtimesLine.trim()] : []),
     context.treeText,
   ];
   if (context.recentCommits.length > 0) {
@@ -442,6 +567,12 @@ export function buildAgentPlanPrompt(
   const hasRag = ragContext.trim().length > 0;
   const projectContextBlock = hasRag ? compressPromptContextForRag(context) : context.promptContext;
 
+  const fullStackBackendPath = /\.(?:py|php|go|rs|ts|tsx)$|(?:server|backend|api)\.[jt]s$/i.test(
+    examplePath
+  )
+    ? examplePath
+    : 'server.py';
+
   return [
     `USER REQUEST: ${userRequest}`,
     historyBlock,
@@ -469,42 +600,45 @@ export function buildAgentPlanPrompt(
           'List no individual chapters as write targets for this assembly request. The script must handle Markdown files and PDF-library errors explicitly, without silently reporting success when no PDF was created.',
         ]
       : []),
-    ...(isGreenfieldWebApp
+    ...(!isDocTask
       ? [
-          '',
-          '=== CLIENT-SIDE WEB APP NOTE ===',
-          'On an empty directory for a standalone browser app (e.g. `index.html`, `styles.css`, `app.js`), prefer clean modular frontend files; if the task actually benefits from a backend API, live scraping, or server persistence, you may autonomously choose an available runtime from `Available runtimes` (Python, Node.js, PHP, TypeScript).',
-        ]
-      : [
           '',
           '=== AUTONOMOUS ARCHITECTURAL REASONING (BEFORE CHOOSING FILES) ===',
           'The user does NOT need to specify languages, libraries, or architecture. Decide autonomously like a Principal Engineer:',
-          '1. Analyze the goal & environment: check `Available runtimes` in context and decide whether the task needs a backend/API/DB/computation (e.g. Python, Node/TypeScript, PHP, Rust, Go), a standalone browser app (`index.html`, `styles.css`, `app.js`), or structured Markdown (`outline.md`, `chapters/*.md`).',
-          '2. Honor explicit constraints when given (requested languages, live/real APIs vs local data, depth, format), and pick finite verification commands that work on `Available runtimes` (never blocking dev servers like `uvicorn`, `flask run`, `php -S`, or `npm start`).',
-          '3. Design a cohesive multi-file structure with clear responsibilities rather than dumping everything into one stub file.',
-        ]),
+          '1. Analyze the goal & environment: check `Available runtimes` in context and choose either a full-stack architecture (backend server `server.py`/`server.js`/`index.php` + UI files `index.html`, `styles.css`, `app.js`) OR standalone client files (`index.html`, `styles.css`, `app.js`). Whenever a web app/UI is requested on an empty directory, NEVER plan ONLY backend files (`requirements.txt` + `server.py`) without frontend UI files (`index.html`, `styles.css`, `app.js`), and NEVER add duplicate backend languages (e.g. `src/main.ts` beside `server.py`).',
+          '2. Zero-install runtime & CORS rule: browser `fetch()` CANNOT call CORS-restricted external sites directly. If `Available runtimes` shows `python3 ... (stdlib only)` (no `flask`/`yfinance` installed), prefer a zero-dependency Python stdlib `http.server` (`ThreadingHTTPServer` + `SimpleHTTPRequestHandler`) + `urllib.request` + `json` backend serving `/` (`index.html`, `styles.css`, `app.js`) and `/api/...` routes so it runs immediately without `ModuleNotFoundError`. Never pin old 2021-2022 packages (`Flask==2.2.2`, `numpy==1.21.5`, `yahoo_fin`).',
+          '3. Architecture & UX depth (CRITICAL when external repo/reference URL is given): inspect the fetched repo README & `Visual modules / views showcased` in context. NEVER plan 10-20 empty static `<section>` stubs in `index.html`; instead specify ONE cohesive Workspace Shell in `index.html` with 6-10 clear module tabs (`data-tab="..."`), top search/filter toolbar (`<input>`, `<select>`, `<button>`), `#kpi` strip, `<canvas id="mainChart">`, `#dataTable`, and `<aside id="inspectorPanel">` populated via a unified `VIEWS` dictionary in `app.js`, using concrete dark/terminal or app CSS tokens (never plain `#007bff` light pages). Pick only finite verification commands.',
+        ]
+      : []),
     '',
     '=== REQUIRED OUTPUT FORMAT (PLAN PHASE — FAST STRICT JSON ONLY) ===',
     `Output ONLY ONE valid \`\`\`json ... \`\`\` block (NO intro text, NO markdown headings, NO prose outside JSON, NO code yet).`,
     `Set "explanation" in ${replyLang} to ONE short sentence stating ONLY what will be changed (do NOT describe implementation details).`,
-    'Include in "files" ONLY the minimal target file(s) that strictly need to be created or modified for this request — NEVER list read-only reference files.',
+    'Include in "files" ONLY the target file(s) that need to be created or modified — NEVER duplicate a path and NEVER assign backend server logic to `index.html`. Write concrete feature/route/UI summaries specific to USER REQUEST + fetched README modules (do NOT copy angle-bracket placeholders verbatim).',
     'NEVER put ".git" or duplicate entries in "files", and NEVER put "git add"/"git commit" in "commands". Only valid JSON matching this schema:',
     '```json',
     '{',
-    '  "explanation": "One concise sentence of the planned changes",',
+    `  "explanation": "<One concise sentence in ${replyLang} summarizing the concrete deliverable>",`,
     '  "files": [',
     ...(isGreenfieldWebApp
       ? [
-          '    { "path": "index.html", "action": "create", "summary": "Main HTML entry with semantic layout and linked assets" },',
-          '    { "path": "styles.css", "action": "create", "summary": "Complete stylesheet with design tokens and responsive layout" },',
-          '    { "path": "app.js", "action": "create", "summary": "Interactive application logic and DOM/data handlers" }',
+          '    { "path": "index.html", "action": "create", "summary": "<Multi-panel HTML workspace specifying exact top bar, navigation tabs/modules, KPI strip, data table, and canvas IDs>" },',
+          '    { "path": "styles.css", "action": "create", "summary": "<Complete design-system stylesheet specifying palette/tokens, responsive grid, tabular metrics, and panel styling>" },',
+          '    { "path": "app.js", "action": "create", "summary": "<Client controller with DOMContentLoaded auto-load, interactive tabs/filters, state handling, and crisp Canvas 2D chart rendering>" }',
         ]
-      : [
-          `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "Short target edit" }`,
-        ]),
+      : !isDocTask && WEB_UI_INTENT_RE.test(userRequest) && exampleAction === 'create'
+        ? [
+            `    { "path": "${fullStackBackendPath}", "action": "create", "summary": "<Backend HTTP server serving /, static assets, and concrete /api/... routes for real live data + resilient fallback>" },`,
+            '    { "path": "index.html", "action": "create", "summary": "<HTML UI inspired by the referenced repo with exact sidebar/module tabs, search bar, KPI strip, tables, and <canvas>>" },',
+            '    { "path": "styles.css", "action": "create", "summary": "<CSS stylesheet with concrete theme colors/tokens matching the reference style and responsive multi-panel grid>" },',
+            '    { "path": "app.js", "action": "create", "summary": "<Client JS auto-loading /api/... endpoints on DOMContentLoaded, switching module views, and rendering Canvas 2D charts>" }',
+          ]
+        : [
+            `    { "path": "${examplePath}", "action": "${exampleAction}", "summary": "<Concrete target modification>" }`,
+          ]),
     '  ],',
     '  "commands": [],',
-    '  "commitMessage": "feat(scope): short conventional commit message"',
+    '  "commitMessage": "<feat(scope): concrete short conventional commit message>"',
     '}',
     '```',
   ].join('\n');
@@ -516,6 +650,7 @@ export function buildAgentPlanPrompt(
 export function buildAgentExecutionPrompt(params: {
   userRequest: string;
   bookPdfAssembly?: boolean;
+  neutral?: boolean;
   planSummary: string;
   targetFiles: Array<{ path: string; action: string; currentContent?: string }>;
   context: ProjectContextPayload;
@@ -539,10 +674,12 @@ export function buildAgentExecutionPrompt(params: {
     ragContext,
     projectMemory,
   } = params;
+  const neutral = Boolean(params.neutral);
   const currentYear = new Date().getFullYear();
   const replyLang = language === 'en' ? 'English' : 'Italian';
-  const bookPdfAssembly =
-    Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
+  const bookPdfAssembly = neutral
+    ? false
+    : Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
   const {
     isDocTask: detectedDocTask,
     examplePath,
@@ -551,12 +688,14 @@ export function buildAgentExecutionPrompt(params: {
     cmdExample,
   } =
     pickPromptExamplePaths(userRequest, context);
-  const isDocTask = bookPdfAssembly || detectedDocTask;
-  const resolvedExamplePath = bookPdfAssembly
-    ? 'build_pdf.py'
-    : (isDocTask
-        ? targetFiles.find((f) => !/\.html?$/i.test(f.path))?.path
-        : targetFiles[0]?.path) || examplePath;
+  const isDocTask = neutral ? false : bookPdfAssembly || detectedDocTask;
+  const resolvedExamplePath = neutral
+    ? targetFiles[0]?.path || examplePath
+    : bookPdfAssembly
+      ? 'build_pdf.py'
+      : (isDocTask
+          ? targetFiles.find((f) => !/\.html?$/i.test(f.path))?.path
+          : targetFiles[0]?.path) || examplePath;
 
   const fileContentsSection = targetFiles
     .map((f) => {
@@ -568,8 +707,10 @@ export function buildAgentExecutionPrompt(params: {
     .join('\n\n');
 
   // Static -> Dynamic ordering so Ollama / vLLM / LocalAI reuse the invariant prefix in KV-cache across retries
+  const runtimesLine = extractRuntimesLine(context.promptContext);
   const parts: string[] = [
     '=== PROJECT CONTEXT ===',
+    ...(runtimesLine ? [runtimesLine] : []),
     context.treeText,
     ...(projectMemory && projectMemory.trim().length > 0
       ? ['', projectMemory.trim()]
@@ -637,6 +778,7 @@ export function buildAgentExecutionPrompt(params: {
     `- Create directory (if needed): <<<SYND_MKDIR path="${mkdirExamplePath}" />>>`,
     '- Delete file (ONLY if user/plan explicitly asks to delete): <<<SYND_DELETE path="obsolete.tmp" />>>',
     `- Run finite command (if needed, NO commas/&&): <<<SYND_CMD>>>${cmdExample}<<<END_SYND_CMD>>>`,
+    '- Probe the environment READ-ONLY to discover which runtimes/libraries are actually available before choosing an approach (one read-only command per block, e.g. `node --version`, `python3 -c "import openpyxl"`, `pip3 list`): <<<SYND_PROBE>>>python3 -c "import openpyxl"<<<END_SYND_PROBE>>>',
     '',
     `USER REQUEST: ${userRequest}`,
     ...(conversationHistory
@@ -692,14 +834,17 @@ export function buildAgentDeepReviewPrompt(params: {
   userRequest: string;
   writtenFiles: Array<{ path: string; content: string }>;
   language: Language;
+  neutral?: boolean;
 }): string {
   const { userRequest, writtenFiles, language } = params;
+  const neutral = Boolean(params.neutral);
   const replyLang = language === 'en' ? 'English' : 'Italian';
   const currentYear = new Date().getFullYear();
-  const isDocTask =
-    DOC_BOOK_INTENT_RE.test(userRequest) &&
-    !WEB_UI_INTENT_RE.test(userRequest) &&
-    !writtenFiles.some((f) => /\.html?$/i.test(f.path));
+  const isDocTask = neutral
+    ? false
+    : DOC_BOOK_INTENT_RE.test(userRequest) &&
+      !WEB_UI_INTENT_RE.test(userRequest) &&
+      !writtenFiles.some((f) => /\.html?$/i.test(f.path));
   const snapshot = writtenFiles
     .map((f) => `--- CURRENT DISK FILE: ${f.path} ---\n${f.content}`)
     .join('\n\n');
@@ -810,10 +955,32 @@ function formatWithLineNumbers(content: string): string {
 
 const UNIVERSAL_SINGLE_FILE_DISCIPLINE = [
   '=== ENGINEERING DISCIPLINE ===',
-  '1. Honor every explicit requirement from USER REQUEST (requested stack, real vs simulated data, error handling, architecture, format).',
-  '2. Use real contracts from related files/context; never invent unverified modules, routes, or obsolete package versions.',
-  '3. Produce complete, substantive, runnable output (never `...` stubs, placeholder comments, or empty shells).',
+  '1. Honor every explicit requirement from USER REQUEST AND faithfully reflect the visual aesthetic, color palette (e.g. dark terminal/slate + crisp accent tokens for terminal/analytics tools — NEVER plain `#007bff` on `#f4f4f4`), and functional modules found in any referenced repository/URL.',
+  '2. Runtime & API contracts: use ONLY packages/DOM IDs known to exist (NEVER reference an HTML ID like `chartCanvas` in JS unless it exists in `DOM IDs:` above or is created cleanly; if `Available runtimes` says Python `stdlib only`, use built-in `http.server` + `urllib.request` + `json`; if Flask is used with root `index.html`, use `send_from_directory(\'.\', \'index.html\')` + `static_folder=\'.\', static_url_path=\'\'`). Never invent fake `https://api.*` hosts or call unloaded `new Chart(...)`.',
+  '3. Institutional depth & zero stubs (CRITICAL): NEVER emit `<!-- Content goes here -->`, `<th>Column 1</th>`, `<td>Data 1</td>`, `// Add more cases`, `No data available.`, or blank `clearRect`-only `<canvas>`! Build a complete Workspace Shell in `index.html` (6-10 `[data-tab]` nav items, search/filter toolbar, `#kpi`, `<canvas id="mainChart">`, `#dataTable`, `<aside id="inspectorPanel">`), AND in `app.js` define a single data-driven `VIEWS` registry covering EVERY `data-tab` declared in HTML (each with realistic metrics, domain table rows, inspector details, and numeric series) + a real `drawChart(series, labels)` function using `beginPath`/`moveTo`/`lineTo`/`stroke`/`fillRect`/`fillText` called on `DOMContentLoaded` and tab clicks.',
 ].join('\n');
+
+export function compactExternalContextForStep(
+  externalContext: string | undefined,
+  maxChars = 2800
+): string | undefined {
+  if (!externalContext || !externalContext.trim()) return undefined;
+  const trimmed = externalContext.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+
+  const treeStart = trimmed.search(/(?:Repository Files \(recursive\)|Root Files):/i);
+  const readmeIdx = trimmed.search(/---\s*README(?:\.md)?\s*---/i);
+  if (readmeIdx > 0) {
+    const introCap = treeStart > 0 ? Math.min(treeStart, 650) : Math.min(readmeIdx, 650);
+    const intro = trimmed.slice(0, introCap).trim();
+    const afterReadme = trimmed.slice(readmeIdx);
+    const subTreeInAfter = afterReadme.search(/\n(?:Repository Files \(recursive\)|Root Files):/i);
+    const readmeOnly = subTreeInAfter > 0 ? afterReadme.slice(0, subTreeInAfter).trim() : afterReadme.trim();
+    const readmeBudget = Math.max(1000, maxChars - intro.length - 40);
+    return `${intro}\n\n${readmeOnly.slice(0, readmeBudget).trim()}`;
+  }
+  return trimmed.slice(0, maxChars);
+}
 
 /**
  * Costruisce un prompt ultra-focalizzato su UN SOLO file target quando un modello locale/remoto
@@ -822,6 +989,9 @@ const UNIVERSAL_SINGLE_FILE_DISCIPLINE = [
 export function buildAgentSingleFilePrompt(params: {
   userRequest: string;
   bookPdfAssembly?: boolean;
+  neutral?: boolean;
+  planSummary?: string;
+  runtimesSummary?: string;
   filePath: string;
   fileAction: string;
   fileSummary: string;
@@ -836,6 +1006,8 @@ export function buildAgentSingleFilePrompt(params: {
   const {
     userRequest,
     bookPdfAssembly: forceBookPdfAssembly,
+    planSummary,
+    runtimesSummary,
     filePath,
     fileAction,
     fileSummary,
@@ -848,21 +1020,34 @@ export function buildAgentSingleFilePrompt(params: {
     language,
   } = params;
   const replyLang = language === 'en' ? 'English' : 'Italian';
-  const bookPdfAssembly =
-    Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
+  const neutral = Boolean(params.neutral);
+  const bookPdfAssembly = neutral
+    ? false
+    : Boolean(forceBookPdfAssembly) || isBookPdfAssemblyRequest(userRequest);
 
   const relatedCandidates = relatedFiles.filter(
     (f) => f.path !== filePath && typeof f.currentContent === 'string'
   );
+  const filteredForRepair =
+    previousError && /\.(?:html?|js|mjs|ts|tsx|py|php)$/i.test(filePath)
+      ? relatedCandidates.filter((f) => !/\.(?:css|scss)$/i.test(f.path))
+      : relatedCandidates;
   const prioritizedRelated = /\.(?:js|mjs|ts|tsx|py|php)$/i.test(filePath)
     ? [
-        ...relatedCandidates.filter((f) => !/\.(?:css|scss)$/i.test(f.path)),
-        ...relatedCandidates.filter((f) => /\.(?:css|scss)$/i.test(f.path)),
+        ...filteredForRepair.filter((f) => !/\.(?:css|scss)$/i.test(f.path)),
+        ...filteredForRepair.filter((f) => /\.(?:css|scss)$/i.test(f.path)),
       ]
-    : relatedCandidates;
+    : filteredForRepair;
   const contextBlock = prioritizedRelated
-    .slice(0, 4)
-    .map((f) => `--- REFERENCE FILE: ${f.path} ---\n${f.currentContent}`)
+    .slice(0, previousError ? 2 : 4)
+    .map((f) => {
+      const cap = previousError ? 3200 : 6000;
+      const body =
+        (f.currentContent || '').length > cap
+          ? `${(f.currentContent || '').slice(0, cap)}\n... [truncated]`
+          : f.currentContent || '';
+      return `--- REFERENCE FILE: ${f.path} ---\n${body}`;
+    })
     .join('\n\n');
 
   const preferSurgicalPatch =
@@ -893,12 +1078,14 @@ export function buildAgentSingleFilePrompt(params: {
   ];
 
   const crossFileContract = buildCrossFileContractNotes(relatedFiles);
-  const compactExternalRef =
-    externalContext && externalContext.trim().length > 0
-      ? externalContext.trim().slice(0, 1800)
-      : undefined;
+  const compactExternalRef = compactExternalContextForStep(
+    externalContext,
+    previousError ? 900 : 2800
+  );
   const combinedNotes = [
-    UNIVERSAL_SINGLE_FILE_DISCIPLINE,
+    ...(neutral ? [] : [UNIVERSAL_SINGLE_FILE_DISCIPLINE]),
+    runtimesSummary?.trim() ? runtimesSummary.trim() : undefined,
+    planSummary?.trim() ? `=== FULL PLAN ARCHITECTURE ===\n${planSummary.trim().slice(0, 1200)}` : undefined,
     crossFileContract,
     investigationNotes,
     compactExternalRef,

@@ -73,6 +73,7 @@ import {
   MentionSuggestion,
 } from '../../utils/atMentions';
 import { extractStreamingOperations } from '../../utils/agentActions';
+import { isTaskProfileEnabled } from '../../utils/taskProfile';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((token, idx) => {
@@ -160,6 +161,7 @@ export const AgentChatTerminalPane: React.FC = () => {
     agentMessages,
     agentIsBusy,
     agentStatusText,
+    agentTaskSteps,
     agentStreamingText,
     agentProjectOverview,
     setSelectedModel,
@@ -177,6 +179,7 @@ export const AgentChatTerminalPane: React.FC = () => {
 
   const t = TRANSLATIONS[language].agent;
   const tc = TRANSLATIONS[language].chat;
+  const adaptiveEngineOn = isTaskProfileEnabled();
 
   const [chatInput, setChatInput] = useState('');
   const [mentionQuery, setMentionQuery] = useState<{
@@ -635,6 +638,20 @@ export const AgentChatTerminalPane: React.FC = () => {
           <Badge variant={hasProject ? 'success' : 'muted'} className="max-w-[130px] truncate">
             {hasProject ? agentProjectOverview?.projectName : t.chatScratchpadModeBadge}
           </Badge>
+          {adaptiveEngineOn && (
+            <Badge
+              variant="success"
+              className="max-w-[150px] shrink-0 gap-1 truncate"
+              title={
+                language === 'en'
+                  ? 'Adaptive Task Engine: the agent infers the deliverable and environment on its own'
+                  : 'Motore Task Adattivo: l’agente deduce da sé deliverable e ambiente'
+              }
+            >
+              <Sparkles className="h-3 w-3 shrink-0" />
+              {language === 'en' ? 'Adaptive Task Engine' : 'Motore Task Adattivo'}
+            </Badge>
+          )}
         </div>
         <Button
           type="button"
@@ -1043,7 +1060,11 @@ export const AgentChatTerminalPane: React.FC = () => {
                   <div className="mt-2 rounded border border-slate-800 bg-slate-900/90 p-2">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold uppercase tracking-wide text-violet-300">
-                        {t.planBadge} ({msg.plan.files.length} {t.filesLabel})
+                        {msg.plan.clarificationQuestion
+                          ? language === 'en'
+                            ? 'Clarification needed'
+                            : 'Chiarimento richiesto'
+                          : `${t.planBadge} (${msg.plan.files.length} ${t.filesLabel})`}
                       </span>
                       {msg.plan.routedViaNetwork && (
                         <span className="font-mono text-cyan-300">
@@ -1053,26 +1074,61 @@ export const AgentChatTerminalPane: React.FC = () => {
                       )}
                     </div>
 
-                    {msg.plan.status === 'awaiting_confirmation' && (
-                      <div className="mt-2 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void proceedAgentPlan(msg.plan!.id)}
-                          disabled={agentIsBusy}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-                        >
-                          <Play className="h-3 w-3" />
-                          {t.proceedBtn}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => cancelAgentPlan(msg.plan!.id)}
-                          disabled={agentIsBusy}
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
-                        >
-                          {t.cancelBtn}
-                        </button>
+                    {msg.plan.status === 'awaiting_confirmation' &&
+                    msg.plan.clarificationQuestion ? (
+                      <div className="mt-2 space-y-1.5">
+                        {msg.plan.clarificationOptions &&
+                          msg.plan.clarificationOptions.length > 0 && (
+                            <div className="flex flex-col gap-1">
+                              {msg.plan.clarificationOptions.map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  disabled={agentIsBusy}
+                                  onClick={() => {
+                                    cancelAgentPlan(msg.plan!.id);
+                                    void sendAgentPrompt(opt);
+                                  }}
+                                  className="rounded border border-cyan-500/35 bg-slate-950/90 px-2.5 py-1.5 text-left text-[11px] font-medium text-cyan-200 transition hover:border-cyan-400 hover:bg-cyan-500/15 disabled:opacity-50"
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => cancelAgentPlan(msg.plan!.id)}
+                            disabled={agentIsBusy}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
+                          >
+                            {t.cancelBtn}
+                          </button>
+                        </div>
                       </div>
+                    ) : (
+                      msg.plan.status === 'awaiting_confirmation' && (
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void proceedAgentPlan(msg.plan!.id)}
+                            disabled={agentIsBusy}
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            <Play className="h-3 w-3" />
+                            {t.proceedBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cancelAgentPlan(msg.plan!.id)}
+                            disabled={agentIsBusy}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
+                          >
+                            {t.cancelBtn}
+                          </button>
+                        </div>
+                      )
                     )}
 
                     {msg.plan.status === 'executing' && (
@@ -1097,6 +1153,50 @@ export const AgentChatTerminalPane: React.FC = () => {
                 )}
               </div>
             ))}
+
+            {agentTaskSteps.length > 0 && (agentIsBusy || agentStatusText) && (
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-2 text-[10px]">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                  <span>{language === 'en' ? 'Workflow Checklist' : 'Fasi operative'}</span>
+                  <span className="font-mono text-slate-400">
+                    {agentTaskSteps.filter((s) => s.status === 'done').length}/{agentTaskSteps.length}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {agentTaskSteps.map((step) => (
+                    <div key={step.id} className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex min-w-0 items-center gap-1.5 truncate ${
+                          step.status === 'done'
+                            ? 'text-emerald-300'
+                            : step.status === 'in_progress'
+                              ? 'font-medium text-cyan-200'
+                              : step.status === 'failed'
+                                ? 'text-rose-300'
+                                : 'text-slate-500'
+                        }`}
+                      >
+                        {step.status === 'done' ? (
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                        ) : step.status === 'in_progress' ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-cyan-300" />
+                        ) : step.status === 'failed' ? (
+                          <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                        ) : (
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full border border-slate-600" />
+                        )}
+                        <span className="truncate">{step.title}</span>
+                      </span>
+                      {step.detail && (
+                        <span className="shrink-0 font-mono text-[9px] text-slate-400">
+                          {step.detail}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {agentStatusText && (
               <div className="space-y-2 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-2.5 text-[11px] text-cyan-200">

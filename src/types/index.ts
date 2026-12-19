@@ -461,6 +461,82 @@ export interface AgentPlannedFileChange {
   summary: string;
 }
 
+/**
+ * Tipo di deliverable che l'agente sceglie in autonomia (Task Profile).
+ * È un output del ragionamento, non un input indovinato via regex.
+ */
+export type DeliverableKind =
+  | 'source_code'
+  | 'web_app'
+  | 'document'
+  | 'book_pdf'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'dataset'
+  | 'image'
+  | 'cli'
+  | 'library'
+  | 'mixed'
+  | 'other';
+
+/** Verifica eseguibile su un artefatto prodotto (es. book.pdf non vuoto con header %PDF). */
+export interface ArtifactCheck {
+  path: string;
+  minBytes?: number;
+  headerMagic?: string;
+  mustContain?: string[];
+}
+
+export interface PlannedStepFile {
+  path: string;
+  action: 'create' | 'modify' | 'delete' | 'reference';
+  summary: string;
+}
+
+export interface PlannedStep {
+  id: string;
+  step: string;
+  files: PlannedStepFile[];
+  commands: string[];
+  dependsOn: string[];
+  verify: string;
+}
+
+export interface DeliverableSpec {
+  kind: DeliverableKind;
+  primaryArtifact: string;
+  format: string;
+  description: string;
+}
+
+export interface TaskStrategy {
+  approach: string;
+  toolchain: string[];
+  rationale: string;
+}
+
+export interface TaskEnvironment {
+  runtimes: string[];
+  packages: string[];
+  installRequired: boolean;
+  fallbackPlan: string;
+}
+
+/**
+ * Task Profile: il modello progetta e dichiara obiettivo, deliverable, strategia,
+ * ambiente e criteri di successo. Sostituisce la classificazione a regex.
+ */
+export interface TaskProfile {
+  goal: string;
+  deliverable: DeliverableSpec;
+  strategy: TaskStrategy;
+  environment: TaskEnvironment;
+  plan: PlannedStep[];
+  successCriteria: string[];
+  unknowns: string[];
+  commitMessage: string;
+}
+
 export interface AgentActionPlan {
   id: string;
   prompt: string;
@@ -470,9 +546,28 @@ export interface AgentActionPlan {
   files: AgentPlannedFileChange[];
   commands: string[];
   commitMessage?: string;
+  clarificationQuestion?: string | null;
+  clarificationOptions?: string[];
   status: 'awaiting_confirmation' | 'executing' | 'completed' | 'cancelled' | 'error';
   routedViaNetwork?: boolean;
   creditsCost?: number;
+  /** Task Profile dichiarato dal modello (discovery-first), presente solo col flag Task Profile. */
+  taskProfile?: TaskProfile;
+}
+
+export interface AgentTaskStep {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'failed';
+  detail?: string;
+}
+
+export interface RuntimeSmokeResult {
+  success: boolean;
+  durationMs: number;
+  checksRun: string[];
+  summary: string;
+  issues: CpuValidationIssue[];
 }
 
 export interface CpuValidationIssue {

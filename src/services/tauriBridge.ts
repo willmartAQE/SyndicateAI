@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { invoke, listen, UnlistenFn, hasNativeTransport } from './rpcRuntime';
 import {
   ActiveNetworkJob,
   CodeSearchMatch,
@@ -23,6 +22,7 @@ import {
   RagIndexProgress,
   RagIndexStatus,
   RagSearchResponse,
+  RuntimeSmokeResult,
   SavedLoraAdapter,
   SharingStatus,
   TaskSettlement,
@@ -33,9 +33,10 @@ import {
 } from '../types';
 import { calculateLocalTier, hasUsableCodeOrText } from '../utils/codeExtractor';
 
-// Verifica se l'app e' eseguita dentro il runtime nativo Tauri v2 o nel browser
+// Verifica se l'app e' eseguita in un contesto con trasporto nativo: il runtime
+// Tauri (renderer) oppure un adattatore RPC installato dall'extension host.
 export function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  return hasNativeTransport();
 }
 
 // Timer e controller di fallback usati in puro browser senza Tauri
@@ -1535,6 +1536,21 @@ export async function runParallelCpuValidation(
     };
   }
   return invoke<CpuValidationResult>('run_parallel_cpu_validation', { paths });
+}
+
+export async function runProjectRuntimeSmokeTest(
+  paths: string[]
+): Promise<RuntimeSmokeResult> {
+  if (!isTauriRuntime() || paths.length === 0) {
+    return {
+      success: true,
+      durationMs: 0,
+      checksRun: [],
+      summary: 'Runtime smoke test skipped.',
+      issues: [],
+    };
+  }
+  return invoke<RuntimeSmokeResult>('run_project_runtime_smoke_test', { paths });
 }
 
 export async function syncAuthTokenToBackend(authToken: string | null): Promise<void> {

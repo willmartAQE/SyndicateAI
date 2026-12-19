@@ -1,0 +1,24 @@
+[package]
+name = "syndicate-core"
+version = "0.1.61"
+description = "Syndicate AI core sidecar — logica di business esposta via JSON-RPC 2.0 su stdio"
+edition = "2021"
+license-file = "../LICENSE"
+
+# Libreria + binario: la logica è testabile in isolamento dal loop stdio.
+[lib]
+name = "syndicate_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "syndicate-core"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "time", "io-util", "macros", "process"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+futures-util = "0.3"
+sha2 = "0.10"
+sysinfo = "0.32"

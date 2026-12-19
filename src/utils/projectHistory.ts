@@ -1,5 +1,6 @@
 import { AgentChatMessage } from '../types';
 import { redactSensitive } from './memoryDefense';
+import { getKeyValueStore } from './runtimeEnv';
 
 const PROJECT_HISTORY_PREFIX = 'synd_ai_project_chat_v1_';
 const LAST_PROJECT_KEY = 'synd_ai_last_project_root_v1';
@@ -65,7 +66,7 @@ function sanitizeMessageForStorage(msg: AgentChatMessage): AgentChatMessage {
 export function loadProjectChatHistory(projectRoot: string): AgentChatMessage[] {
   if (!projectRoot.trim()) return [];
   try {
-    const raw = localStorage.getItem(`${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`);
+    const raw = getKeyValueStore().getItem(`${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -87,7 +88,7 @@ export function saveProjectChatHistory(
     const compacted = messages
       .slice(-MAX_PERSISTED_MESSAGES)
       .map(sanitizeMessageForStorage);
-    localStorage.setItem(
+    getKeyValueStore().setItem(
       `${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`,
       JSON.stringify(compacted)
     );
@@ -95,7 +96,7 @@ export function saveProjectChatHistory(
     // Fallback con meno messaggi se localStorage è pieno
     try {
       const minimal = messages.slice(-20).map(sanitizeMessageForStorage);
-      localStorage.setItem(
+      getKeyValueStore().setItem(
         `${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`,
         JSON.stringify(minimal)
       );
@@ -108,7 +109,7 @@ export function saveProjectChatHistory(
 export function clearProjectChatHistory(projectRoot: string): void {
   if (!projectRoot.trim()) return;
   try {
-    localStorage.removeItem(`${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`);
+    getKeyValueStore().removeItem(`${PROJECT_HISTORY_PREFIX}${hashProjectPath(projectRoot)}`);
   } catch {
     // Ignora
   }
@@ -117,7 +118,7 @@ export function clearProjectChatHistory(projectRoot: string): void {
 export function saveLastOpenedProjectPath(projectRoot: string): void {
   if (!projectRoot.trim()) return;
   try {
-    localStorage.setItem(LAST_PROJECT_KEY, projectRoot.trim());
+    getKeyValueStore().setItem(LAST_PROJECT_KEY, projectRoot.trim());
   } catch {
     // Ignora
   }
@@ -125,7 +126,7 @@ export function saveLastOpenedProjectPath(projectRoot: string): void {
 
 export function clearLastOpenedProjectPath(): void {
   try {
-    localStorage.removeItem(LAST_PROJECT_KEY);
+    getKeyValueStore().removeItem(LAST_PROJECT_KEY);
   } catch {
     // Ignora
   }
@@ -133,7 +134,7 @@ export function clearLastOpenedProjectPath(): void {
 
 export function loadLastOpenedProjectPath(): string | null {
   try {
-    const val = localStorage.getItem(LAST_PROJECT_KEY);
+    const val = getKeyValueStore().getItem(LAST_PROJECT_KEY);
     return val && val.trim() ? val.trim() : null;
   } catch {
     return null;

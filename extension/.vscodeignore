@@ -1,0 +1,9 @@
+# Pacchetto magro: solo gli artefatti compilati + il binario del sidecar.
+# Tutto il resto (sorgenti TS, test, script di build, dipendenze di sviluppo) è
+# escluso dal `.vsix`.
+**
+!package.json
+!out/**
+!bin/**
+!icon.png
+!LICENSE

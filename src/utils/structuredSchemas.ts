@@ -21,8 +21,114 @@ export const AGENT_PLAN_JSON_SCHEMA: Record<string, unknown> = {
       items: { type: 'string' },
     },
     commitMessage: { type: 'string' },
+    clarificationQuestion: { type: ['string', 'null'] },
+    clarificationOptions: {
+      type: 'array',
+      items: { type: 'string' },
+    },
   },
   required: ['explanation', 'files', 'commands', 'commitMessage'],
+};
+
+/**
+ * Schema del Task Profile (discovery-first): il modello dichiara obiettivo,
+ * tipo di deliverable, strategia/toolchain, ambiente e criteri di successo.
+ * Sostituisce la classificazione a regex come "cervello" del task.
+ */
+export const TASK_PROFILE_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    goal: { type: 'string' },
+    deliverable: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: {
+          type: 'string',
+          enum: [
+            'source_code',
+            'web_app',
+            'document',
+            'book_pdf',
+            'spreadsheet',
+            'presentation',
+            'dataset',
+            'image',
+            'cli',
+            'library',
+            'mixed',
+            'other',
+          ],
+        },
+        primaryArtifact: { type: 'string' },
+        format: { type: 'string' },
+        description: { type: 'string' },
+      },
+      required: ['kind', 'primaryArtifact', 'format', 'description'],
+    },
+    strategy: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        approach: { type: 'string' },
+        toolchain: { type: 'array', items: { type: 'string' } },
+        rationale: { type: 'string' },
+      },
+      required: ['approach', 'toolchain', 'rationale'],
+    },
+    environment: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        runtimes: { type: 'array', items: { type: 'string' } },
+        packages: { type: 'array', items: { type: 'string' } },
+        installRequired: { type: 'boolean' },
+        fallbackPlan: { type: 'string' },
+      },
+      required: ['runtimes', 'packages', 'installRequired', 'fallbackPlan'],
+    },
+    plan: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          step: { type: 'string' },
+          files: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string' },
+                action: { type: 'string', enum: ['create', 'modify', 'delete', 'reference'] },
+                summary: { type: 'string' },
+              },
+              required: ['path', 'action', 'summary'],
+            },
+          },
+          commands: { type: 'array', items: { type: 'string' } },
+          dependsOn: { type: 'array', items: { type: 'string' } },
+          verify: { type: 'string' },
+        },
+        required: ['id', 'step', 'files', 'commands', 'dependsOn', 'verify'],
+      },
+    },
+    successCriteria: { type: 'array', items: { type: 'string' } },
+    unknowns: { type: 'array', items: { type: 'string' } },
+    commitMessage: { type: 'string' },
+  },
+  required: [
+    'goal',
+    'deliverable',
+    'strategy',
+    'environment',
+    'plan',
+    'successCriteria',
+    'commitMessage',
+  ],
 };
 
 export const FOREMAN_BLUEPRINT_JSON_SCHEMA: Record<string, unknown> = {
