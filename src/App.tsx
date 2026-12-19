@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bug,
   Cpu,
   Download,
   ExternalLink,
+  Gauge,
   Globe,
   Heart,
   Power,
@@ -22,16 +23,14 @@ import { TRANSLATIONS } from './i18n/translations';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { SegmentedControl } from './components/ui/segmented-control';
-import { syndNetworkClient } from './services/syndNetworkClient';
 import {
   checkAppUpdate,
   openExternalUrl,
-  subscribeTauriEvents,
   triggerAppUpdate,
   UpdateCheckResult,
 } from './services/tauriBridge';
 import { applyThemeToDocument, useAppStore } from './store/useAppStore';
-import { recordDebugLog, subscribeDebugLogs } from './utils/debugLogger';
+import { subscribeDebugLogs } from './utils/debugLogger';
 
 export const App: React.FC = () => {
   const {
@@ -39,43 +38,21 @@ export const App: React.FC = () => {
     theme,
     ollamaStatus,
     ollamaInstallProgress,
-    ollamaUrl,
-    engineApiKey,
-    models,
     isCheckingOllama,
-    serverUrl,
-    nodeId,
-    authToken,
     isSharing,
     isTogglingShare,
     credits,
+    tokensPerSecond,
     tier,
     hardwareSpecs,
     setLanguage,
-    initializeApp,
     refreshOllama,
     bootstrapOllama,
-    refreshLeaderboard,
-    appendStreamToken,
-    applyHeartbeatPayload,
-    applyLiveNetworkUpdate,
-    applyActiveJobsSnapshot,
-    upsertRequesterActiveJob,
-    incrementRequesterActiveJobChunk,
-    removeRequesterActiveJob,
-    setActiveWorkerJobs,
     setNetworkError,
-    recoverSharingAuth,
     toggleSharingMode,
     setSettingsOpen,
     toggleDebugOpen,
     engineRecommendation,
-    applyEngineInstallProgress,
-    applyOllamaInstallProgress,
-    allowRemoteTraining,
-    trainerEnv,
-    isTrainingLora,
-    refreshTrainerEnvironment,
   } = useAppStore();
 
   const [showSplash, setShowSplash] = useState(true);
@@ -164,174 +141,10 @@ export const App: React.FC = () => {
     }
   };
 
-  const didInitRef = useRef(false);
-
-  // Inizializzazione app e registrazione listener eventi Tauri al mount
+  // Applica il tema al documento (solo presentazione: resta nella view).
   useEffect(() => {
     applyThemeToDocument(theme);
   }, [theme]);
-
-  useEffect(() => {
-    const unlistenPromise = subscribeTauriEvents({
-      onOllamaChunk: (payload) => {
-        if (payload.token) {
-          appendStreamToken(payload.token);
-        }
-      },
-      onOllamaError: (msg) => {
-        console.warn('[Ollama Error]', msg);
-      },
-      onHeartbeat: (payload) => {
-        applyHeartbeatPayload(payload);
-      },
-      onSyndError: (msg) => {
-        setNetworkError(msg);
-      },
-      onAuthExpired: () => {
-        recordDebugLog({
-          level: 'warn',
-          source: 'Auth/Heartbeat',
-          message: 'Session token expired (401); triggering automatic re-registration.',
-        });
-        void recoverSharingAuth();
-      },
-      onWorkerChunk: (payload) => {
-        syndNetworkClient.forwardWorkerChunk(payload);
-      },
-      onEngineInstallProgress: (payload) => {
-        applyEngineInstallProgress(payload);
-      },
-      onOllamaInstallProgress: (payload) => {
-        applyOllamaInstallProgress(payload);
-      },
-    });
-
-    if (!didInitRef.current) {
-      didInitRef.current = true;
-      void initializeApp();
-    }
-
-    return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
-    };
-  }, [
-    initializeApp,
-    appendStreamToken,
-    applyHeartbeatPayload,
-    setNetworkError,
-    recoverSharingAuth,
-    applyEngineInstallProgress,
-    applyOllamaInstallProgress,
-  ]);
-
-  // Connessione WebSocket persistente per Task Routing distribuito, worker jobs e leaderboard live
-  useEffect(() => {
-    const disconnect = syndNetworkClient.connect(serverUrl, {
-      onNetworkUpdate: ({
-        stats,
-        leaderboard,
-        networkModels,
-        recentSettlements,
-        activeJobs,
-      }) => {
-        applyLiveNetworkUpdate(
-          stats,
-          leaderboard,
-          networkModels,
-          recentSettlements,
-          activeJobs
-        );
-      },
-      onActiveJobsUpdate: ({ activeRemoteJobs, activeJobs }) => {
-        applyActiveJobsSnapshot(activeJobs, activeRemoteJobs);
-      },
-      onRequesterJobStarted: (job) => {
-        upsertRequesterActiveJob(job);
-      },
-      onRequesterJobChunk: (jobId, chunkChars) => {
-        incrementRequesterActiveJobChunk(jobId, chunkChars);
-      },
-      onRequesterJobEnded: (jobId) => {
-        removeRequesterActiveJob(jobId);
-      },
-      onWorkerJobsCountChange: (count) => {
-        setActiveWorkerJobs(count);
-      },
-      onWorkerJobSettled: () => {
-        void refreshLeaderboard();
-      },
-    });
-
-    // Aggiornamento periodico di fallback ogni 10 secondi e sync silenziosa modelli Ollama ogni 30s
-    const pollTimer = window.setInterval(() => {
-      void refreshLeaderboard();
-    }, 10000);
-    const ollamaSyncTimer = window.setInterval(() => {
-      void refreshOllama(true);
-    }, 30000);
-
-    return () => {
-      window.clearInterval(pollTimer);
-      window.clearInterval(ollamaSyncTimer);
-      disconnect();
-    };
-  }, [
-    serverUrl,
-    applyLiveNetworkUpdate,
-    applyActiveJobsSnapshot,
-    upsertRequesterActiveJob,
-    incrementRequesterActiveJobChunk,
-    removeRequesterActiveJob,
-    setActiveWorkerJobs,
-    refreshLeaderboard,
-    refreshOllama,
-  ]);
-
-  // Annuncia in tempo reale al coordinatore i modelli locali e la capacità training quando il nodo è in Sharing Mode
-  useEffect(() => {
-    void refreshTrainerEnvironment();
-  }, [refreshTrainerEnvironment]);
-
-  useEffect(() => {
-    const gpuCount = hardwareSpecs?.gpuCount ?? 1;
-    const backend =
-      ollamaStatus.backend === 'openai' ? 'vllm' : ollamaStatus.backend || 'ollama';
-    syndNetworkClient.updateWorkerCapabilities({
-      nodeId,
-      authToken,
-      isSharing,
-      ollamaRunning: ollamaStatus.running,
-      ollamaUrl,
-      engineApiKey,
-      workerBackend: backend,
-      gpuCount,
-      maxConcurrentJobs:
-        backend !== 'ollama' && (gpuCount > 1 || (hardwareSpecs?.gpuVramGb || 0) >= 24)
-          ? Math.min(16, Math.max(4, gpuCount * 3))
-          : gpuCount > 1
-            ? 4
-            : 3,
-      trainingCapable: Boolean(trainerEnv?.readyForLora),
-      trainingBackends: trainerEnv?.trainingBackends ?? [],
-      trainingVramGb: trainerEnv?.gpuVramGb || hardwareSpecs?.gpuVramGb || 0,
-      allowRemoteTraining,
-      localTrainingActive: isTrainingLora,
-      models: models.map((m) => m.name),
-    });
-  }, [
-    nodeId,
-    authToken,
-    isSharing,
-    ollamaStatus.running,
-    ollamaStatus.backend,
-    ollamaUrl,
-    engineApiKey,
-    hardwareSpecs,
-    trainerEnv,
-    allowRemoteTraining,
-    isTrainingLora,
-    models,
-  ]);
 
   // Scorciatoia globale Cmd+Shift+D (macOS) / Ctrl+Shift+D per aprire/chiudere la finestra Debug
   useEffect(() => {
@@ -487,6 +300,24 @@ export const App: React.FC = () => {
                   : 'Offload'}
               </Badge>
             )}
+          </div>
+
+          <div
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 px-2 text-[11px] font-medium text-slate-300"
+            title={t.header.tokenSpeedTooltip}
+            aria-label={t.header.tokenSpeedTooltip}
+          >
+            <Gauge
+              className={`h-3.5 w-3.5 ${tokensPerSecond > 0 ? 'text-emerald-400' : 'text-slate-500'}`}
+            />
+            <span
+              className={`font-mono tabular-nums ${
+                tokensPerSecond > 0 ? 'text-slate-200' : 'text-slate-500'
+              }`}
+            >
+              {tokensPerSecond.toFixed(1)}
+            </span>
+            <span className="text-slate-500">Tk/s</span>
           </div>
 
           <Button

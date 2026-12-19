@@ -1,0 +1,156 @@
+name: Build Extension VSIX
+
+# Costruisce il `.vsix` dell'estensione (con il sidecar `syndicate-core` incluso)
+# per i target macOS/Windows/Linux (nativi e **cross-arch**), come artifact.
+# **Nessuna pubblicazione** su registri (Open VSX/Marketplace): l'upload è solo
+# verso gli artifact della run.
+#
+# Nota: gli script di build dell'estensione (`extension/build-*.mjs`) risolvono
+# esbuild/postcss/tailwind/react dal `node_modules` della root, quindi in CI si
+# installano le dipendenze sia della root sia di `extension/`.
+#
+# Cross-arch: `darwin-x64` è costruito sul runner macOS arm64 e `win32-arm64` su
+# quello Windows x64 via `rustup target add`; `linux-arm64` usa `cross` (Docker),
+# perché il core dipende da `native-tls`→OpenSSL su Linux.
+#
+# Pubblicazione: il job `publish` gira **solo** su tag `v*` e **solo** se il secret
+# `OVSX_PAT` è impostato (altrimenti salta con un avviso, senza fail). Ogni `.vsix`
+# (target-specific) è pubblicato separatamente su **Open VSX** con `ovsx publish`.
+#
+# Trigger manuale (`workflow_dispatch`) o sul tag di release (`v*`).
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  vsix:
+    name: VSIX · ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --- Target nativi (compilati sull'host della stessa arch) ---
+          - os: macos-latest
+            label: darwin-arm64
+            target: darwin-arm64
+            rust-target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            label: linux-x64
+            target: linux-x64
+            rust-target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            label: win32-x64
+            target: win32-x64
+            rust-target: x86_64-pc-windows-msvc
+          # --- Cross-arch ---
+          - os: macos-latest
+            label: darwin-x64
+            target: darwin-x64
+            rust-target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            label: linux-arm64
+            target: linux-arm64
+            rust-target: aarch64-unknown-linux-gnu
+            use-cross: true
+          - os: windows-latest
+            label: win32-arm64
+            target: win32-arm64
+            rust-target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            extension/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Add cross Rust target
+        if: matrix.rust-target
+        run: rustup target add ${{ matrix.rust-target }}
+
+      - name: Install cross (cross-arch Linux)
+        if: matrix.use-cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Build VSIX (extension + sidecar)
+        working-directory: extension
+        env:
+          SYNDICATE_CARGO: ${{ matrix.use-cross && 'cross' || 'cargo' }}
+        run: npm run package -- --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.label }}
+          path: extension/dist/*.vsix
+          if-no-files-found: error
+
+  publish:
+    name: Publish · Open VSX
+    needs: vsix
+    # Solo su tag di release (`v*`); mai su workflow_dispatch.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: vsix
+          pattern: vsix-*
+          merge-multiple: true
+
+      # Rileva in modo esplicito la presenza del token: la pubblicazione avviene
+      # solo se `OVSX_PAT` è impostato, altrimenti il job salta senza fallire.
+      - name: Detect OVSX token
+        id: token
+        env:
+          HAS_TOKEN: ${{ secrets.OVSX_PAT != '' }}
+        run: echo "present=${HAS_TOKEN}" >> "$GITHUB_OUTPUT"
+
+      - name: Skip notice (token assente)
+        if: steps.token.outputs.present != 'true'
+        run: echo "::notice::OVSX_PAT non impostato — pubblicazione su Open VSX saltata."
+
+      - name: Publish to Open VSX
+        if: steps.token.outputs.present == 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(vsix/*.vsix)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::Nessun .vsix trovato negli artifact."
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            echo "· ovsx publish $f"
+            npx --yes ovsx publish "$f" --pat "$OVSX_PAT"
+          done
+

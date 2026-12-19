@@ -21,6 +21,7 @@ import {
 } from '../utils/e2eCrypto';
 import { formatRedactionNotice, Redaction, redactSensitive } from '../utils/memoryDefense';
 import { recordDebugLog } from '../utils/debugLogger';
+import { getWebSocketCtor } from '../utils/runtimeEnv';
 import { DEFAULT_COORDINATOR_URL, normalizeCoordinatorUrls } from '../utils/structuredSchemas';
 import {
   cancelTrainingJob,
@@ -37,6 +38,15 @@ function formatWorkerError(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   if (typeof err === 'string' && err.trim()) return err.trim();
   return fallback;
+}
+
+/**
+ * `true` se il socket è aperto, senza riferirsi direttamente a `WebSocket`
+ * globale (host-agnostico: `WebSocket` può essere assente in Node < 22).
+ */
+function isSocketOpen(ws: WebSocket | null | undefined): boolean {
+  const Ctor = getWebSocketCtor();
+  return Boolean(Ctor && ws && ws.readyState === Ctor.OPEN);
 }
 
 async function computeUtf8Sha256Hex(text: string): Promise<string | undefined> {
@@ -341,8 +351,8 @@ class SyndNetworkClient {
   private serverUrl = DEFAULT_COORDINATOR_URL;
   private coordinatorUrls: string[] = [DEFAULT_COORDINATOR_URL];
   private coordinatorIdx = 0;
-  private reconnectTimer: number | null = null;
-  private wsWatchdogTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private wsWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private handlers: NetworkSnapshotHandlers | null = null;
   private capabilities: WorkerCapabilities = {
@@ -424,7 +434,7 @@ class SyndNetworkClient {
   private async refreshFederatedCoordinators(baseUrl: string): Promise<void> {
     if (typeof fetch !== 'function' || !baseUrl) return;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/peers/coordinators`, {
         signal: controller?.signal,
@@ -441,7 +451,7 @@ class SyndNetworkClient {
     } catch {
       // Silenzioso: la discovery federata è best-effort e non blocca mai la connessione
     } finally {
-      if (timer !== null) window.clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
@@ -460,15 +470,27 @@ class SyndNetworkClient {
     });
 
     this.openSocket();
+    // Runtime senza WebSocket (es. extension host Node < 22): nessun watchdog né
+    // riconnessione; il chiamante host usa il polling di fallback (spec §4).
+    if (!getWebSocketCtor()) {
+      return () => {
+        this.disposed = true;
+      };
+    }
     if (this.wsWatchdogTimer !== null) {
-      window.clearInterval(this.wsWatchdogTimer);
+      clearInterval(this.wsWatchdogTimer);
     }
     // Watchdog 25s: garantisce che un nodo in Sharing non resti con WebSocket silente/workerReady=false dopo restart del server o standby di rete
-    this.wsWatchdogTimer = window.setInterval(() => {
-      if (this.disposed) return;
-      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+    this.wsWatchdogTimer = setInterval(() => {
+      const WebSocketCtor = getWebSocketCtor();
+      if (this.disposed || !WebSocketCtor) return;
+      if (
+        !this.ws ||
+        this.ws.readyState === WebSocketCtor.CLOSED ||
+        this.ws.readyState === WebSocketCtor.CLOSING
+      ) {
         this.openSocket();
-      } else if (this.ws.readyState === WebSocket.OPEN && this.capabilities.nodeId && this.capabilities.isSharing) {
+      } else if (isSocketOpen(this.ws) && this.capabilities.nodeId && this.capabilities.isSharing) {
         this.sendWorkerHello();
       }
     }, 25_000);
@@ -476,11 +498,11 @@ class SyndNetworkClient {
     return () => {
       this.disposed = true;
       if (this.wsWatchdogTimer !== null) {
-        window.clearInterval(this.wsWatchdogTimer);
+        clearInterval(this.wsWatchdogTimer);
         this.wsWatchdogTimer = null;
       }
       if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
+        clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
       this.failAllPending('Connessione WebSocket chiusa.');
@@ -492,8 +514,11 @@ class SyndNetworkClient {
   private openSocket() {
     if (this.disposed) return;
 
+    const WebSocketCtor = getWebSocketCtor();
+    if (!WebSocketCtor) return;
+
     if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
+      clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
@@ -521,7 +546,7 @@ class SyndNetworkClient {
       }
     };
     try {
-      const socket = new WebSocket(wsUrl);
+      const socket = new WebSocketCtor(wsUrl);
       this.ws = socket;
 
       socket.onopen = () => {
@@ -537,7 +562,7 @@ class SyndNetworkClient {
         this.failAllPending('Connessione al server di coordinamento interrotta.');
         if (!this.disposed) {
           rotateCoordinator();
-          this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
+          this.reconnectTimer = setTimeout(() => this.openSocket(), 4000);
         }
       };
 
@@ -547,7 +572,7 @@ class SyndNetworkClient {
     } catch {
       if (!this.disposed) {
         rotateCoordinator();
-        this.reconnectTimer = window.setTimeout(() => this.openSocket(), 4000);
+        this.reconnectTimer = setTimeout(() => this.openSocket(), 4000);
       }
     }
   }
@@ -630,7 +655,7 @@ class SyndNetworkClient {
   }
 
   private sendJson(payload: unknown): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || !isSocketOpen(this.ws)) {
       return false;
     }
     this.ws.send(JSON.stringify(payload));
@@ -685,7 +710,7 @@ class SyndNetworkClient {
   async dispatchRemoteTraining(
     options: DispatchRemoteTrainingOptions
   ): Promise<RemoteTrainingResult> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || !isSocketOpen(this.ws)) {
       throw new Error('Server WebSocket non connesso per il training GPU remoto.');
     }
     if (!isE2eCryptoAvailable()) {
@@ -759,7 +784,7 @@ class SyndNetworkClient {
   async dispatchRemoteTask(
     options: DispatchRemoteTaskOptions
   ): Promise<RemoteTaskResult> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || !isSocketOpen(this.ws)) {
       throw new Error(
         'Server di coordinamento WebSocket non connesso per il Task Routing.'
       );
@@ -863,7 +888,7 @@ class SyndNetworkClient {
   }
 
   async dispatchSwarmTask(options: DispatchSwarmTaskOptions): Promise<SwarmTaskResult> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || !isSocketOpen(this.ws)) {
       throw new Error(
         'Server di coordinamento WebSocket non connesso per lo Swarm.'
       );
@@ -1943,7 +1968,7 @@ class SyndNetworkClient {
 
     this.activeWorkerJobs.add(jobId);
     this.handlers?.onWorkerJobsCountChange?.(this.activeWorkerJobs.size);
-    const workerHeartbeatTimer = window.setInterval(() => {
+    const workerHeartbeatTimer = setInterval(() => {
       if (this.activeWorkerJobs.has(jobId)) {
         this.sendJson({ type: 'worker-task-heartbeat', jobId });
       }
@@ -2008,7 +2033,7 @@ class SyndNetworkClient {
         error: formatWorkerError(err, 'Errore esecuzione worker Ollama.'),
       });
     } finally {
-      window.clearInterval(workerHeartbeatTimer);
+      clearInterval(workerHeartbeatTimer);
       this.activeWorkerJobs.delete(jobId);
       this.workerJobKeys.delete(jobId);
       this.workerSendQueues.delete(jobId);

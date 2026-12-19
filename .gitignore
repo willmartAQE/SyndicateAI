@@ -10,6 +10,15 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/
 
+# Sidecar syndicate-core
+core/target/
+
+# Estensione VS Code
+extension/out/
+extension/bin/
+extension/node_modules/
+extension/*.vsix
+
 # Database SQLite locale del server di coordinamento
 server/*.sqlite
 server/*.sqlite-*

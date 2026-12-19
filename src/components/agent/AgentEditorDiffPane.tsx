@@ -6,6 +6,7 @@ import {
   Download,
   Edit3,
   FileCode2,
+  FileDiff,
   FilePlus2,
   FolderOpen,
   GitCommit,
@@ -20,6 +21,7 @@ import { TRANSLATIONS } from '../../i18n/translations';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { saveCodeFile } from '../../services/tauriBridge';
+import { HAS_NATIVE_DIFF, openNativeDiff } from '../../services/ideIntegration';
 import { useAppStore } from '../../store/useAppStore';
 import {
   extractStreamingWritePreview,
@@ -735,6 +737,24 @@ export const AgentEditorDiffPane: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {HAS_NATIVE_DIFF && pending && (
+            <button
+              type="button"
+              onClick={() =>
+                void openNativeDiff({
+                  path: activePath,
+                  originalContent: pending.originalContent,
+                  proposedContent: pending.proposedContent,
+                  title: `Syndicate: ${activePath}`,
+                })
+              }
+              title={t.openNativeDiffBtn}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700"
+            >
+              <FileDiff className="h-3.5 w-3.5" />
+              {t.openNativeDiffBtn}
+            </button>
+          )}
           {pending?.action !== 'delete' && (
             <button
               type="button"

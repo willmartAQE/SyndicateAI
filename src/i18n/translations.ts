@@ -28,6 +28,7 @@ export interface TranslationDict {
     agentModeBtn: string;
     networkTabBtn: string;
     networkTabTooltip: string;
+    tokenSpeedTooltip: string;
     backToIdeBtn: string;
     donateBtn: string;
     donateTooltip: string;
@@ -335,6 +336,7 @@ export interface TranslationDict {
     editManuallyBtn: string;
     saveFileBtn: string;
     viewDiffBtn: string;
+    openNativeDiffBtn: string;
     commitChangesBtn: string;
     fileMarkedDeleted: string;
     chatTitle: string;
@@ -434,6 +436,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       agentModeBtn: 'Agent Mode',
       networkTabBtn: 'Rete & Crediti',
       networkTabTooltip: 'Apri o chiudi la scheda dedicata di Sharing Mode, Crediti SYND, Potenza Live e Classifica',
+      tokenSpeedTooltip: 'Velocità di generazione live (token al secondo) del modello in esecuzione',
       backToIdeBtn: 'Torna all’IDE',
       donateBtn: 'Donate',
       donateTooltip: 'Supporta Syndicate AI e il Data Center della community',
@@ -825,6 +828,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       editManuallyBtn: 'Modifica Manualmente',
       saveFileBtn: 'Salva File',
       viewDiffBtn: 'Mostra Diff',
+      openNativeDiffBtn: 'Apri diff VS Code',
       commitChangesBtn: 'Commit Git',
       fileMarkedDeleted: 'File contrassegnato per eliminazione dall’agente AI.',
       chatTitle: 'Agent Mode Chat',
@@ -925,6 +929,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       agentModeBtn: 'Agent Mode',
       networkTabBtn: 'Network & Credits',
       networkTabTooltip: 'Open or close the dedicated Sharing Mode, SYND Credits, Live Power & Leaderboard view',
+      tokenSpeedTooltip: 'Live generation speed (tokens per second) of the running model',
       backToIdeBtn: 'Back to IDE',
       donateBtn: 'Donate',
       donateTooltip: 'Support Syndicate AI & the community Data Center',
@@ -1316,6 +1321,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       editManuallyBtn: 'Edit Manually',
       saveFileBtn: 'Save File',
       viewDiffBtn: 'View Diff',
+      openNativeDiffBtn: 'Open VS Code diff',
       commitChangesBtn: 'Commit Changes',
       fileMarkedDeleted: 'File marked for deletion by AI agent.',
       chatTitle: 'Agent Mode Chat',

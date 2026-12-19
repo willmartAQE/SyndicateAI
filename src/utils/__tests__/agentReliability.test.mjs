@@ -53,6 +53,7 @@ function loadTsModule(relPathFromSrc) {
 const { evaluatePromptRoute } = loadTsModule('utils/preRouter.ts');
 const {
   parseAgentToolActions,
+  parseAgentPlanResponse,
   extractStreamingWritePreview,
   reviewStaticContent,
   validateFrontendProjectIntegrity,
@@ -65,6 +66,11 @@ const {
   buildAgentSingleFilePrompt,
   isGreenfieldWebAppRequest,
   buildAgentPlanPrompt,
+  compressPromptContextForRag,
+  compactExternalContextForStep,
+  detectAmbiguousAgentRequest,
+  extractRuntimesLine,
+  extractSearchKeywordsForPrePlan,
   detectRequestedTechStack,
 } = loadTsModule('utils/agentPrompt.ts');
 const { selectAgentP2pRoute } = loadTsModule('utils/modelAvailability.ts');
@@ -129,6 +135,25 @@ test('parseAgentToolActions & extractStreamingWritePreview support double-angle 
   assert.equal(parsedWrite.actions.length, 1);
   assert.equal(parsedWrite.actions[0].type, 'write_file');
   assert.equal(parsedWrite.actions[0].path, 'app.js');
+});
+
+test('parseAgentToolActions parses read-only SYND_PROBE blocks and rejects mutating ones', () => {
+  const raw = [
+    'Checking which libraries are available.',
+    '<<<SYND_PROBE>>>python3 -c "import openpyxl"<<<END_SYND_PROBE>>>',
+    '<<<SYND_PROBE>>>node --version<<<END_SYND_PROBE>>>',
+    '<<<SYND_PROBE>>>rm -rf build<<<END_SYND_PROBE>>>',
+    '<<<SYND_PROBE>>>npm install left-pad<<<END_SYND_PROBE>>>',
+  ].join('\n');
+
+  const { actions, summaryText } = parseAgentToolActions(raw, []);
+  const probes = actions.filter((a) => a.type === 'probe_environment');
+  assert.deepEqual(
+    probes.map((a) => a.command),
+    ['python3 -c "import openpyxl"', 'node --version']
+  );
+  assert.ok(!actions.some((a) => a.type === 'run_command'));
+  assert.ok(!summaryText.includes('SYND_PROBE'));
 });
 
 test('preRouter allows auto-execution for feedback complaints like "non è cambiato nulla..."', () => {
@@ -449,6 +474,446 @@ test('general Antigravity contracts extract DOM, HTTP routes, Python/JS symbols,
     ['templates/index.html', 'static/styles.css', 'static/app.js']
   );
   assert.equal(flaskIssues.length, 0);
+});
+
+test('autonomous architecture enables full-stack reasoning for live external data and preserves runtimes with RAG', () => {
+  assert.equal(
+    isGreenfieldWebAppRequest(
+      'crea una web app per analisi dati reali recuperati da yahoo Finance',
+      []
+    ),
+    false
+  );
+  const ctx = {
+    projectRoot: '/Users/demo/Desktop/Prova',
+    projectName: 'Prova',
+    fileCount: 1,
+    totalLines: 10,
+    treeText: 'index.html',
+    recentCommits: [],
+    mainFiles: [{ path: 'index.html', content: '<html></html>' }],
+    promptContext: 'Project: Prova\nAvailable runtimes: python3, node\nProject structure:\nindex.html',
+  };
+  const compressed = compressPromptContextForRag(ctx);
+  assert.ok(compressed.includes('Available runtimes: python3, node'));
+
+  const planPrompt = buildAgentPlanPrompt(
+    'crea una web app per analisi dati reali recuperati da yahoo Finance',
+    ctx,
+    'it',
+    [],
+    '',
+    'Relevant context chunk'
+  );
+  assert.ok(planPrompt.includes('AUTONOMOUS ARCHITECTURAL REASONING'));
+  assert.ok(planPrompt.includes('Available runtimes: python3, node'));
+  assert.ok(planPrompt.includes('index.html'));
+  assert.ok(planPrompt.includes('urllib.request'));
+});
+
+test('validateFrontendProjectIntegrity catches duplicate top-level decls, fake/CORS APIs, and unlinked scripts without false positives', () => {
+  const brokenIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content:
+          '<!DOCTYPE html><html><body><section id="dashboard"></section><script src="app.js"></script></body></html>',
+      },
+      {
+        path: 'app.js',
+        content: [
+          'const fetchBtn = document.getElementById("fetchButton");',
+          'const fetchBtn = document.getElementById("fetchButton");',
+          'async function load() { const r = await fetch("https://api.yfinance.com/v1/finance/quote?symbol=AAPL"); return r.json(); }',
+          'function helperA() { const x = 1; return x; }',
+          'function helperB() { const x = 2; return x; }',
+        ].join('\n'),
+      },
+      {
+        path: 'scripts.js',
+        content: 'const input = document.getElementById("symbolInput"); fetch("https://query1.finance.yahoo.com/v8/finance/chart/AAPL").then(r => r.json());',
+      },
+    ],
+    ['index.html', 'app.js', 'scripts.js']
+  );
+
+  assert.ok(brokenIssues.some((m) => m.includes('Dichiarazione duplicata allo scope principale') && m.includes('fetchBtn')));
+  assert.ok(brokenIssues.some((m) => m.includes('api.yfinance.com')));
+  assert.ok(brokenIssues.some((m) => m.includes('query1.finance.yahoo.com')));
+  assert.ok(brokenIssues.some((m) => m.includes('Script client duplicato o scollegato') && m.includes('scripts.js')));
+  assert.ok(brokenIssues.some((m) => m.includes('#fetchButton')));
+  assert.ok(!brokenIssues.some((m) => m.includes(' x ')));
+
+  // Server-side Node files using Yahoo/external URLs must NOT trigger client CORS warnings
+  const serverIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'server.js',
+        content:
+          'import http from "node:http";\nasync function pull() { const r = await fetch("https://query1.finance.yahoo.com/v8/finance/chart/AAPL"); return r.json(); }',
+      },
+    ],
+    ['server.js', 'package.json']
+  );
+  assert.equal(serverIssues.length, 0);
+});
+
+test('enforceGreenfieldWebAppPlan appends UI files when web app plan only produced backend and validateFrontendProjectIntegrity checks full-stack parity', () => {
+  const backendOnlyPlan = {
+    explanation: 'Backend Python per dati live.',
+    files: [
+      { path: 'requirements.txt', action: 'create', summary: 'Dipendenze' },
+      { path: 'server.py', action: 'create', summary: 'API HTTP' },
+    ],
+    commands: [],
+    commitMessage: 'feat: backend',
+  };
+  const completedPlan = enforceGreenfieldWebAppPlan(
+    backendOnlyPlan,
+    'crea una web app per analisi dati reali',
+    []
+  );
+  assert.deepEqual(
+    Array.from(completedPlan.files.map((f) => f.path)),
+    ['requirements.txt', 'server.py', 'index.html', 'styles.css', 'app.js']
+  );
+
+  // Non tocca script CLI/non-web (nessun WEB_UI_INTENT_RE)
+  const cliPlan = enforceGreenfieldWebAppPlan(
+    backendOnlyPlan,
+    'crea uno script python CLI per scaricare prezzi',
+    []
+  );
+  assert.equal(cliPlan.files.length, 2);
+
+  // buildAgentSingleFilePrompt propaga FULL PLAN ARCHITECTURE
+  const stepPrompt = buildAgentSingleFilePrompt({
+    userRequest: 'crea una web app',
+    planSummary: 'create: server.py\ncreate: index.html',
+    filePath: 'server.py',
+    fileAction: 'create',
+    fileSummary: 'Server HTTP',
+    relatedFiles: [],
+    language: 'it',
+  });
+  assert.ok(stepPrompt.includes('FULL PLAN ARCHITECTURE'));
+  assert.ok(stepPrompt.includes('create: index.html'));
+
+  // Rileva UI mancante, pin obsoleti, rotta '/' assente e endpoint /api/ non allineato
+  const brokenFullStack = validateFrontendProjectIntegrity(
+    [
+      { path: 'requirements.txt', content: 'Flask==2.2.2\nyahoo_fin==0.8.0\nnumpy==1.21.5\n' },
+      { path: 'server.py', content: '@app.route("/api/stock_price")\ndef p(): return {}\n' },
+    ],
+    ['requirements.txt', 'server.py'],
+    { requireWebUi: true }
+  );
+  assert.ok(brokenFullStack.some((m) => m.includes('manca il frontend UI')));
+  assert.ok(brokenFullStack.some((m) => m.includes('yahoo_fin')));
+  assert.ok(brokenFullStack.some((m) => m.includes('Pin storici')));
+
+  const mismatchedRoutes = validateFrontendProjectIntegrity(
+    [
+      { path: 'server.py', content: '@app.route("/api/quote")\ndef q(): return {}\n' },
+      { path: 'index.html', content: '<!DOCTYPE html><html><body><div id="out"></div><script src="app.js"></script></body></html>' },
+      { path: 'app.js', content: 'const el = document.getElementById("out"); async function go(){ const r = await fetch("/api/history?s=AAPL"); return r.json(); }' },
+    ],
+    ['server.py', 'index.html', 'app.js'],
+    { requireWebUi: true }
+  );
+  assert.ok(mismatchedRoutes.some((m) => m.includes('non serve la UI HTML')));
+  assert.ok(mismatchedRoutes.some((m) => m.includes('/api/history')));
+
+  const cleanFullStack = validateFrontendProjectIntegrity(
+    [
+      { path: 'requirements.txt', content: 'flask\nyfinance\n' },
+      {
+        path: 'server.py',
+        content:
+          'app = Flask(__name__, static_folder=".", static_url_path="")\n@app.route("/")\ndef idx(): return send_from_directory(".", "index.html")\n@app.route("/api/quote")\ndef q(): return {}\n',
+      },
+      { path: 'index.html', content: '<!DOCTYPE html><html><body><div id="out"></div><script src="app.js"></script></body></html>' },
+      { path: 'app.js', content: 'const el = document.getElementById("out"); async function go(){ const r = await fetch("/api/quote?s=AAPL"); return r.json(); }' },
+    ],
+    ['requirements.txt', 'server.py', 'index.html', 'app.js'],
+    { requireWebUi: true }
+  );
+  assert.equal(cleanFullStack.length, 0);
+});
+
+test('compactExternalContextForStep preserves README features and integrity catches Flask/Canvas/orphan-TS mismatches', () => {
+  const longGithubContext = [
+    '=== CONTESTO WEB / DOCUMENTAZIONE / GITHUB (LETTO AUTOMATICAMENTE) ===',
+    'Link 1: FinceptTerminal',
+    'Repository: Fincept-Corporation/FinceptTerminal',
+    '--- README ---\nFinceptTerminal is a financial terminal with watchlist, candlesticks, screener, and economic calendar.',
+    'Repository Files (recursive):\n' + 'src/file.rs\n'.repeat(160),
+    '--- Cargo.toml ---\n[package]\nname="fincept"\n',
+  ].join('\n');
+
+  const compacted = compactExternalContextForStep(longGithubContext, 2000);
+  assert.ok(compacted && compacted.includes('FinceptTerminal is a financial terminal'));
+  assert.ok(!compacted.includes('Cargo.toml'));
+  assert.ok(extractRuntimesLine('Project: Demo\nAvailable runtimes: python3 3.13 (stdlib only)\n')?.includes('stdlib only'));
+
+  const stepWithRuntime = buildAgentSingleFilePrompt({
+    userRequest: 'crea una web app',
+    runtimesSummary: 'Available runtimes: python3 3.13 (stdlib only)',
+    filePath: 'server.py',
+    fileAction: 'create',
+    fileSummary: 'HTTP server',
+    relatedFiles: [],
+    language: 'it',
+  });
+  assert.ok(stepWithRuntime.includes('Available runtimes: python3 3.13 (stdlib only)'));
+
+  const flaskAndCanvasIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'server.py',
+        content: 'from flask import Flask, render_template\napp = Flask(__name__)\n@app.route("/")\ndef index(): return render_template("index.html")\n',
+      },
+      {
+        path: 'index.html',
+        content: '<!DOCTYPE html><html><body><canvas id="stock-chart"></canvas><script src="app.js"></script></body></html>',
+      },
+      {
+        path: 'app.js',
+        content: 'const c = document.getElementById("stock-chart"); new Chart(c, {});',
+      },
+      {
+        path: 'src/main.ts',
+        content: 'import express from "express"; const app = express(); app.listen(3000);',
+      },
+    ],
+    ['server.py', 'index.html', 'app.js', 'src/main.ts'],
+    { requireWebUi: true }
+  );
+
+  assert.ok(flaskAndCanvasIssues.some((m) => m.includes("render_template('index.html')")));
+  assert.ok(flaskAndCanvasIssues.some((m) => m.includes('static_folder')));
+  assert.ok(flaskAndCanvasIssues.some((m) => m.includes('new Chart')));
+  assert.ok(flaskAndCanvasIssues.some((m) => m.includes('Backend Node/TS ridondante')));
+
+  const blankCanvasIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: '<!DOCTYPE html><html><body><canvas id="stock-chart"></canvas><script src="app.js"></script></body></html>',
+      },
+      {
+        path: 'app.js',
+        content:
+          'document.addEventListener("DOMContentLoaded", () => { const c = document.getElementById("stock-chart"); const panel = document.getElementById("stock-chart"); console.log(c, panel); });',
+      },
+    ],
+    ['index.html', 'app.js']
+  );
+  assert.ok(blankCanvasIssues.some((m) => m.includes("getContext('2d')")));
+
+  // Regression test: live external data + web app on empty folder must NEVER collide examplePath with index.html
+  const clonePrompt =
+    'crea una web app per il trading online che sia il clone di questa repository:\nhttps://github.com/Fincept-Corporation/FinceptTerminal con dati reali che possono essere recuperati da yahoo Finance';
+  const emptyCtxWithPython = {
+    projectRoot: '/Users/demo/Desktop/Prova',
+    projectName: 'Prova',
+    fileCount: 0,
+    totalLines: 0,
+    treeText: '.gitignore',
+    recentCommits: [],
+    mainFiles: [],
+    promptContext: 'Project: Prova (0 files, 0 lines)\nAvailable runtimes: python3 3.13 (stdlib only)\nProject structure:\n.gitignore',
+  };
+  const renderedPlanPrompt = buildAgentPlanPrompt(clonePrompt, emptyCtxWithPython, 'it');
+  assert.ok(renderedPlanPrompt.includes('"path": "server.py"'));
+  assert.ok(!renderedPlanPrompt.includes('{ "path": "index.html", "action": "create", "summary": "<Backend HTTP server'));
+  assert.ok(renderedPlanPrompt.includes('"path": "index.html"'));
+
+  const wronglyDedupedPlan = {
+    explanation: 'Creazione web app.',
+    files: [
+      {
+        path: 'index.html',
+        action: 'create',
+        summary: 'Backend HTTP server Python utilizzando ThreadingHTTPServer e SimpleHTTPRequestHandler',
+      },
+      { path: 'styles.css', action: 'create', summary: 'CSS' },
+      { path: 'app.js', action: 'create', summary: 'JS' },
+    ],
+    commands: [],
+    commitMessage: 'feat: clone',
+  };
+  const repairedClonePlan = enforceGreenfieldWebAppPlan(wronglyDedupedPlan, clonePrompt, ['.gitignore']);
+  assert.equal(repairedClonePlan.files[0].path, 'server.py');
+  const htmlPlanItem = repairedClonePlan.files.find((f) => f.path === 'index.html');
+  assert.ok(htmlPlanItem && htmlPlanItem.summary.includes('HTML'));
+
+  // Empty placeholder sections must be caught unless dynamically populated by JS
+  const stubSectionsIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><body>',
+          '<section id="dashboard"><h2>Dashboard</h2><!-- Content goes here --></section>',
+          '<section id="markets"><h2>Markets</h2><!-- Content goes here --></section>',
+          '<section id="portfolio"><h2>Portfolio</h2></section>',
+          '<script src="app.js"></script></body></html>',
+        ].join(''),
+      },
+      {
+        path: 'app.js',
+        content: 'document.addEventListener("DOMContentLoaded", () => { console.log("ready"); });',
+      },
+    ],
+    ['index.html', 'app.js']
+  );
+  assert.ok(stubSectionsIssues.some((m) => m.includes('sezioni vuote o segnaposto')));
+
+  const dynamicShellClean = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><body>',
+          '<section id="dashboard"><h2>Dashboard</h2></section>',
+          '<section id="markets"><h2>Markets</h2></section>',
+          '<script src="app.js"></script></body></html>',
+        ].join(''),
+      },
+      {
+        path: 'app.js',
+        content:
+          'document.getElementById("dashboard").innerHTML = "<div>Active</div>"; document.getElementById("markets").innerHTML = "<div>Rows</div>";',
+      },
+    ],
+    ['index.html', 'app.js']
+  );
+  assert.equal(dynamicShellClean.length, 0);
+
+  // Lazy JS stubs, clearRect-only canvas, and unhandled data-tab links must be caught
+  const lazyJsIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'index.html',
+        content: [
+          '<!DOCTYPE html><html><body><nav>',
+          '<a href="#" data-tab="dashboard">Dashboard</a>',
+          '<a href="#" data-tab="markets">Markets</a>',
+          '<a href="#" data-tab="portfolio">Portfolio</a>',
+          '<a href="#" data-tab="news">News</a>',
+          '<a href="#" data-tab="screener">Screener</a>',
+          '<a href="#" data-tab="economics">Economics</a>',
+          '</nav><section id="kpi"></section><section id="dataTable"></section><canvas id="mainChart"></canvas><script src="app.js"></script></body></html>',
+        ].join(''),
+      },
+      {
+        path: 'app.js',
+        content: [
+          'document.addEventListener("DOMContentLoaded", () => {',
+          '  const kpi = document.getElementById("kpi");',
+          '  const dataTable = document.getElementById("dataTable");',
+          '  const ctx = document.getElementById("mainChart").getContext("2d");',
+          '  function renderView(id) {',
+          '    ctx.clearRect(0, 0, 300, 150);',
+          '    switch (id) {',
+          '      case "dashboard": dataTable.innerHTML = "<table><tr><th>Column 1</th></tr><tr><td>Data 1</td></tr></table>"; break;',
+          '      // Add more cases for other tabs',
+          '      default: kpi.innerHTML = "<p>No data available.</p>";',
+          '    }',
+          '  }',
+          '  renderView("dashboard");',
+          '});',
+        ].join('\n'),
+      },
+    ],
+    ['index.html', 'app.js']
+  );
+  assert.ok(lazyJsIssues.some((m) => m.includes('disegna un grafico reale')));
+  assert.ok(lazyJsIssues.some((m) => m.includes('placeholder/stub incompleti')));
+  assert.ok(lazyJsIssues.some((m) => m.includes('non sono gestite in JS')));
+});
+
+test('pre-plan exploration keywords, ambiguity clarification trigger, and schema clarification parsing behave reliably', () => {
+  const kws = extractSearchKeywordsForPrePlan(
+    'Modifica AuthController.ts e fix login JWT su https://example.com'
+  );
+  assert.ok(kws.includes('AuthController.ts'));
+  assert.ok(kws.includes('login'));
+  assert.ok(kws.includes('JWT'));
+  assert.ok(!kws.some((k) => k.includes('https')));
+
+  const vague = detectAmbiguousAgentRequest('migliora il progetto', 5, 'it');
+  assert.ok(vague && vague.options.length === 3);
+  assert.equal(detectAmbiguousAgentRequest('migliora il progetto', 0, 'it'), null);
+  assert.equal(
+    detectAmbiguousAgentRequest('correggi SyntaxError in app.js', 5, 'it'),
+    null
+  );
+
+  const clarifyPlan = parseAgentPlanResponse(
+    '```json\n{"explanation":"Serve un dettaglio","files":[],"commands":[],"commitMessage":"chore: clarify","clarificationQuestion":"Quale DB preferisci?","clarificationOptions":["SQLite","PostgreSQL"]}\n```',
+    'aggiungi persistenza'
+  );
+  assert.equal(clarifyPlan.files.length, 0);
+  assert.equal(clarifyPlan.clarificationQuestion, 'Quale DB preferisci?');
+  assert.deepEqual(Array.from(clarifyPlan.clarificationOptions || []), ['SQLite', 'PostgreSQL']);
+});
+
+test('Next.js/TypeScript plans avoid unwanted server.py injection and integrity catches broken TS/JSX/Next patterns', () => {
+  const nextPlan = {
+    explanation: 'Crea app Next.js 15 App Router con DataHub.',
+    files: [
+      { path: 'app/layout.tsx', action: 'create', summary: 'Root layout' },
+      { path: 'app/page.tsx', action: 'create', summary: 'Dashboard page' },
+      { path: 'app/api/datahub/route.ts', action: 'create', summary: 'Route handler' },
+    ],
+    commands: [],
+    commitMessage: 'feat: nextjs app',
+  };
+  const repairedNextPlan = enforceGreenfieldWebAppPlan(
+    nextPlan,
+    'Genera una web application Next.js 15 (App Router) con dati reali',
+    ['.gitignore']
+  );
+  assert.ok(!repairedNextPlan.files.some((f) => f.path === 'server.py'));
+  assert.equal(repairedNextPlan.files[0].path, 'package.json');
+  assert.equal(repairedNextPlan.files[1].path, 'tsconfig.json');
+
+  const brokenNextIssues = validateFrontendProjectIntegrity(
+    [
+      {
+        path: 'app/page.tsx',
+        content: [
+          "import React from 'react';",
+          "import { useRouter } from 'next/router';",
+          "import { Button } from 'shadcn/ui';",
+          "import { useDataHub } from '../datahub/hub';",
+          'export default function Page() { return <main><div>{/* Content goes here */}</div><footer>{/* Footer content */}</footer></main>; }',
+        ].join('\n'),
+      },
+      {
+        path: 'app/api/datahub/route.ts',
+        content: [
+          "import { NextRequest, NextResponse } from 'next/server';",
+          "import { ServerAction } from 'next/server';",
+          "import { NextRequest, NextResponse } from 'next/server';",
+          'export const WebSocket = async () => NextResponse.json({});',
+        ].join('\n'),
+      },
+    ],
+    ['app/page.tsx', 'app/api/datahub/route.ts']
+  );
+
+  assert.ok(brokenNextIssues.some((m) => m.includes('package.json')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('tsconfig.json')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('next/router')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('shadcn/ui')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('Import locale inesistente')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('segnaposto JSX vuoti')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('Import duplicato allo stesso scope')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('ServerAction')));
+  assert.ok(brokenNextIssues.some((m) => m.includes('WebSocket')));
 });
 
 

@@ -1,0 +1,130 @@
+{
+  "name": "syndicate",
+  "displayName": "Syndicate AI",
+  "description": "Client di syndicate-core (spike Fase 0): avvia il sidecar e parla JSON-RPC su stdio.",
+  "version": "0.1.61",
+  "publisher": "syndicate-ai",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "icon": "icon.png",
+  "homepage": "https://willmartaqe.github.io/SyndicateAI/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/willmartAQE/SyndicateAI.git",
+    "directory": "extension"
+  },
+  "bugs": {
+    "url": "https://github.com/willmartAQE/SyndicateAI/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "syndicate.ping",
+        "title": "Syndicate: Ping core"
+      },
+      {
+        "command": "syndicate.registerNode",
+        "title": "Syndicate: Register node"
+      },
+      {
+        "command": "syndicate.openChat",
+        "title": "Syndicate: Apri pannello"
+      },
+      {
+        "command": "syndicate.showStatus",
+        "title": "Syndicate: Show core status"
+      },
+      {
+        "command": "syndicate.acceptNativeDiff",
+        "title": "Syndicate: Accetta modifica",
+        "icon": "$(check)"
+      },
+      {
+        "command": "syndicate.rejectNativeDiff",
+        "title": "Syndicate: Rifiuta modifica",
+        "icon": "$(close)"
+      },
+      {
+        "command": "syndicate.openNativeTerminal",
+        "title": "Syndicate: Apri terminale sandbox",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "syndicate.openProject",
+        "title": "Syndicate: Apri progetto"
+      },
+      {
+        "command": "syndicate.acceptAllChanges",
+        "title": "Syndicate: Accetta tutte le modifiche"
+      },
+      {
+        "command": "syndicate.rollbackCheckpoint",
+        "title": "Syndicate: Ripristina checkpoint"
+      },
+      {
+        "command": "syndicate.runSandboxCommand",
+        "title": "Syndicate: Esegui comando sandbox"
+      },
+      {
+        "command": "syndicate.updateSidecar",
+        "title": "Syndicate: Aggiorna sidecar"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "syndicate.acceptNativeDiff",
+          "when": "resourceScheme == syndicate-diff",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndicate.rejectNativeDiff",
+          "when": "resourceScheme == syndicate-diff",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Syndicate AI",
+      "properties": {
+        "syndicate.coreBinaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Percorso del binario syndicate-core. Se vuoto, viene risolto automaticamente (env SYNDICATE_CORE_BIN, bin/ dell'estensione, target/debug in sviluppo)."
+        },
+        "syndicate.heartbeatMs": {
+          "type": "number",
+          "default": 5000,
+          "description": "Intervallo (ms) delle notifiche heartbeat inviate dal core."
+        },
+        "syndicate.sidecarUpdateUrl": {
+          "type": "string",
+          "default": "",
+          "description": "URL del manifest JSON per gli aggiornamenti del sidecar syndicate-core. Se vuoto, l'updater è disattivato. Il manifest espone `version` e `assets[<target>] = { url, sha256 }` (target: darwin-x64/arm64, linux-x64/arm64/armhf, win32-x64/arm64)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./ && npm run build:orchestration && npm run build:webview",
+    "build:orchestration": "node build-orchestration.mjs",
+    "build:webview": "node build-webview.mjs",
+    "package": "node scripts/package-extension.mjs",
+    "test": "node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^5.4.0"
+  }
+}

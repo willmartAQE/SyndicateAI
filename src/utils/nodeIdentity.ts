@@ -1,5 +1,8 @@
 // Gestione identità crittografica anonima ECDSA P-256 lato client (zero dati personali).
-// La chiave privata resta esclusivamente nel localStorage locale del dispositivo.
+// La chiave privata resta esclusivamente nello storage locale del dispositivo
+// (`localStorage` nella webview, `globalState` iniettato nell'extension host).
+
+import { getWebCrypto, getKeyValueStore } from './runtimeEnv';
 
 const PUB_KEY_STORAGE = 'synd_ai_identity_pub';
 const PRIV_KEY_STORAGE = 'synd_ai_identity_priv';
@@ -38,7 +41,8 @@ export async function getOrCreateNodeIdentity(): Promise<{
   publicKey: string;
   privateKey: CryptoKey;
 } | null> {
-  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+  const webCrypto = getWebCrypto();
+  if (!webCrypto) {
     return null;
   }
 
@@ -48,12 +52,12 @@ export async function getOrCreateNodeIdentity(): Promise<{
 
   cachedIdentityPromise = (async () => {
     try {
-      const savedPub = localStorage.getItem(PUB_KEY_STORAGE);
-      const savedPriv = localStorage.getItem(PRIV_KEY_STORAGE);
+      const savedPub = getKeyValueStore().getItem(PUB_KEY_STORAGE);
+      const savedPriv = getKeyValueStore().getItem(PRIV_KEY_STORAGE);
 
       if (savedPub && savedPriv) {
         const privBytes = base64ToBytes(savedPriv);
-        const privateKey = await window.crypto.subtle.importKey(
+        const privateKey = await webCrypto.subtle.importKey(
           'pkcs8',
           privBytes.buffer as ArrayBuffer,
           { name: 'ECDSA', namedCurve: 'P-256' },
@@ -63,19 +67,19 @@ export async function getOrCreateNodeIdentity(): Promise<{
         return { publicKey: savedPub, privateKey };
       }
 
-      const keyPair = await window.crypto.subtle.generateKey(
+      const keyPair = await webCrypto.subtle.generateKey(
         { name: 'ECDSA', namedCurve: 'P-256' },
         true,
         ['sign', 'verify']
       );
 
-      const spki = await window.crypto.subtle.exportKey('spki', keyPair.publicKey);
-      const pkcs8 = await window.crypto.subtle.exportKey('pkcs8', keyPair.privateKey);
+      const spki = await webCrypto.subtle.exportKey('spki', keyPair.publicKey);
+      const pkcs8 = await webCrypto.subtle.exportKey('pkcs8', keyPair.privateKey);
       const publicKeyB64 = bytesToBase64(new Uint8Array(spki));
       const privateKeyB64 = bytesToBase64(new Uint8Array(pkcs8));
 
-      localStorage.setItem(PUB_KEY_STORAGE, publicKeyB64);
-      localStorage.setItem(PRIV_KEY_STORAGE, privateKeyB64);
+      getKeyValueStore().setItem(PUB_KEY_STORAGE, publicKeyB64);
+      getKeyValueStore().setItem(PRIV_KEY_STORAGE, privateKeyB64);
 
       return { publicKey: publicKeyB64, privateKey: keyPair.privateKey };
     } catch {
@@ -93,14 +97,15 @@ export async function signRegisterRequest(
   nodeId: string | null
 ): Promise<SignedRegisterAuth | null> {
   const identity = await getOrCreateNodeIdentity();
-  if (!identity || !window.crypto?.subtle) return null;
+  const webCrypto = getWebCrypto();
+  if (!identity || !webCrypto) return null;
 
   try {
     const authTimestamp = Date.now();
     const message = `register:${nodeId && nodeId.trim() ? nodeId.trim() : 'new'}:${authTimestamp}`;
     const encoded = new TextEncoder().encode(message);
 
-    const sigBuffer = await window.crypto.subtle.sign(
+    const sigBuffer = await webCrypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
       identity.privateKey,
       encoded

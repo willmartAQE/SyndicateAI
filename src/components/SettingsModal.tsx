@@ -17,6 +17,7 @@ import {
   Sparkles,
   Sun,
   User,
+  Wand2,
   X,
 } from 'lucide-react';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -30,6 +31,7 @@ import {
   buildModelAvailabilityOptions,
   formatModelOptionLabel,
 } from '../utils/modelAvailability';
+import { isTaskProfileEnabled, TASK_PROFILE_FLAG_KEY } from '../utils/taskProfile';
 import { EngineRecommendationCard } from './EngineRecommendationCard';
 import { LoraTrainingTab } from './LoraTrainingTab';
 import { TutorialGuideContent } from './TutorialModal';
@@ -89,6 +91,7 @@ export const SettingsModal: React.FC = () => {
   const [customPullModel, setCustomPullModel] = useState('');
   const [draftLang, setDraftLang] = useState<Language>(language);
   const [isSaving, setIsSaving] = useState(false);
+  const [taskProfileEnabled, setTaskProfileEnabled] = useState(false);
 
   // Sincronizza i campi quando la modale viene aperta
   useEffect(() => {
@@ -99,9 +102,24 @@ export const SettingsModal: React.FC = () => {
       setDraftEngineApiKey(engineApiKey);
       setDraftModel(selectedModel);
       setDraftLang(language);
+      setTaskProfileEnabled(isTaskProfileEnabled());
       void refreshLeaderboard();
     }
   }, [isSettingsOpen, nodeName, serverUrl, ollamaUrl, engineApiKey, selectedModel, language, refreshLeaderboard]);
+
+  const handleToggleTaskProfile = () => {
+    const next = !taskProfileEnabled;
+    setTaskProfileEnabled(next);
+    try {
+      if (next) {
+        localStorage.setItem(TASK_PROFILE_FLAG_KEY, '1');
+      } else {
+        localStorage.removeItem(TASK_PROFILE_FLAG_KEY);
+      }
+    } catch {
+      // localStorage può essere indisponibile in ambienti non-browser: ignora.
+    }
+  };
 
   useEffect(() => {
     if (isSettingsOpen) {
@@ -238,6 +256,36 @@ export const SettingsModal: React.FC = () => {
                     <span
                       className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
                         isSharing ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle Motore Task Adattivo (Task Profile) */}
+                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                      <Wand2 className="h-3.5 w-3.5 text-cyan-400" />
+                      {language === 'en' ? 'Adaptive Task Engine' : 'Motore Task Adattivo'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      {language === 'en'
+                        ? 'The agent plans any deliverable itself (book, website, spreadsheet…) and declares the right environment instead of guessing per type.'
+                        : "L'agente progetta da sé qualsiasi deliverable (libro, sito, foglio di calcolo…) e dichiara l'ambiente giusto invece di indovinare per tipo."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={taskProfileEnabled}
+                    onClick={handleToggleTaskProfile}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                      taskProfileEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                        taskProfileEnabled ? 'translate-x-5' : 'translate-x-0'
                       }`}
                     />
                   </button>

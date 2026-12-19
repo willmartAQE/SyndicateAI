@@ -1,7 +1,10 @@
 import { AgentPlannedFileChange } from '../types';
 import {
+  detectRequestedTechStack,
   isBookPdfAssemblyRequest,
   isGreenfieldWebAppRequest,
+  needsServerBackend,
+  WEB_UI_INTENT_RE,
 } from './agentPrompt';
 
 export interface SurgicalEditBlock {
@@ -18,13 +21,16 @@ export type ParsedAgentToolAction =
   | { type: 'edit_file'; path: string; edits: SurgicalEditBlock[] }
   | { type: 'delete_file'; path: string }
   | { type: 'create_directory'; path: string }
-  | { type: 'run_command'; command: string };
+  | { type: 'run_command'; command: string }
+  | { type: 'probe_environment'; command: string };
 
 export interface ParsedAgentPlanResponse {
   explanation: string;
   files: AgentPlannedFileChange[];
   commands: string[];
   commitMessage: string;
+  clarificationQuestion?: string | null;
+  clarificationOptions?: string[];
 }
 
 export function enforceBookPdfAssemblyPlan(
@@ -64,6 +70,167 @@ export function enforceGreenfieldWebAppPlan(
   userRequest: string,
   projectPaths: string[]
 ): ParsedAgentPlanResponse {
+  const meaningful = projectPaths.filter((p) => {
+    const clean = p.trim().toLowerCase();
+    return clean && clean !== '.gitignore' && !clean.startsWith('.syndai/') && !clean.startsWith('.git/');
+  });
+  const hasExistingUiOrPkg = meaningful.some(
+    (p) => /(?:^|\/)package\.json$/i.test(p) || /\.(?:html?|php|jsx|tsx|vue)$/i.test(p)
+  );
+  const cleanUserReq = userRequest.split(/\n===\s*(?:CONTESTO WEB|EXTERNAL WEB)\b/i)[0] || userRequest;
+  const hasPlannedUi = plan.files.some((f) => /\.(?:html?|php|phtml|jsx|tsx|vue)$/i.test(f.path));
+  const hasPlannedTsBackend = plan.files.some((f) =>
+    /(?:^|\/)(?:app\/api\/|src\/app\/api\/|pages\/api\/|src\/adapters\/|src\/datahub\/|src\/contexts\/|next\.config\.|package\.json$)/i.test(
+      f.path
+    )
+  );
+  const hasPlannedBackend =
+    hasPlannedTsBackend ||
+    plan.files.some((f) =>
+      /\.(?:py|php|rs|go)$|(?:^|\/)(?:requirements\.txt|server\.[jt]s|backend\.[jt]s|app\.ts|index\.php)$/i.test(
+        f.path
+      )
+    );
+
+  if (!hasExistingUiOrPkg && meaningful.length <= 2 && WEB_UI_INTENT_RE.test(cleanUserReq)) {
+    const isNextOrTsReactPlan =
+      hasPlannedTsBackend ||
+      plan.files.some((f) => /\.(?:tsx|jsx)$/i.test(f.path)) ||
+      /\b(?:next\.?js|react|app\s*router)\b/i.test(cleanUserReq);
+
+    if (isNextOrTsReactPlan) {
+      // Remove any accidentally injected Python server when the plan is TypeScript/Next.js/React without Python request
+      const wantsPythonToo = /\bpython\b/i.test(cleanUserReq) && /\bworker\b/i.test(cleanUserReq);
+      const filtered = wantsPythonToo
+        ? plan.files
+        : plan.files.filter((f) => !/^(?:server\.py|requirements\.txt)$/i.test(f.path));
+      const extras: AgentPlannedFileChange[] = [];
+      if (!filtered.some((f) => f.path === 'package.json')) {
+        extras.push({
+          path: 'package.json',
+          action: 'create',
+          summary: 'Dipendenze reali TypeScript / React / Next.js e script dev/build',
+        });
+      }
+      if (
+        filtered.some((f) => /\.tsx?$/i.test(f.path)) &&
+        !filtered.some((f) => f.path === 'tsconfig.json')
+      ) {
+        extras.push({
+          path: 'tsconfig.json',
+          action: 'create',
+          summary: 'Configurazione TypeScript strict con path alias @/*',
+        });
+      }
+      if (extras.length > 0) {
+        return {
+          ...plan,
+          files: deduplicatePlannedFiles([...extras, ...filtered]),
+        };
+      }
+    }
+
+    const fixedFiles = plan.files.map((f) => {
+      if (
+        /\.html?$/i.test(f.path) &&
+        /\b(?:ThreadingHTTPServer|SimpleHTTPRequestHandler|HTTP\s+server\s+Python|http\.server|Flask)\b/i.test(
+          f.summary
+        ) &&
+        !/\b(?:HTML|UI|layout|shell|interfaccia)\b/i.test(f.summary)
+      ) {
+        return {
+          ...f,
+          summary:
+            'Interfaccia web multi-pannello HTML con header, navigazione/tab, KPI, tabella dati, controlli interattivi e <canvas>',
+        };
+      }
+      return f;
+    });
+
+    if (!hasPlannedBackend && !hasPlannedTsBackend && needsServerBackend(cleanUserReq)) {
+      const requested = detectRequestedTechStack(cleanUserReq);
+      if (requested === 'typescript') {
+        return {
+          ...plan,
+          files: deduplicatePlannedFiles([
+            {
+              path: 'package.json',
+              action: 'create',
+              summary: 'Dipendenze e script Node/TypeScript',
+            },
+            {
+              path: 'tsconfig.json',
+              action: 'create',
+              summary: 'Configurazione TypeScript con alias @/*',
+            },
+            ...fixedFiles.filter((f) => f.path !== 'server.py'),
+          ]),
+        };
+      }
+      const backendPath =
+        requested === 'node'
+          ? 'server.js'
+          : requested === 'php'
+            ? 'index.php'
+            : 'server.py';
+      const backendEntry: AgentPlannedFileChange = {
+        path: backendPath,
+        action: 'create',
+        summary:
+          backendPath === 'server.py'
+            ? 'Backend Python (http.server ThreadingHTTPServer + urllib.request) che serve /, file statici ed endpoint /api/... con dati live e fallback'
+            : `Backend ${backendPath} che serve /, file statici ed endpoint /api/... con dati live e fallback`,
+      };
+      return {
+        ...plan,
+        files: deduplicatePlannedFiles([backendEntry, ...fixedFiles]),
+      };
+    }
+
+    if (hasPlannedBackend && !hasPlannedUi) {
+      const useTemplatesDir = fixedFiles.some((f) => /^templates\//i.test(f.path));
+      const uiFiles: AgentPlannedFileChange[] = useTemplatesDir
+        ? [
+            {
+              path: 'templates/index.html',
+              action: 'create',
+              summary: 'Interfaccia web HTML principale collegata al backend e agli asset statici',
+            },
+            {
+              path: 'static/styles.css',
+              action: 'create',
+              summary: 'Foglio di stile completo responsive con layout componenti e design tokens',
+            },
+            {
+              path: 'static/app.js',
+              action: 'create',
+              summary: 'Logica client-side collegata alle rotte /api/... del backend e rendering UI',
+            },
+          ]
+        : [
+            {
+              path: 'index.html',
+              action: 'create',
+              summary: 'Entry-point HTML principale con controlli interattivi, tabelle e contenitori grafici',
+            },
+            {
+              path: 'styles.css',
+              action: 'create',
+              summary: 'Foglio di stile completo responsive con variabili CSS e layout componenti',
+            },
+            {
+              path: 'app.js',
+              action: 'create',
+              summary: 'Logica client-side collegata alle rotte /api/... del backend e rendering UI',
+            },
+          ];
+      return {
+        ...plan,
+        files: deduplicatePlannedFiles([...fixedFiles, ...uiFiles]),
+      };
+    }
+  }
+
   if (!isGreenfieldWebAppRequest(userRequest, projectPaths)) return plan;
   const hasConcreteMultiFilePlan =
     plan.files.length >= 2 &&
@@ -201,6 +368,56 @@ export function sanitizeAgentCommands(rawCommands: string[]): string[] {
 }
 
 /**
+ * Comandi ammessi per il probing read-only dell'ambiente (scoperta di runtime,
+ * versioni e librerie disponibili). Non modificano alcun file né lo stato del progetto.
+ */
+const READ_ONLY_PROBE_RE = new RegExp(
+  [
+    '^[\\w.:+-]+ --version$',
+    '^[\\w.:+-]+ -(?:v|V)$',
+    '^python3? -c ["\'].*["\']$',
+    '^node -e ["\'].*["\']$',
+    '^ls(?: [^|;&><]*)?$',
+    '^pwd$',
+    '^echo [^|;&><]*$',
+    '^cat [\\w./+-]+$',
+    '^(?:npm|pnpm|yarn|bun) (?:ls|list)(?: [^|;&><]*)?$',
+    '^pip3? (?:list|show|freeze)(?: [^|;&><]*)?$',
+  ].join('|'),
+  'i'
+);
+
+export function isReadOnlyProbeCommand(command: string): boolean {
+  const clean = command.trim();
+  if (!clean) return false;
+  return READ_ONLY_PROBE_RE.test(clean);
+}
+
+/**
+ * Normalizza i comandi contenuti in un blocco <<<SYND_PROBE>>>: sono comandi
+ * read-only di introspezione, quindi non vengono filtrati dalla whitelist dei
+ * binari di build ma solo dalla regola di sola lettura.
+ */
+export function sanitizeProbeCommands(rawCommands: string[]): string[] {
+  const cleaned: string[] = [];
+  for (const raw of rawCommands) {
+    if (!raw) continue;
+    for (const line of raw.split(/\r?\n/g)) {
+      const normalized = line
+        .trim()
+        .replace(/^`+|`+$/g, '')
+        .replace(/^(?:Bash|bash|sh|zsh|shell|\$)\s+/i, '')
+        .replace(/^\$\s*/, '')
+        .trim();
+      if (!normalized) continue;
+      if (!isReadOnlyProbeCommand(normalized)) continue;
+      if (!cleaned.includes(normalized)) cleaned.push(normalized);
+    }
+  }
+  return cleaned;
+}
+
+/**
  * Deduce il linguaggio Monaco Editor dall'estensione del file.
  */
 export function inferMonacoLanguage(filePath: string): string {
@@ -291,6 +508,8 @@ function tryParsePlanJsonLenient(rawJson: string): {
   files?: Array<{ path?: unknown; action?: unknown; summary?: unknown }>;
   commands?: unknown[];
   commitMessage?: unknown;
+  clarificationQuestion?: unknown;
+  clarificationOptions?: unknown[];
 } | null {
   try {
     return JSON.parse(rawJson.trim());
@@ -353,11 +572,24 @@ export function parseAgentPlanResponse(
           ? parsed.commitMessage.trim()
           : `feat(agent): ${fallbackPrompt.slice(0, 60)}`;
 
+      const clarificationQuestion =
+        typeof parsed.clarificationQuestion === 'string' && parsed.clarificationQuestion.trim()
+          ? parsed.clarificationQuestion.trim()
+          : null;
+      const clarificationOptions = Array.isArray(parsed.clarificationOptions)
+        ? parsed.clarificationOptions
+            .map((o) => String(o || '').trim())
+            .filter(Boolean)
+            .slice(0, 4)
+        : [];
+
       return {
         explanation,
         files: deduplicatePlannedFiles(files),
         commands,
         commitMessage,
+        clarificationQuestion,
+        clarificationOptions: clarificationOptions.length > 0 ? clarificationOptions : undefined,
       };
     }
   }
@@ -393,6 +625,16 @@ export function parseAgentPlanResponse(
           typeof parsed.commitMessage === 'string' && parsed.commitMessage.trim()
             ? parsed.commitMessage.trim()
             : `feat(agent): ${fallbackPrompt.slice(0, 60)}`,
+        clarificationQuestion:
+          typeof parsed.clarificationQuestion === 'string' && parsed.clarificationQuestion.trim()
+            ? parsed.clarificationQuestion.trim()
+            : null,
+        clarificationOptions: Array.isArray(parsed.clarificationOptions)
+          ? parsed.clarificationOptions
+              .map((o) => String(o || '').trim())
+              .filter(Boolean)
+              .slice(0, 4)
+          : undefined,
       };
     }
   }
@@ -495,11 +737,16 @@ export function extractStreamingOperations(rawText: string): string[] {
     const label = `cmd: ${cmd}`;
     if (cmd && !ops.includes(label)) ops.push(label);
   }
+  for (const m of rawText.matchAll(/<{2,3}SYND_PROBE>{1,3}\s*([^\n<]+)/gi)) {
+    const cmd = m[1].trim();
+    const label = `probe: ${cmd}`;
+    if (cmd && !ops.includes(label)) ops.push(label);
+  }
   return ops;
 }
 
 const SYND_TOOL_DELIMITER_RE =
-  /<{2,3}(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_CTX_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_EDIT|END_SYND_EDIT|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD)\b/i;
+  /<{2,3}(?:SYND_READ|SYND_FETCH|SYND_SEARCH|SYND_CTX_SEARCH|SYND_WRITE|END_SYND_WRITE|SYND_EDIT|END_SYND_EDIT|SYND_DELETE|SYND_MKDIR|SYND_CMD|END_SYND_CMD|SYND_PROBE|END_SYND_PROBE)\b/i;
 
 const SHELL_FENCE_LANGS = new Set([
   'bash',
@@ -768,7 +1015,7 @@ export function parseAgentToolActions(
   const closeWriteMarkerRe =
     /(?:<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)/i;
   const nextToolMarkerRe =
-    /<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b/i;
+    /<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|PROBE|READ|FETCH|SEARCH|CTX_SEARCH)\b/i;
 
   const writeMatches = Array.from(rawText.matchAll(openWriteRegex));
   for (let i = 0; i < writeMatches.length; i += 1) {
@@ -813,7 +1060,7 @@ export function parseAgentToolActions(
   }
 
   const writeRegex =
-    /<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
+    /<{2,3}SYND_WRITE\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_WRITE>{1,3}|<\/SYND_WRITE>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|PROBE|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
 
   // 1b. Patch chirurgiche <<<SYND_EDIT path="...">>><<<SEARCH>>>...<<<REPLACE>>>...<<<END_SYND_EDIT>>>
   const openEditRegex = /<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?/gi;
@@ -849,7 +1096,7 @@ export function parseAgentToolActions(
   }
 
   const editRegex =
-    /<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
+    /<{2,3}SYND_EDIT\s+path=["']([^"'\n]+)["']\s*>{1,3}\r?\n?[\s\S]*?(?:(?:<{2,3}\/?(?:END_)?SYND_EDIT>{1,3}|<\/SYND_EDIT>)|(?=<{2,3}SYND_(?:WRITE|EDIT|DELETE|MKDIR|CMD|PROBE|READ|FETCH|SEARCH|CTX_SEARCH)\b)|$)/gi;
 
   // 2. <<<SYND_DELETE path="..." />>> (tollerante su />> e />>>)
   const deleteRegex = /<{2,3}SYND_DELETE\s+path=["']([^"'\n]+)["']\s*\/?>{1,3}/gi;
@@ -874,6 +1121,14 @@ export function parseAgentToolActions(
   for (const match of rawText.matchAll(cmdRegex)) {
     for (const cmd of sanitizeAgentCommands([match[1]])) {
       actions.push({ type: 'run_command', command: cmd });
+    }
+  }
+
+  // 4b. <<<SYND_PROBE>>>...<<<END_SYND_PROBE>>> — introspezione read-only dell'ambiente
+  const probeRegex = /<{2,3}SYND_PROBE>{1,3}\s*([\s\S]*?)\s*(?:<{2,3}\/?(?:END_)?SYND_PROBE>{1,3}|<\/SYND_PROBE>)/gi;
+  for (const match of rawText.matchAll(probeRegex)) {
+    for (const cmd of sanitizeProbeCommands([match[1]])) {
+      actions.push({ type: 'probe_environment', command: cmd });
     }
   }
 
@@ -945,6 +1200,7 @@ export function parseAgentToolActions(
     .replace(deleteRegex, (_, p) => `\n🗑️ \`delete_file(${p})\``)
     .replace(mkdirRegex, (_, p) => `\n📁 \`create_directory(${p})\``)
     .replace(cmdRegex, (_, c) => `\n💻 \`run_command(${c})\``)
+    .replace(probeRegex, (_, c) => `\n🧪 \`probe_environment(${c})\``)
     .replace(/<{2,3}\/?(?:END_)?(?:SYND_[A-Z_]+|SEARCH|REPLACE)(?:\s+[^>\n]*)?\/?>{0,3}/gi, '')
     .replace(/<\/SYND_(?:WRITE|EDIT|CMD)>/gi, '')
     .replace(/\n{3,}/g, '\n\n')
@@ -978,13 +1234,135 @@ function resolveTemplateAssetPath(rawRef: string): { path: string; isDynamicTemp
   };
 }
 
+function findDuplicateTopLevelJsDeclarations(content: string): string[] {
+  const seen = new Map<string, number>();
+  const duplicates: string[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let line = 1;
+  let i = 0;
+  let state: 'normal' | 'single' | 'double' | 'template' | 'line_comment' | 'block_comment' =
+    'normal';
+  let escaped = false;
+  let lineBuffer = '';
+
+  const checkStatementLine = (rawLine: string, lineNo: number) => {
+    if (braceDepth !== 0 || parenDepth !== 0) return;
+    const trimmed = rawLine.trim();
+    const match = trimmed.match(/^(?:export\s+)?(?:const|let|class)\s+([A-Za-z_$][\w$]*)\b/);
+    if (!match) return;
+    const ident = match[1];
+    if (seen.has(ident)) {
+      duplicates.push(`${ident} (riga ${seen.get(ident)} e riga ${lineNo})`);
+    } else {
+      seen.set(ident, lineNo);
+    }
+  };
+
+  while (i < content.length) {
+    const ch = content[i];
+    const next = content[i + 1];
+
+    if (ch === '\n') {
+      checkStatementLine(lineBuffer, line);
+      lineBuffer = '';
+      line += 1;
+      if (state === 'line_comment') {
+        state = 'normal';
+      }
+      escaped = false;
+      i += 1;
+      continue;
+    }
+
+    if (state === 'line_comment') {
+      i += 1;
+      continue;
+    }
+    if (state === 'block_comment') {
+      if (ch === '*' && next === '/') {
+        state = 'normal';
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (state === 'single' || state === 'double' || state === 'template') {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (
+        (state === 'single' && ch === "'") ||
+        (state === 'double' && ch === '"') ||
+        (state === 'template' && ch === '`')
+      ) {
+        state = 'normal';
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      state = 'line_comment';
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      state = 'block_comment';
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      state = 'single';
+      lineBuffer += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      state = 'double';
+      lineBuffer += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      state = 'template';
+      lineBuffer += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+    }
+
+    if (braceDepth === 0 && parenDepth === 0) {
+      lineBuffer += ch;
+    }
+    i += 1;
+  }
+
+  if (lineBuffer.trim()) {
+    checkStatementLine(lineBuffer, line);
+  }
+  return duplicates;
+}
+
 /**
  * Verifica statica cross-file per app web/frontend generate dall'Agente:
- * rileva asset HTML mancanti, ID DOM inesistenti, stub `fetch()` senza parsing JSON e variabili DOM non dichiarate.
+ * rileva asset HTML mancanti, ID DOM inesistenti, dichiarazioni duplicate, URL non esistenti/CORS-blocked e script duplicati.
  */
 export function validateFrontendProjectIntegrity(
   files: Array<{ path: string; content: string }>,
-  allProjectPaths: string[]
+  allProjectPaths: string[],
+  options: { requireWebUi?: boolean } = {}
 ): string[] {
   const issues: string[] = [];
   const pathSet = new Set(
@@ -996,6 +1374,7 @@ export function validateFrontendProjectIntegrity(
   const scriptFiles = files.filter((f) => /\.(?:js|mjs|jsx|ts|tsx)$/i.test(f.path));
 
   const htmlIds = new Set<string>();
+  const allReferencedScripts = new Set<string>();
   for (const html of htmlFiles) {
     const seenHtmlIds = new Set<string>();
     for (const m of html.content.matchAll(/\bid=["']([A-Za-z0-9_-]+)["']/g)) {
@@ -1041,6 +1420,9 @@ export function validateFrontendProjectIntegrity(
     const referencedScripts = Array.from(
       html.content.matchAll(/<script[^>]+src=(?:"([^"]+)"|'([^']+)')/gi)
     ).map((m) => resolveTemplateAssetPath(m[1] || m[2] || '').path);
+    for (const ref of referencedScripts) {
+      allReferencedScripts.add(ref);
+    }
     const standaloneAppJs = scriptFiles.find((s) => /(?:^|\/)(?:app|main)\.m?js$/i.test(s.path));
     if (
       !pathSet.has('package.json') &&
@@ -1084,31 +1466,111 @@ export function validateFrontendProjectIntegrity(
 
     const baseDir = js.path.includes('/') ? js.path.slice(0, js.path.lastIndexOf('/')) : '';
     for (const m of js.content.matchAll(
-      /(?:from\s+|import\s*\(|require\s*\()\s*['"](\.\.?\/[^'"]+)['"]/g
+      /(?:from\s+|import\s*\(|require\s*\()\s*['"](\.\.?\/[^'"]+|@\/[^'"]+)['"]/g
     )) {
       const rawRel = m[1].trim().split('?')[0];
-      const joinedParts = [...(baseDir ? baseDir.split('/') : []), ...rawRel.split('/')];
-      const resolvedParts: string[] = [];
-      for (const seg of joinedParts) {
-        if (!seg || seg === '.') continue;
-        if (seg === '..') resolvedParts.pop();
-        else resolvedParts.push(seg);
+      const candidates: string[] = [];
+      if (rawRel.startsWith('@/')) {
+        const sub = rawRel.slice(2);
+        for (const prefix of [sub, `src/${sub}`, `app/${sub}`]) {
+          candidates.push(
+            prefix,
+            `${prefix}.js`,
+            `${prefix}.mjs`,
+            `${prefix}.ts`,
+            `${prefix}.jsx`,
+            `${prefix}.tsx`,
+            `${prefix}/index.js`,
+            `${prefix}/index.ts`,
+            `${prefix}/index.tsx`
+          );
+        }
+      } else {
+        const joinedParts = [...(baseDir ? baseDir.split('/') : []), ...rawRel.split('/')];
+        const resolvedParts: string[] = [];
+        for (const seg of joinedParts) {
+          if (!seg || seg === '.') continue;
+          if (seg === '..') resolvedParts.pop();
+          else resolvedParts.push(seg);
+        }
+        const resolved = resolvedParts.join('/');
+        candidates.push(
+          resolved,
+          `${resolved}.js`,
+          `${resolved}.mjs`,
+          `${resolved}.ts`,
+          `${resolved}.jsx`,
+          `${resolved}.tsx`,
+          `${resolved}/index.js`,
+          `${resolved}/index.ts`,
+          `${resolved}/index.tsx`
+        );
       }
-      const resolved = resolvedParts.join('/');
-      const candidates = [
-        resolved,
-        `${resolved}.js`,
-        `${resolved}.mjs`,
-        `${resolved}.ts`,
-        `${resolved}.jsx`,
-        `${resolved}.tsx`,
-        `${resolved}/index.js`,
-        `${resolved}/index.ts`,
-        `${resolved}/index.tsx`,
-      ];
       if (!candidates.some((c) => pathSet.has(c))) {
         issues.push(
           `[${js.path}] Import locale inesistente: "${rawRel}" (modulo assente nel progetto).`
+        );
+      }
+    }
+
+    // Rileva identificatori importati duplicati nello stesso modulo (es. doppio import NextRequest/NextResponse)
+    const importedIdents = new Map<string, number>();
+    const dupImports: string[] = [];
+    for (const im of js.content.matchAll(/^[ \t]*import\s+([^;\n]+?)\s+from\s+['"][^'"]+['"]/gm)) {
+      const clause = im[1].replace(/\btype\s+/g, '');
+      const bracesMatch = clause.match(/\{([^}]+)\}/);
+      const specNames: string[] = [];
+      if (bracesMatch?.[1]) {
+        for (const part of bracesMatch[1].split(',')) {
+          const clean = part.trim().split(/\s+as\s+/i).pop()?.trim();
+          if (clean && /^[A-Za-z_$][\w$]*$/.test(clean)) specNames.push(clean);
+        }
+      }
+      const defMatch = clause.replace(/\{[^}]*\}/g, '').match(/\b([A-Za-z_$][\w$]*)\b/);
+      if (defMatch?.[1] && defMatch[1] !== 'as' && defMatch[1] !== 'from') {
+        specNames.push(defMatch[1]);
+      }
+      for (const id of specNames) {
+        if (importedIdents.has(id)) {
+          dupImports.push(id);
+        } else {
+          importedIdents.set(id, 1);
+        }
+      }
+    }
+    if (dupImports.length > 0) {
+      issues.push(
+        `[${js.path}] Import duplicato allo stesso scope (${Array.from(new Set(dupImports)).slice(0, 4).join(', ')}): unifica o rimuovi gli import ripetuti.`
+      );
+    }
+
+    if (/\bfrom\s+['"]shadcn\/ui['"]/.test(js.content)) {
+      issues.push(
+        `[${js.path}] Pacchetto npm "shadcn/ui" inesistente: usa componenti locali in @/components/ui/... o HTML/Tailwind nativi.`
+      );
+    }
+    if (/^(?:src\/)?app\//i.test(js.path) && /\bfrom\s+['"]next\/router['"]/.test(js.content)) {
+      issues.push(
+        `[${js.path}] Importa "next/router" dentro Next.js App Router (app/): usa useRouter/usePathname da "next/navigation".`
+      );
+    }
+    if (/\bServerAction\b/.test(js.content) && /\bfrom\s+['"]next\/server['"]/.test(js.content)) {
+      issues.push(
+        `[${js.path}] "ServerAction" non esiste in "next/server": definisci \`export async function GET(req: NextRequest) { ... }\`.`
+      );
+    }
+    if (/(?:^|\/)app\/api\/.*\/route\.[jt]sx?$/i.test(js.path) && /\bexport\s+(?:const|async\s+function|function)\s+WebSocket\b/.test(js.content)) {
+      issues.push(
+        `[${js.path}] Route Handler Next.js App Router non supporta \`export const WebSocket\`: usa GET (JSON/SSE) o POST.`
+      );
+    }
+    if (/\.(?:tsx|jsx)$/i.test(js.path)) {
+      const jsxStubMatches = js.content.match(
+        /\{\/\*\s*(?:Content\s+goes\s+here|Sidebar\s+content|Footer\s+content|TODO[^*]*)\s*\*\/\}/gi
+      );
+      if (jsxStubMatches && jsxStubMatches.length >= 2) {
+        issues.push(
+          `[${js.path}] Contiene ${jsxStubMatches.length} commenti segnaposto JSX vuoti (${jsxStubMatches[0]}): implementa componenti reali e dati al posto dei segnaposto.`
         );
       }
     }
@@ -1118,6 +1580,39 @@ export function validateFrontendProjectIntegrity(
       if (!parsesBody) {
         issues.push(
           `[${js.path}] Chiama fetch() senza leggere la risposta (.json() / .text()) né renderizzare i dati.`
+        );
+      }
+    }
+
+    if (/\.(?:js|mjs)$/i.test(js.path)) {
+      const dupDecls = findDuplicateTopLevelJsDeclarations(js.content);
+      if (dupDecls.length > 0) {
+        issues.push(
+          `[${js.path}] Dichiarazione duplicata allo scope principale (${dupDecls.slice(0, 3).join(', ')}) — causerebbe SyntaxError in esecuzione.`
+        );
+      }
+    }
+
+    const isClientScript =
+      !/^(?:.*\/)?(?:server|backend|api|worker|cli|build|vite\.config|tailwind\.config|postcss\.config)\.[^/]+$/i.test(
+        js.path
+      ) && !/\b(?:createServer|express\(|Fastify\(|from\s+['"]node:|require\(['"](?:http|https|fs|path|express)['"]\))/.test(js.content);
+
+    if (isClientScript) {
+      const fakeHostMatch = js.content.match(
+        /https?:\/\/(api\.yfinance\.com|api\.yahoofinance\.com|api\.fincept\.com|api\.example\.com|api\.placeholder\.[a-z]+)\b/i
+      );
+      if (fakeHostMatch) {
+        issues.push(
+          `[${js.path}] Dominio API inesistente/inventato "${fakeHostMatch[1]}": usa un endpoint reale o un backend proxy locale (/api/...) invece di URL fittizi.`
+        );
+      }
+      const corsBlockedMatch = js.content.match(
+        /\bfetch\(\s*['"`](https?:\/\/(?:query[12]\.finance\.yahoo\.com|finance\.yahoo\.com)\b[^'"`]*)/i
+      );
+      if (corsBlockedMatch) {
+        issues.push(
+          `[${js.path}] Chiamata browser diretta bloccata da CORS verso ${corsBlockedMatch[1]}: crea un piccolo backend proxy locale (Python/Node/PHP) che esponga /api/... e interroga quello dal frontend.`
         );
       }
     }
@@ -1187,6 +1682,36 @@ export function validateFrontendProjectIntegrity(
   }
 
   const allScriptText = scriptFiles.map((s) => s.content).join('\n');
+  if (htmlFiles.length > 0 && !pathSet.has('package.json') && allReferencedScripts.size > 0) {
+    for (const js of scriptFiles) {
+      if (!/\.(?:js|mjs)$/i.test(js.path)) continue;
+      if (
+        /^(?:.*\/)?(?:server|backend|api|worker|cli|build|vite\.config|tailwind\.config|postcss\.config)\.[^/]+$/i.test(
+          js.path
+        )
+      ) {
+        continue;
+      }
+      const isLinkedInHtml = Array.from(allReferencedScripts).some(
+        (ref) => ref === js.path || ref.endsWith(`/${js.path}`) || js.path.endsWith(`/${ref}`)
+      );
+      const jsBase = js.path.replace(/\.(?:js|mjs)$/i, '');
+      const isImportedElsewhere = scriptFiles.some(
+        (other) =>
+          other.path !== js.path &&
+          (other.content.includes(js.path) || other.content.includes(`./${jsBase}`) || other.content.includes(`/${jsBase}`))
+      );
+      const looksLikeDomClient = /\b(?:document|window)\.(?:getElementById|querySelector|addEventListener|createElement)/.test(
+        js.content
+      );
+      if (!isLinkedInHtml && !isImportedElsewhere && looksLikeDomClient) {
+        const primary = Array.from(allReferencedScripts)[0];
+        issues.push(
+          `[${js.path}] Script client duplicato o scollegato: "${js.path}" usa il DOM ma non è incluso con <script src> in HTML né importato (unificalo in "${primary}" o rimuovilo).`
+        );
+      }
+    }
+  }
   for (const html of htmlFiles) {
     for (const m of html.content.matchAll(
       /<[^>]*\bid=["']([A-Za-z0-9_-]+)["'][^>]*style=["'][^"']*display\s*:\s*none[^"']*["'][^>]*>/gi
@@ -1208,6 +1733,218 @@ export function validateFrontendProjectIntegrity(
         issues.push(
           `[${html.path}] Handler onclick="${handlerName}()" non definito negli script del progetto.`
         );
+      }
+    }
+
+    const emptySectionIds: string[] = [];
+    for (const secMatch of html.content.matchAll(
+      /<section\b([^>]*)>([\s\S]*?)<\/section>/gi
+    )) {
+      const attrs = secMatch[1] || '';
+      const rawBody = secMatch[2] || '';
+      const idMatch = attrs.match(/\bid=["']([A-Za-z0-9_-]+)["']/i);
+      const secId = idMatch?.[1] || '';
+      const hasPlaceholderComment =
+        /<!--\s*(?:content|todo|placeholder|coming\s+soon|insert)[^>]*-->/i.test(rawBody);
+      const withoutCommentsAndHeadings = rawBody
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<h[1-6]\b[^>]*>[\s\S]*?<\/h[1-6]>/gi, '')
+        .trim();
+      const hasRichChildElements =
+        /<(?:input|button|select|textarea|canvas|table|ul|ol|form|div|article|dl|svg|p)\b/i.test(
+          withoutCommentsAndHeadings
+        );
+      const plainText = withoutCommentsAndHeadings.replace(/<[^>]+>/g, '').trim();
+      const populatedDynamicallyByJs = Boolean(
+        secId &&
+          allScriptText.includes(secId) &&
+          /\.(?:innerHTML|textContent|appendChild|insertAdjacentHTML|replaceChildren)\b/.test(
+            allScriptText
+          )
+      );
+      if (
+        !populatedDynamicallyByJs &&
+        (hasPlaceholderComment || (!hasRichChildElements && plainText.length < 20))
+      ) {
+        emptySectionIds.push(secId ? `#${secId}` : 'section');
+      }
+    }
+    if (emptySectionIds.length >= 2) {
+      issues.push(
+        `[${html.path}] Trovate ${emptySectionIds.length} sezioni vuote o segnaposto (${emptySectionIds.slice(0, 4).join(', ')}): elimina gli stub vuoti ("Content goes here") e costruisci una Workspace Shell dinamica renderizzata da app.js oppure popola realmente i pannelli con dati, tabelle, controlli e <canvas>.`
+      );
+    }
+  }
+
+  const hasReactOrVueUi = files.some((f) => /\.(?:jsx|tsx|vue)$/i.test(f.path));
+  const tsOrTsxCount = files.filter((f) => /\.(?:ts|tsx)$/i.test(f.path)).length;
+  if (tsOrTsxCount >= 2 && !pathSet.has('package.json')) {
+    issues.push(
+      '[package.json] Progetto TypeScript/React multi-file privo di `package.json`: genera package.json con dipendenze e script reali.'
+    );
+  }
+  if (tsOrTsxCount >= 2 && !pathSet.has('tsconfig.json')) {
+    issues.push(
+      '[tsconfig.json] Progetto TypeScript multi-file privo di `tsconfig.json`: genera tsconfig.json con path alias @/*.'
+    );
+  }
+  if (options.requireWebUi && htmlFiles.length === 0 && !hasReactOrVueUi) {
+    issues.push(
+      '[index.html] Il task richiede una web app completa ma manca il frontend UI (.html/.css/.js). Genera index.html, styles.css e app.js serviti dal backend.'
+    );
+  }
+
+  const reqTxt = files.find((f) => /(?:^|\/)requirements\.txt$/i.test(f.path));
+  if (reqTxt) {
+    if (/\byahoo_fin\b/i.test(reqTxt.content)) {
+      issues.push(
+        `[${reqTxt.path}] Dipendenza obsoleta/instabile "yahoo_fin": usa \`yfinance\` (non pinnato) o la libreria standard Python (\`urllib.request\`) con fallback.`
+      );
+    }
+    if (/(?:Flask==[012]\.|numpy==1\.2[0-5]|pandas==1\.[0-5])/i.test(reqTxt.content)) {
+      issues.push(
+        `[${reqTxt.path}] Pin storici di librerie Python incompatibili con Python recente (es. Flask==2.2.2, numpy==1.21, pandas==1.4): rimuovi i pin "==" obsoleti (usa ad es. \`flask\`, \`yfinance\`, \`requests\`).`
+      );
+    }
+  }
+
+  const backendServerFiles = files.filter(
+    (f) =>
+      /\.(?:py|php)$/i.test(f.path) ||
+      (/^(?:.*\/)?(?:server|backend|api|main)\.[jt]s$/i.test(f.path) &&
+        /\b(?:createServer|express\(|Fastify\(|app\.listen|listen\()/i.test(f.content))
+  );
+  const pyBackends = files.filter((f) => /\.py$/i.test(f.path));
+  if (pyBackends.length > 0 && !pathSet.has('package.json')) {
+    for (const extraNode of files.filter(
+      (f) =>
+        /^(?:.*\/)?(?:src\/)?(?:main|server|backend)\.[jt]s$/i.test(f.path) &&
+        /\b(?:express\(|createServer|Fastify\(|app\.listen)\b/i.test(f.content)
+    )) {
+      issues.push(
+        `[${extraNode.path}] Backend Node/TS ridondante senza package.json in un progetto che usa già Python (${pyBackends[0].path}): rimuovilo o usa solo il client JS in app.js.`
+      );
+    }
+  }
+
+  for (const py of pyBackends) {
+    if (/open\(\s*['"]index\.html['"]/i.test(py.content) && !pathSet.has('index.html') && hasReactOrVueUi) {
+      issues.push(
+        `[${py.path}] Apre \`index.html\` ma questo è un progetto React/Next.js senza \`index.html\` statico in root: rimuovi il server ridondante oppure integra gli endpoint dentro Next.js /api/...`
+      );
+    }
+    if (/#\s*Placeholder\s+for\s+fetching\s+data/i.test(py.content)) {
+      issues.push(
+        `[${py.path}] Contiene stub \`# Placeholder for fetching data\`: implementa fetch HTTP reale tramite \`urllib.request\` con fallback strutturato.`
+      );
+    }
+    for (const tm of py.content.matchAll(/\brender_template\(\s*['"]([^'"]+)['"]/g)) {
+      const tpl = tm[1].trim().replace(/^\.\//, '').replace(/^\//, '');
+      const hasTemplatesPath = pathSet.has(`templates/${tpl}`);
+      if (!hasTemplatesPath && (pathSet.has(tpl) || htmlFiles.some((h) => h.path === tpl))) {
+        issues.push(
+          `[${py.path}] \`render_template('${tpl}')\` cerca \`templates/${tpl}\` ma \`${tpl}\` è nella root: usa \`send_from_directory('.', '${tpl}')\` + \`Flask(__name__, static_folder='.', static_url_path='')\` oppure Python stdlib \`http.server\`.`
+        );
+      }
+    }
+    if (
+      /\bFlask\s*\(__name__\s*\)/.test(py.content) &&
+      htmlFiles.some((h) => !h.path.startsWith('templates/')) &&
+      scriptFiles.some((s) => !s.path.startsWith('static/'))
+    ) {
+      issues.push(
+        `[${py.path}] \`Flask(__name__)\` usa la cartella \`static/\` di default e darà 404 sugli asset in root (\`styles.css\`, \`app.js\`): imposta \`static_folder='.', static_url_path=''\` oppure usa Python stdlib \`http.server\`.`
+      );
+    }
+  }
+
+  const allHtmlCombined = htmlFiles.map((h) => h.content).join('\n');
+  const htmlHasCanvas = /<canvas\b[^>]*>/i.test(allHtmlCombined);
+  const allClientScripts = scriptFiles.filter(
+    (s) => !backendServerFiles.some((b) => b.path === s.path)
+  );
+  const clientJsCombined = allClientScripts.map((s) => s.content).join('\n');
+  const loadsChartJsCdn = /<script[^>]+src=["'][^"']*(?:chart\.js|echarts|plotly|apexcharts)[^"']*["']/i.test(
+    allHtmlCombined
+  );
+  if (/\bnew\s+Chart\s*\(/.test(clientJsCombined) && !loadsChartJsCdn && !/\bimport\s+Chart\b/.test(clientJsCombined)) {
+    issues.push(
+      `[${allClientScripts[0]?.path || 'app.js'}] Usa \`new Chart(...)\` ma Chart.js non è caricato in HTML né importato: usa Canvas 2D nativo (\`canvas.getContext('2d')\`) o aggiungi lo script CDN.`
+    );
+  }
+  if (
+    htmlHasCanvas &&
+    allClientScripts.length > 0 &&
+    clientJsCombined.trim().length > 120
+  ) {
+    const hasChartLib = /\bnew\s+(?:Chart|ApexCharts)\b|Plotly\.|echarts\.init/.test(clientJsCombined);
+    const has2dDrawCalls =
+      /\.getContext\s*\(\s*['"]2d['"]\s*\)/.test(clientJsCombined) &&
+      /\.(?:lineTo|fillRect|strokeRect|arc|stroke|fillText)\s*\(/.test(clientJsCombined);
+    if (!hasChartLib && !has2dDrawCalls) {
+      issues.push(
+        `[${allClientScripts[0].path}] Elemento <canvas> presente in HTML ma nessun codice JavaScript disegna un grafico reale (mancano lineTo/fillRect/stroke/fillText su getContext('2d')): implementa il rendering completo dei dati sul canvas.`
+      );
+    }
+  }
+
+  for (const js of allClientScripts) {
+    if (!/\.(?:js|mjs)$/i.test(js.path)) continue;
+    const jsPlaceholderMatch = js.content.match(
+      /(?:\/\/\s*Add\s+more\s+(?:cases|tabs|views|items)|\/\/\s*TODO\b|<th>\s*Column\s*1\s*<\/th>|<td>\s*Data\s*1\s*<\/td>|<td>\s*(?:Market|Item|Price)\s*1\s*<\/td>|<p>\s*No\s+data\s+available\.?\s*<\/p>)/i
+    );
+    if (jsPlaceholderMatch) {
+      issues.push(
+        `[${js.path}] Contiene placeholder/stub incompleti ("${jsPlaceholderMatch[0]}"): sostituisci lo switch parziale con un dizionario dati completo per tutte le viste/tab e righe/metriche realistiche.`
+      );
+    }
+
+    const declaredTabs = Array.from(
+      allHtmlCombined.matchAll(/\bdata-tab=["']([A-Za-z0-9_-]+)["']/g)
+    ).map((m) => m[1]);
+    if (declaredTabs.length >= 5) {
+      const missingTabs = declaredTabs.filter((t) => !js.content.includes(t));
+      if (missingTabs.length > Math.floor(declaredTabs.length / 2)) {
+        issues.push(
+          `[${js.path}] HTML dichiara ${declaredTabs.length} tab ma ${missingTabs.length} non sono gestite in JS (es. ${missingTabs.slice(0, 4).join(', ')}): usa una mappa dinamica VIEWS/MODULES che copra tutte le tab o riduci le tab in HTML a quelle realmente implementate.`
+        );
+      }
+    }
+  }
+
+  if (htmlFiles.length > 0 && backendServerFiles.length > 0) {
+    const backendCombined = backendServerFiles.map((b) => b.content).join('\n');
+    const servesRootOrStatic =
+      /['"]\/['"]|render_template|send_from_directory|StaticFiles|SimpleHTTPRequestHandler|FileResponse|express\.static|sendFile|readFile/i.test(
+        backendCombined
+      );
+    if (!servesRootOrStatic) {
+      issues.push(
+        `[${backendServerFiles[0].path}] Il backend non serve la UI HTML su '/' (render_template / send_from_directory / express.static / http.server): aggiungi la rotta root '/' per servire ${htmlFiles[0].path}.`
+      );
+    }
+
+    const declaredBackendRoutes = new Set<string>();
+    for (const b of backendServerFiles) {
+      for (const rm of b.content.matchAll(/['"`](\/api\/[A-Za-z0-9_./-]*)['"`]/g)) {
+        declaredBackendRoutes.add(rm[1].replace(/\/+$/, ''));
+      }
+    }
+    if (declaredBackendRoutes.size > 0) {
+      for (const js of allClientScripts) {
+        for (const fm of js.content.matchAll(
+          /\bfetch\(\s*['"`](\/api\/[A-Za-z0-9_./-]+)(?:\?[^'"`]*)?['"`]/g
+        )) {
+          const calledRoute = fm[1].replace(/\/+$/, '');
+          const matchedRoute = Array.from(declaredBackendRoutes).some(
+            (r) => r === calledRoute || calledRoute.startsWith(`${r}/`) || r.startsWith(`${calledRoute}/`)
+          );
+          if (!matchedRoute) {
+            issues.push(
+              `[${js.path}] Chiama endpoint "${calledRoute}" non definito nei file backend (${backendServerFiles.map((b) => b.path).join(', ')}).`
+            );
+          }
+        }
       }
     }
   }

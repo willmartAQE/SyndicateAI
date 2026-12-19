@@ -1,6 +1,8 @@
 // Crittografia End-to-End (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) via WebCrypto nativo.
 // Il server di coordinamento instrada esclusivamente ciphertext opachi e non vede mai prompt o codice.
 
+import { getWebCrypto, hasWebCrypto } from './runtimeEnv';
+
 export interface EncryptedEnvelope {
   iv: string;
   ciphertext: string;
@@ -40,16 +42,21 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
+/** WebCrypto obbligatorio: i chiamanti verificano prima `isE2eCryptoAvailable()`. */
+function requireWebCrypto(): Crypto {
+  const webCrypto = getWebCrypto();
+  if (!webCrypto) {
+    throw new Error('WebCrypto non disponibile');
+  }
+  return webCrypto;
+}
+
 export function isE2eCryptoAvailable(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    Boolean(window.crypto?.subtle) &&
-    typeof window.crypto.getRandomValues === 'function'
-  );
+  return hasWebCrypto();
 }
 
 export async function generateEphemeralE2eKeyPair(): Promise<E2eKeyPair> {
-  const subtle = window.crypto.subtle;
+  const subtle = requireWebCrypto().subtle;
   const keyPair = await subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
     true,
@@ -78,7 +85,7 @@ export async function deriveJobAesKey(
   peerPublicKeyB64: string,
   jobId: string
 ): Promise<CryptoKey> {
-  const subtle = window.crypto.subtle;
+  const subtle = requireWebCrypto().subtle;
   const peerSpki = base64ToBytes(peerPublicKeyB64);
   const peerPublicKey = await subtle.importKey(
     'spki',
@@ -118,9 +125,9 @@ export async function encryptJsonPayload<T>(
   jobId: string,
   data: T
 ): Promise<EncryptedEnvelope> {
-  const subtle = window.crypto.subtle;
+  const subtle = requireWebCrypto().subtle;
   const encoder = new TextEncoder();
-  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const iv = requireWebCrypto().getRandomValues(new Uint8Array(12));
   const plaintext = encoder.encode(JSON.stringify(data));
   const aad = encoder.encode(jobId);
 
@@ -145,7 +152,7 @@ export async function decryptJsonPayload<T>(
   jobId: string,
   envelope: EncryptedEnvelope
 ): Promise<T> {
-  const subtle = window.crypto.subtle;
+  const subtle = requireWebCrypto().subtle;
   const encoder = new TextEncoder();
   const iv = base64ToBytes(envelope.iv);
   const ciphertext = base64ToBytes(envelope.ciphertext);
