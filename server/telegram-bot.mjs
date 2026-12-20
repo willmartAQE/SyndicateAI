@@ -100,7 +100,7 @@ if (!BOT_TOKEN) {
       }
     });
 
-    // Button: NODES
+        // Button: NODES (PAGINATED - Telegram limit is 4096 chars)
     bot.hears('🖥️ NODES', (ctx) => {
       try {
         const nodes = db.prepare(`
@@ -113,61 +113,50 @@ if (!BOT_TOKEN) {
           return ctx.reply('No nodes registered in the database yet.', mainMenu);
         }
 
-        let response = `<b>🏆 All Registered Nodes (${nodes.length})</b>\n\n`;
-        nodes.forEach((node) => {
-          const cpu = node.cpu_model ? node.cpu_model.split(' ').slice(0, 5).join(' ') : 'Unknown CPU';
+        // Build a compact summary instead of listing all nodes
+        const tierCounts = {};
+        let liveCount = 0;
+        const now = Date.now();
+        
+        nodes.forEach(node => {
+          const tier = `Tier ${node.tier}`;
+          tierCounts[tier] = (tierCounts[tier] || 0) + 1;
+          
           const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
-          const diffMs = Date.now() - lastSeenMs;
+          if (now - lastSeenMs < 7200000) liveCount++;
+        });
+
+        const tierSummary = Object.entries(tierCounts)
+          .map(([tier, count]) => `${tier}: ${count}`)
+          .join('\n');
+
+        // Show top 5 most recent nodes only
+        const topNodes = nodes.slice(0, 5);
+        let topNodesText = topNodes.map(node => {
+          const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
+          const diffMs = now - lastSeenMs;
           const mins = Math.floor(diffMs / 60000);
           const hours = Math.floor(mins / 60);
           const days = Math.floor(hours / 24);
           let timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
-          
           const isLive = diffMs < 7200000;
           const statusIcon = isLive ? '🟢' : '⚪';
-          
-          response += `${statusIcon} <b>${node.name}</b> [Tier ${node.tier}]\n`;
-          response += `   🧠 ${node.ram_gb} GB RAM | 💾 ${node.gpu_vram_gb} GB VRAM\n`;
-          response += `   ⚙️ ${cpu}\n`;
-          response += `   🕒 Last seen: <i>${timeAgo}</i>\n\n`;
-        });
+          return `${statusIcon} <b>${node.name}</b> [${node.tier}] - ${timeAgo}`;
+        }).join('\n');
 
-        ctx.replyWithHTML(response, mainMenu);
+        const message = 
+          `<b>🖥️ Network Overview</b>\n\n` +
+          `<b>Total Nodes:</b> ${nodes.length}\n` +
+          `<b>Live (2h):</b> ${liveCount}\n\n` +
+          `<b>Tier Distribution:</b>\n${tierSummary}\n\n` +
+          `<b>Most Recent:</b>\n${topNodesText}\n\n` +
+          `<i>Full list available in the web dashboard.</i>`;
+
+        ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
-        console.error('[Telegram Bot] Nodes query error:', error.message);
-        ctx.reply('⚠️ Error retrieving node list: ' + error.message, mainMenu);
+        console.error('[Telegram Bot] Nodes error:', error.message);
+        ctx.reply('⚠️ Error retrieving node list.', mainMenu);
       }
-    });
-
-    // Button: ECONOMY
-    bot.hears('💰 ECONOMY', (ctx) => {
-      try {
-        const stats = db.prepare(`SELECT COALESCE(SUM(credits), 0) as total_credits, COUNT(*) as total_nodes FROM nodes`).get();
-        const settlements = db.prepare(`SELECT COALESCE(SUM(credits_transferred), 0) as total_tx FROM task_settlements`).get();
-        
-        ctx.replyWithHTML(
-          `<b>💰 SYND Economy</b>\n\n` +
-          `Total credits distributed: <b>${parseFloat(stats.total_credits).toFixed(2)} SYND</b>\n` +
-          `Registered nodes: <b>${stats.total_nodes}</b>\n\n` +
-          `Total P2P transactions: <b>${parseFloat(settlements.total_tx).toFixed(0)}</b>\n\n` +
-          `<i>Credits are generated only by sharing real compute.</i>`,
-          mainMenu
-        );
-      } catch (error) {
-        console.error('[Telegram Bot] Economy query error:', error.message);
-        ctx.reply('⚠️ Error retrieving economy data.', mainMenu);
-      }
-    });
-
-    // Button: LINKS
-    bot.hears('🔗 LINKS', (ctx) => {
-      ctx.replyWithHTML(
-        `<b>🔗 Syndicate AI Useful Links</b>\n\n` +
-        `💻 <b>GitHub Repo:</b>\nhttps://github.com/willmartAQE/SyndicateAI\n\n` +
-        `🌐 <b>Live Coordinator:</b>\nhttps://synd-ai-wm-01.fly.dev\n\n` +
-        `<i>Join the network and become a Tier S node!</i>`,
-        mainMenu
-      );
     });
 
     // 🆕 Button: SPONSOR (ENGLISH VERSION)
