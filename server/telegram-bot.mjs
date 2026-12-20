@@ -5,6 +5,12 @@ import cron from 'node-cron';
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const CHANNEL_USERNAME = '@synd_ai';
 
+// Helper to avoid special chars in DB breaking Telegram HTML parsing
+const escapeHtml = (text) => {
+  if (!text) return 'Unknown';
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+};
+
 if (!BOT_TOKEN) {
   console.warn('[Telegram Bot] TELEGRAM_BOT_TOKEN not found. Bot disabled.');
 } else {
@@ -32,7 +38,10 @@ if (!BOT_TOKEN) {
       const userId = ctx.from.id;
       const now = Date.now();
       const lastRequest = rateLimits.get(userId) || 0;
-      if (now - lastRequest < 3000) return;
+      if (now - lastRequest < 3000) {
+        console.log(`[RATE LIMIT] Blocked request from user ${userId}`);
+        return;
+      }
       rateLimits.set(userId, now);
       return next();
     });
@@ -99,13 +108,13 @@ if (!BOT_TOKEN) {
     });
 
     // Button: NODES (Detailed, filtered to last 5 days, English, with safety truncation)
-    bot.hears('🖥️ NODES', (ctx) => {
+    bot.hears('🖥️ NODES', async (ctx) => {
       try {
         const nowMs = Date.now();
         const fiveDaysAgoMs = nowMs - (5 * 24 * 60 * 60 * 1000);
         
         const allNodes = db.prepare(`
-          SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb, last_heartbeat, is_sharing
+          SELECT name, tier, ram_gb, gpu_vram_gb, last_heartbeat 
           FROM nodes 
           ORDER BY last_heartbeat DESC
         `).all();
@@ -127,17 +136,14 @@ if (!BOT_TOKEN) {
           const days = Math.floor(hours / 24);
           
           const timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
-          const isLive = diffMs < 7200000; // 2 hours
-          const statusIcon = isLive ? '🟢' : '🟡'; // 🟡 = seen within 5 days but not live
-          const sharingBadge = node.is_sharing === 1 ? ' ⚡' : '';
+          const isLive = diffMs < 7200000;
+          const statusIcon = isLive ? '🟢' : '🟡';
           
-          return `${statusIcon} <b>${node.name}</b>${sharingBadge} [Tier ${node.tier}]\n` +
+          return `${statusIcon} <b>${escapeHtml(node.name)}</b> [Tier ${escapeHtml(node.tier)}]\n` +
                  `   🧠 ${node.ram_gb} GB RAM | 💾 ${node.gpu_vram_gb} GB VRAM\n` +
-                 `   ⚙️ ${node.cpu_model}\n` +
                  `   🕒 Last ping: <i>${timeAgo}</i>`;
         }).join('\n\n');
 
-        // Safety: Telegram limits to 4096 chars. Truncate at 3800 for margin.
         if (nodesText.length > 3800) {
           nodesText = nodesText.substring(0, 3700) + '\n\n<i>...and others. List truncated due to Telegram limits.</i>';
         }
@@ -147,25 +153,38 @@ if (!BOT_TOKEN) {
           `<b>Total shown:</b> ${recentNodes.length}\n\n` +
           `${nodesText}`;
 
-        ctx.replyWithHTML(message, mainMenu);
+        await ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
-        console.error('[Telegram Bot] Nodes error:', error.message);
-        ctx.reply('⚠️ Error retrieving node list.', mainMenu);
+        console.error('[NODES ERROR]', error);
+        ctx.reply('⚠️ Error retrieving node list. Check server logs.', mainMenu);
+      }
+    });
+
+    // Button: LINKS (Ultra-simple, no DB calls)
+    bot.hears('🔗 LINKS', async (ctx) => {
+      try {
+        const message = 
+          `<b>🔗 Useful Links</b>\n\n` +
+          `🌐 <b>Website:</b> <a href="https://syndicate-ai.dev">syndicate-ai.dev</a>\n` +
+          `💻 <b>GitHub:</b> <a href="https://github.com/willmartAQE/SyndicateAI">github.com/willmartAQE/SyndicateAI</a>\n` +
+          `📢 <b>Telegram Channel:</b> @synd_ai\n` +
+          `🤖 <b>Network Bot:</b> @SyndNetBot`;
+        await ctx.replyWithHTML(message, mainMenu);
+      } catch (error) {
+        console.error('[LINKS ERROR]', error);
+        ctx.reply('⚠️ Error showing links.', mainMenu);
       }
     });
 
     // Button: ECONOMY (English + SYND stats)
-    bot.hears('💰 ECONOMY', (ctx) => {
+    bot.hears('💰 ECONOMY', async (ctx) => {
       try {
         const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
         const sharingNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes WHERE is_sharing = 1`).get();
         
         let totalGenerated = 0;
         let totalSpent = 0;
-
         try {
-          // NOTE: Adjust 'synd_earned' and 'synd_spent' if your database columns are named differently 
-          // (e.g., if you use a 'wallets' or 'transactions' table instead).
           const syndStats = db.prepare(`
             SELECT 
               COALESCE(SUM(synd_earned), 0) as generated,
@@ -187,34 +206,22 @@ if (!BOT_TOKEN) {
           `<i>Earn SYND credits by sharing your idle GPU/CPU with the swarm.</i>\n` +
           `<i>Full transaction ledger arriving in v0.2.0.</i>`;
           
-        ctx.replyWithHTML(message, mainMenu);
+        await ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
-        console.error('[Telegram Bot] Economy error:', error.message);
+        console.error('[ECONOMY ERROR]', error);
         ctx.reply('⚠️ Error retrieving economy statistics. Check logs.', mainMenu);
       }
     });
 
-    // Button: LINKS
-    bot.hears('🔗 LINKS', (ctx) => {
-      ctx.replyWithHTML(
-        `<b>🔗 Useful Links</b>\n\n` +
-        `🌐 <b>Website:</b> <a href="willmartaqe.github.io/SyndicateAI/">Syndicate-AI</a>\n` +
-        `💻 <b>GitHub:</b> <a href="https://github.com/willmartAQE/SyndicateAI">github.com/willmartAQE/SyndicateAI</a>\n` +
-        `📢 <b>Telegram Channel:</b> @synd_ai\n` +
-        `🤖 <b>Network Bot:</b> @SyndNetBot`,
-        mainMenu
-      );
-    });
-
     // Button: SPONSOR
-    bot.hears('❤️ SPONSOR', (ctx) => {
+    bot.hears('❤️ SPONSOR', async (ctx) => {
       const sponsorKeyboard = Markup.inlineKeyboard([
         [Markup.button.url('☕ Support on Ko-fi', 'https://ko-fi.com/williammartin18336')],
         [Markup.button.url('☕ Buy Me a Coffee', 'https://buymeacoffee.com/syndicateai')],
         [Markup.button.url('🛠️ Support via Thanks.dev', 'https://thanks.dev/u/gh/willmartaqe')]
       ]);
 
-      ctx.replyWithHTML(
+      await ctx.replyWithHTML(
         `<b>❤️ Keep Syndicate AI Free & Independent</b>\n\n` +
         `Syndicate AI will always remain <b>free, open-source, and zero-tracking</b>. But independence has a cost.\n\n` +
         `We are building a <b>dedicated Data Center</b> for the network and keeping the P2P infrastructure running 24/7. If you believe the future of coding should be in developers' hands, please consider contributing.\n\n` +
