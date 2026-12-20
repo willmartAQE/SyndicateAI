@@ -37,7 +37,7 @@ if (!BOT_TOKEN) {
       return next();
     });
 
-        // --- FUNCTION TO GENERATE STATUS ---
+    // --- FUNCTION TO GENERATE STATUS ---
     function generateStatusMessage() {
       const cutoff = Date.now() - 300000; // 5 minutes
 
@@ -100,66 +100,97 @@ if (!BOT_TOKEN) {
       }
     });
 
-        // Button: NODES (PAGINATED - Telegram limit is 4096 chars)
+    // Button: NODES (Detailed, filtered to last 5 days, with safety truncation)
     bot.hears('🖥️ NODES', (ctx) => {
       try {
-        const nodes = db.prepare(`
-          SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb, last_heartbeat 
+        const nowMs = Date.now();
+        const fiveDaysAgoMs = nowMs - (5 * 24 * 60 * 60 * 1000);
+        
+        const allNodes = db.prepare(`
+          SELECT name, tier, cpu_model, ram_gb, gpu_vram_gb, last_heartbeat, is_sharing
           FROM nodes 
           ORDER BY last_heartbeat DESC
         `).all();
 
-        if (nodes.length === 0) {
-          return ctx.reply('No nodes registered in the database yet.', mainMenu);
-        }
-
-        // Build a compact summary instead of listing all nodes
-        const tierCounts = {};
-        let liveCount = 0;
-        const now = Date.now();
-        
-        nodes.forEach(node => {
-          const tier = `Tier ${node.tier}`;
-          tierCounts[tier] = (tierCounts[tier] || 0) + 1;
-          
+        // Filter in JS to be 100% safe on ms/sec format of last_heartbeat
+        const recentNodes = allNodes.filter(node => {
           const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
-          if (now - lastSeenMs < 7200000) liveCount++;
+          return lastSeenMs >= fiveDaysAgoMs;
         });
 
-        const tierSummary = Object.entries(tierCounts)
-          .map(([tier, count]) => `${tier}: ${count}`)
-          .join('\n');
+        if (recentNodes.length === 0) {
+          return ctx.reply('Nessun nodo attivo negli ultimi 5 giorni.', mainMenu);
+        }
 
-        // Show top 5 most recent nodes only
-        const topNodes = nodes.slice(0, 5);
-        let topNodesText = topNodes.map(node => {
+        let nodesText = recentNodes.map(node => {
           const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
-          const diffMs = now - lastSeenMs;
+          const diffMs = nowMs - lastSeenMs;
           const mins = Math.floor(diffMs / 60000);
           const hours = Math.floor(mins / 60);
           const days = Math.floor(hours / 24);
-          let timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
-          const isLive = diffMs < 7200000;
-          const statusIcon = isLive ? '🟢' : '⚪';
-          return `${statusIcon} <b>${node.name}</b> [${node.tier}] - ${timeAgo}`;
-        }).join('\n');
+          
+          const timeAgo = mins < 60 ? `${mins}m fa` : (hours < 24 ? `${hours}h fa` : `${days}g fa`);
+          const isLive = diffMs < 7200000; // 2 hours
+          const statusIcon = isLive ? '🟢' : '🟡'; // 🟡 = seen within 5 days but not live
+          const sharingBadge = node.is_sharing === 1 ? ' ⚡' : '';
+          
+          return `${statusIcon} <b>${node.name}</b>${sharingBadge} [Tier ${node.tier}]\n` +
+                 `   🧠 ${node.ram_gb} GB RAM | 💾 ${node.gpu_vram_gb} GB VRAM\n` +
+                 `   ⚙️ ${node.cpu_model}\n` +
+                 `   🕒 Ultimo ping: <i>${timeAgo}</i>`;
+        }).join('\n\n');
+
+        // Safety: Telegram limits to 4096 chars. Truncate at 3800 for margin.
+        if (nodesText.length > 3800) {
+          nodesText = nodesText.substring(0, 3700) + '\n\n<i>...e altri. Lista troncata per limiti di Telegram.</i>';
+        }
 
         const message = 
-          `<b>🖥️ Network Overview</b>\n\n` +
-          `<b>Total Nodes:</b> ${nodes.length}\n` +
-          `<b>Live (2h):</b> ${liveCount}\n\n` +
-          `<b>Tier Distribution:</b>\n${tierSummary}\n\n` +
-          `<b>Most Recent:</b>\n${topNodesText}\n\n` +
-          `<i>Full list available in the web dashboard.</i>`;
+          `<b>🖥️ Nodi Attivi (Ultimi 5 Giorni)</b>\n` +
+          `<b>Totale mostrati:</b> ${recentNodes.length}\n\n` +
+          `${nodesText}`;
 
         ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
         console.error('[Telegram Bot] Nodes error:', error.message);
-        ctx.reply('⚠️ Error retrieving node list.', mainMenu);
+        ctx.reply('⚠️ Errore nel recupero della lista nodi.', mainMenu);
       }
     });
 
-    // 🆕 Button: SPONSOR (ENGLISH VERSION)
+    // Button: ECONOMY (Protected with try-catch and safe queries)
+    bot.hears('💰 ECONOMY', (ctx) => {
+      try {
+        // Safe queries on the 'nodes' table that we know exists
+        const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
+        const sharingNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes WHERE is_sharing = 1`).get();
+        
+        const message = 
+          `<b>💰 Economia di Syndicate AI</b>\n\n` +
+          `<b>Nodi Totali Registrati:</b> ${totalNodes.count}\n` +
+          `<b>Nodi in Sharing Mode:</b> ${sharingNodes.count}\n\n` +
+          `<i>Guadagna crediti SYND condividendo la tua GPU/CPU inattiva con lo swarm.</i>\n` +
+          `<i>Il registro completo delle transazioni arriverà nella v0.2.0.</i>`;
+          
+        ctx.replyWithHTML(message, mainMenu);
+      } catch (error) {
+        console.error('[Telegram Bot] Economy error:', error.message);
+        ctx.reply('⚠️ Errore nel recupero delle statistiche economiche. Controlla i log.', mainMenu);
+      }
+    });
+
+    // Button: LINKS
+    bot.hears('🔗 LINKS', (ctx) => {
+      ctx.replyWithHTML(
+        `<b>🔗 Link Utili</b>\n\n` +
+        `🌐 <b>Website:</b> <a href="https://syndicate-ai.dev">syndicate-ai.dev</a>\n` +
+        `💻 <b>GitHub:</b> <a href="https://github.com/willmartAQE/SyndicateAI">github.com/willmartAQE/SyndicateAI</a>\n` +
+        `📢 <b>Telegram Channel:</b> @synd_ai\n` +
+        `🤖 <b>Network Bot:</b> @SyndNetBot`,
+        mainMenu
+      );
+    });
+
+    // Button: SPONSOR
     bot.hears('❤️ SPONSOR', (ctx) => {
       const sponsorKeyboard = Markup.inlineKeyboard([
         [Markup.button.url('☕ Support on Ko-fi', 'https://ko-fi.com/williammartin18336')],
