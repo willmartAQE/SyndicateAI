@@ -160,12 +160,12 @@ if (!BOT_TOKEN) {
       }
     });
 
-    // Button: LINKS (Ultra-simple, no DB calls)
+    // Button: LINKS (Updated with correct GitHub Pages URL)
     bot.hears('🔗 LINKS', async (ctx) => {
       try {
         const message = 
           `<b>🔗 Useful Links</b>\n\n` +
-          `🌐 <b>Website:</b> <a href="https://syndicate-ai.dev">syndicate-ai.dev</a>\n` +
+          `🌐 <b>Website:</b> <a href="https://willmartaqe.github.io/SyndicateAI/">willmartaqe.github.io/SyndicateAI/</a>\n` +
           `💻 <b>GitHub:</b> <a href="https://github.com/willmartAQE/SyndicateAI">github.com/willmartAQE/SyndicateAI</a>\n` +
           `📢 <b>Telegram Channel:</b> @synd_ai\n` +
           `🤖 <b>Network Bot:</b> @SyndNetBot`;
@@ -176,7 +176,7 @@ if (!BOT_TOKEN) {
       }
     });
 
-    // Button: ECONOMY (English + SYND stats)
+    // Button: ECONOMY (English + SYND stats, safely defaults to 0 if columns missing)
     bot.hears('💰 ECONOMY', async (ctx) => {
       try {
         const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
@@ -194,6 +194,7 @@ if (!BOT_TOKEN) {
           totalGenerated = syndStats.generated;
           totalSpent = syndStats.spent;
         } catch (e) {
+          // Silently default to 0 if columns don't exist yet (prevents crash)
           console.log('[Telegram Bot] SYND columns not found in nodes table yet. Defaulting to 0.');
         }
 
