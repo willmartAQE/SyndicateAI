@@ -41,7 +41,6 @@ if (!BOT_TOKEN) {
     function generateStatusMessage() {
       const cutoff = Date.now() - 300000; // 5 minutes
 
-      // Query 1: Live stats (last 5 minutes)
       const stats = db.prepare(`
         SELECT 
           COUNT(*) as node_count, 
@@ -52,7 +51,6 @@ if (!BOT_TOKEN) {
         FROM nodes WHERE last_heartbeat > ?
       `).get(cutoff);
 
-      // Query 2: Total registered nodes (all time)
       const totalNodes = db.prepare(`SELECT COUNT(*) as total_registered FROM nodes`).get();
 
       return (
@@ -100,7 +98,7 @@ if (!BOT_TOKEN) {
       }
     });
 
-    // Button: NODES (Detailed, filtered to last 5 days, with safety truncation)
+    // Button: NODES (Detailed, filtered to last 5 days, English, with safety truncation)
     bot.hears('🖥️ NODES', (ctx) => {
       try {
         const nowMs = Date.now();
@@ -112,14 +110,13 @@ if (!BOT_TOKEN) {
           ORDER BY last_heartbeat DESC
         `).all();
 
-        // Filter in JS to be 100% safe on ms/sec format of last_heartbeat
         const recentNodes = allNodes.filter(node => {
           const lastSeenMs = node.last_heartbeat > 10000000000 ? node.last_heartbeat : node.last_heartbeat * 1000;
           return lastSeenMs >= fiveDaysAgoMs;
         });
 
         if (recentNodes.length === 0) {
-          return ctx.reply('Nessun nodo attivo negli ultimi 5 giorni.', mainMenu);
+          return ctx.reply('No active nodes in the last 5 days.', mainMenu);
         }
 
         let nodesText = recentNodes.map(node => {
@@ -129,7 +126,7 @@ if (!BOT_TOKEN) {
           const hours = Math.floor(mins / 60);
           const days = Math.floor(hours / 24);
           
-          const timeAgo = mins < 60 ? `${mins}m fa` : (hours < 24 ? `${hours}h fa` : `${days}g fa`);
+          const timeAgo = mins < 60 ? `${mins}m ago` : (hours < 24 ? `${hours}h ago` : `${days}d ago`);
           const isLive = diffMs < 7200000; // 2 hours
           const statusIcon = isLive ? '🟢' : '🟡'; // 🟡 = seen within 5 days but not live
           const sharingBadge = node.is_sharing === 1 ? ' ⚡' : '';
@@ -137,52 +134,71 @@ if (!BOT_TOKEN) {
           return `${statusIcon} <b>${node.name}</b>${sharingBadge} [Tier ${node.tier}]\n` +
                  `   🧠 ${node.ram_gb} GB RAM | 💾 ${node.gpu_vram_gb} GB VRAM\n` +
                  `   ⚙️ ${node.cpu_model}\n` +
-                 `   🕒 Ultimo ping: <i>${timeAgo}</i>`;
+                 `   🕒 Last ping: <i>${timeAgo}</i>`;
         }).join('\n\n');
 
         // Safety: Telegram limits to 4096 chars. Truncate at 3800 for margin.
         if (nodesText.length > 3800) {
-          nodesText = nodesText.substring(0, 3700) + '\n\n<i>...e altri. Lista troncata per limiti di Telegram.</i>';
+          nodesText = nodesText.substring(0, 3700) + '\n\n<i>...and others. List truncated due to Telegram limits.</i>';
         }
 
         const message = 
-          `<b>🖥️ Nodi Attivi (Ultimi 5 Giorni)</b>\n` +
-          `<b>Totale mostrati:</b> ${recentNodes.length}\n\n` +
+          `<b>🖥️ Active Nodes (Last 5 Days)</b>\n` +
+          `<b>Total shown:</b> ${recentNodes.length}\n\n` +
           `${nodesText}`;
 
         ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
         console.error('[Telegram Bot] Nodes error:', error.message);
-        ctx.reply('⚠️ Errore nel recupero della lista nodi.', mainMenu);
+        ctx.reply('⚠️ Error retrieving node list.', mainMenu);
       }
     });
 
-    // Button: ECONOMY (Protected with try-catch and safe queries)
+    // Button: ECONOMY (English + SYND stats)
     bot.hears('💰 ECONOMY', (ctx) => {
       try {
-        // Safe queries on the 'nodes' table that we know exists
         const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
         const sharingNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes WHERE is_sharing = 1`).get();
         
+        let totalGenerated = 0;
+        let totalSpent = 0;
+
+        try {
+          // NOTE: Adjust 'synd_earned' and 'synd_spent' if your database columns are named differently 
+          // (e.g., if you use a 'wallets' or 'transactions' table instead).
+          const syndStats = db.prepare(`
+            SELECT 
+              COALESCE(SUM(synd_earned), 0) as generated,
+              COALESCE(SUM(synd_spent), 0) as spent
+            FROM nodes
+          `).get();
+          totalGenerated = syndStats.generated;
+          totalSpent = syndStats.spent;
+        } catch (e) {
+          console.log('[Telegram Bot] SYND columns not found in nodes table yet. Defaulting to 0.');
+        }
+
         const message = 
-          `<b>💰 Economia di Syndicate AI</b>\n\n` +
-          `<b>Nodi Totali Registrati:</b> ${totalNodes.count}\n` +
-          `<b>Nodi in Sharing Mode:</b> ${sharingNodes.count}\n\n` +
-          `<i>Guadagna crediti SYND condividendo la tua GPU/CPU inattiva con lo swarm.</i>\n` +
-          `<i>Il registro completo delle transazioni arriverà nella v0.2.0.</i>`;
+          `<b>💰 Syndicate AI Economy</b>\n\n` +
+          `<b>Total Registered Nodes:</b> ${totalNodes.count}\n` +
+          `<b>Nodes in Sharing Mode:</b> ${sharingNodes.count}\n\n` +
+          `<b>💎 Total SYND Generated:</b> ${Number(totalGenerated).toLocaleString()}\n` +
+          `<b>💸 Total SYND Spent:</b> ${Number(totalSpent).toLocaleString()}\n\n` +
+          `<i>Earn SYND credits by sharing your idle GPU/CPU with the swarm.</i>\n` +
+          `<i>Full transaction ledger arriving in v0.2.0.</i>`;
           
         ctx.replyWithHTML(message, mainMenu);
       } catch (error) {
         console.error('[Telegram Bot] Economy error:', error.message);
-        ctx.reply('⚠️ Errore nel recupero delle statistiche economiche. Controlla i log.', mainMenu);
+        ctx.reply('⚠️ Error retrieving economy statistics. Check logs.', mainMenu);
       }
     });
 
     // Button: LINKS
     bot.hears('🔗 LINKS', (ctx) => {
       ctx.replyWithHTML(
-        `<b>🔗 Link Utili</b>\n\n` +
-        `🌐 <b>Website:</b> <a href="https://syndicate-ai.dev">syndicate-ai.dev</a>\n` +
+        `<b>🔗 Useful Links</b>\n\n` +
+        `🌐 <b>Website:</b> <a href="willmartaqe.github.io/SyndicateAI/">Syndicate-AI</a>\n` +
         `💻 <b>GitHub:</b> <a href="https://github.com/willmartAQE/SyndicateAI">github.com/willmartAQE/SyndicateAI</a>\n` +
         `📢 <b>Telegram Channel:</b> @synd_ai\n` +
         `🤖 <b>Network Bot:</b> @SyndNetBot`,
