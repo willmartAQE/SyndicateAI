@@ -176,7 +176,7 @@ if (!BOT_TOKEN) {
       }
     });
 
-    // Button: ECONOMY (English + SYND stats, safely defaults to 0 if columns missing)
+        // Button: ECONOMY (English + SYND stats from task_settlements)
     bot.hears('💰 ECONOMY', async (ctx) => {
       try {
         const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
@@ -184,26 +184,35 @@ if (!BOT_TOKEN) {
         
         let totalGenerated = 0;
         let totalSpent = 0;
+        let totalTasks = 0;
+        let totalTokens = 0;
+        
         try {
+          // Query dalla tabella task_settlements
           const syndStats = db.prepare(`
             SELECT 
-              COALESCE(SUM(synd_earned), 0) as generated,
-              COALESCE(SUM(synd_spent), 0) as spent
-            FROM nodes
+              COALESCE(SUM(credits_transferred), 0) as total_credits,
+              COUNT(*) as total_tasks,
+              COALESCE(SUM(tokens_generated), 0) as total_tokens
+            FROM task_settlements
           `).get();
-          totalGenerated = syndStats.generated;
-          totalSpent = syndStats.spent;
+          
+          totalGenerated = syndStats.total_credits;
+          totalSpent = syndStats.total_credits; // Ogni credito trasferito è sia generato che speso
+          totalTasks = syndStats.total_tasks;
+          totalTokens = syndStats.total_tokens;
         } catch (e) {
-          // Silently default to 0 if columns don't exist yet (prevents crash)
-          console.log('[Telegram Bot] SYND columns not found in nodes table yet. Defaulting to 0.');
+          console.log('[Telegram Bot] Error querying task_settlements:', e.message);
         }
 
         const message = 
           `<b>💰 Syndicate AI Economy</b>\n\n` +
           `<b>Total Registered Nodes:</b> ${totalNodes.count}\n` +
           `<b>Nodes in Sharing Mode:</b> ${sharingNodes.count}\n\n` +
-          `<b>💎 Total SYND Generated:</b> ${Number(totalGenerated).toLocaleString()}\n` +
-          `<b>💸 Total SYND Spent:</b> ${Number(totalSpent).toLocaleString()}\n\n` +
+          `<b>💎 Total SYND Generated:</b> ${Number(totalGenerated).toFixed(2)}\n` +
+          `<b>💸 Total SYND Spent:</b> ${Number(totalSpent).toFixed(2)}\n\n` +
+          `<b>📊 Tasks Completed:</b> ${totalTasks}\n` +
+          `<b>🔤 Tokens Generated:</b> ${Number(totalTokens).toLocaleString()}\n\n` +
           `<i>Earn SYND credits by sharing your idle GPU/CPU with the swarm.</i>\n` +
           `<i>Full transaction ledger arriving in v0.2.0.</i>`;
           
