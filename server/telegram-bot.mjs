@@ -176,7 +176,7 @@ if (!BOT_TOKEN) {
       }
     });
 
-        // Button: ECONOMY (English + SYND stats from task_settlements)
+            // Button: ECONOMY (English + SYND stats from nodes.credits + task_settlements)
     bot.hears('💰 ECONOMY', async (ctx) => {
       try {
         const totalNodes = db.prepare(`SELECT COUNT(*) as count FROM nodes`).get();
@@ -188,21 +188,27 @@ if (!BOT_TOKEN) {
         let totalTokens = 0;
         
         try {
-          // Query dalla tabella task_settlements
-          const syndStats = db.prepare(`
+          // SYND Generati = somma dei crediti di tutti i nodi (include Time-for-Compute + task settlements)
+          const nodesCredits = db.prepare(`
+            SELECT COALESCE(SUM(credits), 0) as total_credits
+            FROM nodes
+          `).get();
+          totalGenerated = nodesCredits.total_credits;
+          
+          // SYND Spesi = somma dei credits_transferred dalla tabella task_settlements
+          const taskStats = db.prepare(`
             SELECT 
-              COALESCE(SUM(credits_transferred), 0) as total_credits,
+              COALESCE(SUM(credits_transferred), 0) as total_spent,
               COUNT(*) as total_tasks,
               COALESCE(SUM(tokens_generated), 0) as total_tokens
             FROM task_settlements
           `).get();
           
-          totalGenerated = syndStats.total_credits;
-          totalSpent = syndStats.total_credits; // Ogni credito trasferito è sia generato che speso
-          totalTasks = syndStats.total_tasks;
-          totalTokens = syndStats.total_tokens;
+          totalSpent = taskStats.total_spent;
+          totalTasks = taskStats.total_tasks;
+          totalTokens = taskStats.total_tokens;
         } catch (e) {
-          console.log('[Telegram Bot] Error querying task_settlements:', e.message);
+          console.log('[Telegram Bot] Error querying economy stats:', e.message);
         }
 
         const message = 
