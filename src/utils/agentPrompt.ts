@@ -708,6 +708,12 @@ export function buildAgentExecutionPrompt(params: {
 
   // Static -> Dynamic ordering so Ollama / vLLM / LocalAI reuse the invariant prefix in KV-cache across retries
   const runtimesLine = extractRuntimesLine(context.promptContext);
+  const pythonTask =
+    targetFiles.some((f) => /\.py$/i.test(f.path)) || /\bpython3?\b/i.test(runtimesLine || '');
+  const rustTask =
+    detectRequestedTechStack(userRequest) === 'rust' ||
+    targetFiles.some((f) => /\.rs$/i.test(f.path)) ||
+    /(?:^|\/)Cargo\.toml\b/i.test(context.treeText);
   const parts: string[] = [
     '=== PROJECT CONTEXT ===',
     ...(runtimesLine ? [runtimesLine] : []),
@@ -736,6 +742,17 @@ export function buildAgentExecutionPrompt(params: {
       : [
           '- Follow every explicit constraint in the user request (languages, real vs simulated data, error handling, output format). Never fabricate static/mock arrays when real data or external APIs are requested, and surface real network/runtime errors cleanly.',
           '- Design complete, modular code: verify all imports, routes, DOM IDs, CSS selectors, and dependency manifests align across files, and apply full styling rather than minimal placeholders.',
+          ...(pythonTask ? [PYTHON_PACKAGE_RULE] : []),
+          ...(rustTask
+            ? [
+                RUST_MODULE_RULE,
+                ...(hasRustLibAndBin(
+                  `${targetFiles.map((f) => f.path).join('\n')}\n${context.treeText}`
+                )
+                  ? [RUST_LIB_BIN_RULE]
+                  : []),
+              ]
+            : []),
         ]),
     ...(bookPdfAssembly
       ? [
@@ -982,6 +999,44 @@ export function compactExternalContextForStep(
   return trimmed.slice(0, maxChars);
 }
 
+// Regole per-stack condivise tra il prompt di esecuzione multi-file
+// (`buildAgentExecutionPrompt`) e quello single-file (`buildAgentSingleFilePrompt`).
+// Il percorso cascade/riparazione usa il single-file, quindi la guida deve vivere qui
+// per raggiungere il modello in ENTRAMBI i percorsi.
+const PYTHON_PACKAGE_RULE =
+  '- Python packages: sibling modules inside a package (a folder containing `__init__.py`) MUST be imported relatively (`from .mod import X`, `from . import mod`) and the package must remain importable as a whole — never use top-level `import mod` / `from mod import X` for a sibling module, which breaks the package at runtime.';
+const RUST_MODULE_RULE =
+  '- Rust rules: a struct/type belongs to exactly ONE module — never `use` a type you define in the same module, and import it from the module that owns it (re-import cycles cause `E0603` private-import errors: if the `use` mentions a type that THIS file also defines, delete that name from the `use` statement). A function taking `P: AsRef<Path>` must receive a path (`&str` / `PathBuf`), NOT an opened `std::fs::File` (which does not implement `AsRef<Path>`) — pass the path and let the function open it (`E0277`). Dereference values from `HashMap::get()` (`*map.get(k).unwrap()` or `.copied()`) before comparing them with a numeric/string literal (`E0277`). Declare every external crate you `use` in `Cargo.toml` under `[dependencies]`, or `[dev-dependencies]` when used only inside `#[cfg(test)]` (otherwise `E0432` unresolved import). Always `use` the std types you name — `File` from `std::fs`, `HashMap` from `std::collections`, `BufReader`/`BufWriter`/`Write` from `std::io`, `Path`/`PathBuf` from `std::path` — at the top of the file (otherwise `E0433`). Use owned values where an owned type is expected: to build a `String`/`Option<String>` from a `&str`, call `.to_string()`/`.into()` (e.g. `Some(line.to_string())`) instead of passing the lone `&str` (`E0308`). If a value must be `.clone()`d or moved out of a collection, its type needs `#[derive(Clone)]` (or `Copy`) — `clone()` on a type without it is `E0599`. A field read from another module/crate must be `pub` (or exposed through a public method): `E0616` means the field is private.';
+
+const RUST_LIB_BIN_RULE =
+  '- Rust lib+bin layout: when a package ships BOTH `src/lib.rs` and `src/main.rs`, they are SEPARATE crates. `main.rs` (the binary) must NOT re-declare `mod X;` for modules already declared in `lib.rs` — that creates a duplicate crate with its own private copies of every item, so their fields become private across crates (`E0616`). In `main.rs` import from the library crate instead: `use <crate_name>::X;` (the crate name is the package `name` with `-` replaced by `_`), and keep all `mod X;` declarations only in `lib.rs`.';
+
+/** Rileva lo schema lib+bin Rust (entrambi `lib.rs` e `main.rs` presenti nel progetto). */
+function hasRustLibAndBin(text: string): boolean {
+  const t = text.replace(/\\/g, '/').toLowerCase();
+  const lib = /(?:^|[/\s])(?:src\/)?lib\.rs(?![\w])/m.test(t);
+  const bin = /(?:^|[/\s])(?:src\/)?main\.rs(?![\w])/m.test(t);
+  return lib && bin;
+}
+
+/** Regole per-stack pertinenti in base alle estensioni coinvolte e allo stack richiesto. */
+function stackGuidanceRules(userRequest: string, filePaths: string[]): string[] {
+  const joined = filePaths.join('\n').toLowerCase();
+  const rules: string[] = [];
+  if (detectRequestedTechStack(userRequest) === 'python' || /\.py$/m.test(joined)) {
+    rules.push(PYTHON_PACKAGE_RULE);
+  }
+  if (
+    detectRequestedTechStack(userRequest) === 'rust' ||
+    /\.rs$/m.test(joined) ||
+    /(?:^|\/)cargo\.toml$/m.test(joined)
+  ) {
+    rules.push(RUST_MODULE_RULE);
+    if (hasRustLibAndBin(filePaths.join('\n'))) rules.push(RUST_LIB_BIN_RULE);
+  }
+  return rules;
+}
+
 /**
  * Costruisce un prompt ultra-focalizzato su UN SOLO file target quando un modello locale/remoto
  * ha saltato un file del piano o non ha rispettato i delimitatori in modalità multi-file.
@@ -1086,6 +1141,9 @@ export function buildAgentSingleFilePrompt(params: {
   );
   const combinedNotes = [
     ...(neutral ? [] : [UNIVERSAL_SINGLE_FILE_DISCIPLINE]),
+    ...(neutral
+      ? []
+      : stackGuidanceRules(userRequest, [filePath, ...relatedFiles.map((f) => f.path)])),
     runtimesSummary?.trim() ? runtimesSummary.trim() : undefined,
     planSummary?.trim() ? `=== FULL PLAN ARCHITECTURE ===\n${planSummary.trim().slice(0, 1200)}` : undefined,
     crossFileContract,

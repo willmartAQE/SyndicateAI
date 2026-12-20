@@ -115,6 +115,7 @@ export interface TranslationDict {
   codeViewer: {
     emptyTitle: string;
     streamingBadge: string;
+    loadingFile: string;
     linesActive: (count: number) => string;
     emptySubtitle: string;
     snippetLabel: (idx: number, lang: string) => string;
@@ -537,6 +538,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     codeViewer: {
       emptyTitle: 'Code Workspace',
       streamingBadge: 'Streaming',
+      loadingFile: 'Caricamento file...',
       linesActive: (count) => `${count} righe • Syntax Highlighting attivo`,
       emptySubtitle: 'Il codice generato apparirà qui in tempo reale',
       snippetLabel: (idx, lang) => `Snippet #${idx + 1} (${lang})`,
@@ -1030,6 +1032,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
     codeViewer: {
       emptyTitle: 'Code Workspace',
       streamingBadge: 'Streaming',
+      loadingFile: 'Loading file...',
       linesActive: (count) => `${count} lines • Syntax Highlighting active`,
       emptySubtitle: 'Generated code will appear here in real time',
       snippetLabel: (idx, lang) => `Snippet #${idx + 1} (${lang})`,

@@ -50,7 +50,7 @@ function loadTsModule(relPathFromSrc) {
   return mod.exports;
 }
 
-const { evaluatePromptRoute } = loadTsModule('utils/preRouter.ts');
+const { evaluatePromptRoute, isReadOnlyAgentPlan } = loadTsModule('utils/preRouter.ts');
 const { recommendBestAvailableModelForTask, resolveBestFitModelForHardware } =
   loadTsModule('utils/modelAvailability.ts');
 
@@ -130,5 +130,42 @@ test('recommends a stronger available model per task category when gain is signi
     taskCategory: 'book_document',
   });
   assert.equal(autoBookFit, 'mistral-nemo:latest');
+});
+
+test('treats a plan with zero declared files as read-only (no-write contract)', () => {
+  // Un piano che non elenca alcun file è, per contratto, un piano di sola lettura: la guardia
+  // blocca qualunque scrittura anche quando la route non è esplicitamente read_only_inquiry.
+  assert.equal(
+    isReadOnlyAgentPlan({ routeChoice: 'project_modification', files: [] }),
+    true
+  );
+  assert.equal(isReadOnlyAgentPlan({ routeChoice: undefined, files: [] }), true);
+});
+
+test('treats a read_only_inquiry route as read-only regardless of declared files', () => {
+  assert.equal(
+    isReadOnlyAgentPlan({
+      routeChoice: 'read_only_inquiry',
+      files: [{ action: 'modify' }],
+    }),
+    true
+  );
+});
+
+test('allows writes when the plan declares at least one write target', () => {
+  assert.equal(
+    isReadOnlyAgentPlan({
+      routeChoice: 'project_modification',
+      files: [{ action: 'modify' }],
+    }),
+    false
+  );
+  assert.equal(
+    isReadOnlyAgentPlan({
+      routeChoice: 'code_generation',
+      files: [{ action: 'create' }, { action: 'modify' }],
+    }),
+    false
+  );
 });
 

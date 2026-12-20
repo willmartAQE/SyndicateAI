@@ -587,7 +587,10 @@ export const AgentEditorDiffPane: React.FC = () => {
     );
   }
 
-  if (agentProjectOverview && liveStreamingWrite) {
+  // La preview live del write sostituisce l'intero pannello: la mostriamo solo
+  // quando non c'è un file selezionato/aperto, così durante l'elaborazione i tab
+  // dei file restano navigabili.
+  if (agentProjectOverview && liveStreamingWrite && (!activePath || agentOpenTabs.length === 0)) {
     const liveLang = inferMonacoLanguage(liveStreamingWrite.path);
     return (
       <main className="flex h-full min-w-0 flex-col bg-[#0b0f19]">
@@ -643,6 +646,15 @@ export const AgentEditorDiffPane: React.FC = () => {
   const showDiffView =
     Boolean(pending && pending.action === 'modify' && pending.status === 'pending') &&
     !manualMode;
+
+  // Il contenuto del file è letto in modo asincrono dallo store. Montiamo l'editor
+  // solo quando il contenuto è disponibile: `@monaco-editor/react` applica il prop
+  // `value` unicamente quando cambia *dopo* il mount, quindi un editor montato con
+  // valore vuoto (file ancora in caricamento) resterebbe vuoto fino al re-mount.
+  const contentReady =
+    Boolean(pending) ||
+    agentOpenedFiles[activePath] !== undefined ||
+    agentOpenedFile?.relativePath === activePath;
 
   return (
     <main className="flex h-full min-w-0 flex-col bg-[#0b0f19]">
@@ -882,7 +894,7 @@ export const AgentEditorDiffPane: React.FC = () => {
             modified={pending.proposedContent}
             theme={monacoTheme}
           />
-        ) : (
+        ) : contentReady ? (
           <Editor
             key={`edit-${activePath}`}
             height="100%"
@@ -915,6 +927,11 @@ export const AgentEditorDiffPane: React.FC = () => {
               automaticLayout: true,
             }}
           />
+        ) : (
+          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+            <span>{tc.loadingFile}</span>
+          </div>
         )}
       </div>
     </main>

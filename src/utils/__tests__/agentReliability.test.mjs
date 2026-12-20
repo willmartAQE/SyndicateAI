@@ -60,6 +60,8 @@ const {
   sanitizeAgentCommands,
   enforceGreenfieldWebAppPlan,
   inferMonacoLanguage,
+  resolveImportedModulePath,
+  detectElidedOrPlaceholderContent,
 } = loadTsModule('utils/agentActions.ts');
 const {
   buildCrossFileContractNotes,
@@ -325,6 +327,43 @@ test('buildAgentSingleFilePrompt forces a full <<<SYND_WRITE>>> during repair (f
   assert.ok(!repairPrompt.includes('STRONGLY PREFERRED: Output surgical'));
   assert.ok(repairPrompt.includes('=== CURRENT SYNTAX / VERIFICATION ERROR TO FIX COMPLETELY ==='));
   assert.ok(repairPrompt.includes(patchError));
+});
+
+test('Rust stack guidance reaches the single-file prompt builder used by cascade/repair (and stays off for non-Rust files)', () => {
+  const rustFiles = [
+    {
+      path: 'src/parser.rs',
+      currentContent: 'use crate::report::{ReportBuilder, Spesa};\npub struct Spesa { importo: f64 }\n',
+    },
+    {
+      path: 'src/report.rs',
+      currentContent: 'use crate::parser::{Spesa, ReportBuilder};\npub struct ReportBuilder;\n',
+    },
+  ];
+  const rustPrompt = buildAgentSingleFilePrompt({
+    userRequest: 'Fix the Rust crate so it compiles',
+    filePath: 'src/parser.rs',
+    fileAction: 'modify',
+    fileSummary: 'Fix imports',
+    currentContent: rustFiles[0].currentContent,
+    relatedFiles: rustFiles,
+    previousError: 'src/parser.rs:1:36: error[E0603]: struct import `Spesa` is private',
+    language: 'it',
+  });
+  assert.ok(rustPrompt.includes('Rust rules:'), 'la guida Rust deve raggiungere il prompt single-file');
+  assert.ok(rustPrompt.includes('E0603'));
+  assert.ok(rustPrompt.includes('AsRef<Path>'));
+
+  const jsPrompt = buildAgentSingleFilePrompt({
+    userRequest: 'Fix app.js',
+    filePath: 'app.js',
+    fileAction: 'modify',
+    fileSummary: 'Fix logic',
+    currentContent: 'const x = 1;\n'.repeat(20),
+    relatedFiles: [{ path: 'app.js', currentContent: 'const x = 1;\n'.repeat(20) }],
+    language: 'it',
+  });
+  assert.ok(!jsPrompt.includes('Rust rules:'));
 });
 
 test('selectAgentP2pRoute routes weak local machines to faster shared GPU nodes while keeping strong local Macs local on 4B workers', () => {
@@ -1201,6 +1240,87 @@ test('Next.js/TypeScript plans avoid unwanted server.py injection and integrity 
   assert.ok(brokenNextIssues.some((m) => m.includes('ServerAction')));
   assert.ok(brokenNextIssues.some((m) => m.includes('WebSocket')));
 });
+
+test('resolveImportedModulePath picks the extension that matches the real stack (JSX project gets .jsx, not .ts)', () => {
+  // `src/App.jsx` importa `./pages/Checkin` senza estensione in un progetto React JS:
+  // il recovery deve creare `src/pages/Checkin.jsx`, non `Checkin.ts`.
+  assert.equal(
+    resolveImportedModulePath('src/pages/Checkin', 'src/App.jsx', [
+      'package.json',
+      'index.html',
+      'src/main.jsx',
+      'src/App.jsx',
+    ]),
+    'src/pages/Checkin.jsx'
+  );
+
+  // Stesso caso ma progetto React TypeScript (importer .tsx / tsconfig presente).
+  assert.equal(
+    resolveImportedModulePath('src/pages/Checkin', 'src/App.tsx', [
+      'package.json',
+      'tsconfig.json',
+      'src/App.tsx',
+    ]),
+    'src/pages/Checkin.tsx'
+  );
+
+  // Modulo NON componente in progetto JS: `.js` (non `.ts`).
+  assert.equal(
+    resolveImportedModulePath('src/db', 'src/App.jsx', ['package.json', 'src/App.jsx']),
+    'src/db.js'
+  );
+
+  // Se esiste già un file con lo stesso basename, vince quell'estensione.
+  assert.equal(
+    resolveImportedModulePath('src/pages/Checkin', 'src/App.jsx', [
+      'src/App.jsx',
+      'src/pages/Checkin.jsx',
+    ]),
+    'src/pages/Checkin.jsx'
+  );
+
+  // Path già con estensione: restituito invariato.
+  assert.equal(
+    resolveImportedModulePath('src/db.js', 'src/App.jsx', []),
+    'src/db.js'
+  );
+});
+
+test('detectElidedOrPlaceholderContent flags elision/placeholder writes but passes real code', () => {
+  // Il caso reale del probe: un SYND_WRITE che riassume il file con un placeholder.
+  assert.ok(
+    detectElidedOrPlaceholderContent(
+      [
+        'use std::fs;',
+        'use std::io::{Write, File};',
+        'fn create_test_file() {}',
+        '// ... resto del file invariato per mantenere il comportamento funzionale',
+      ].join('\n')
+    )
+  );
+  assert.ok(detectElidedOrPlaceholderContent('// ...existing code...'));
+  assert.ok(detectElidedOrPlaceholderContent('/* ... */'));
+  assert.ok(detectElidedOrPlaceholderContent('<!-- rest of the file unchanged -->'));
+  assert.ok(detectElidedOrPlaceholderContent('[...]'));
+  assert.ok(detectElidedOrPlaceholderContent('[remaining code]'));
+  assert.ok(detectElidedOrPlaceholderContent('<omitted />'));
+
+  // Codice reale: nessun falso positivo.
+  assert.equal(detectElidedOrPlaceholderContent('const xs = [...arr];'), null);
+  assert.equal(detectElidedOrPlaceholderContent('fn f() -> Result<(), E> { ... }'), null);
+  assert.equal(
+    detectElidedOrPlaceholderContent('// restituisce false se il valore è unchanged'),
+    null
+  );
+  assert.equal(detectElidedOrPlaceholderContent('#[derive(Debug, Clone)]'), null);
+  assert.equal(detectElidedOrPlaceholderContent('#!/usr/bin/env bash'), null);
+  assert.equal(detectElidedOrPlaceholderContent('#![allow(dead_code)]'), null);
+  assert.equal(
+    detectElidedOrPlaceholderContent('let r = a..b;\nlet s = &v[1..3];'),
+    null
+  );
+});
+
 
 
 

@@ -235,6 +235,27 @@ export function isDestructiveAgentPlan(
   );
 }
 
+/**
+ * Guardia deterministica "no-write" (coerenza piano↔azione).
+ *
+ * Un piano che NON elenca alcun file da scrivere (0 file) è, per contratto, un piano di sola
+ * lettura/no-op: qualunque blocco `<<<SYND_WRITE>>>`/`<<<SYND_EDIT>>>` emesso in esecuzione è un
+ * mismatch piano↔azione e va bloccato PRIMA di toccare il disco. Vale a maggior ragione quando la
+ * route del pre-router è `read_only_inquiry` (ispezione/diagnosi).
+ *
+ * Motivo: i modelli piccoli (es. 4B) "riscrivono comunque" i file anche quando il piano dichiara
+ * zero modifiche (es. un test di idempotenza su un progetto già verde), trasformando un no-op in
+ * una regressione. La guardia sposta l'intento dichiarato dal testo dell'istruzione a un vincolo
+ * duro lato motore.
+ */
+export function isReadOnlyAgentPlan(params: {
+  routeChoice?: PreRouteChoice;
+  files: Pick<AgentActionPlan['files'][number], 'action'>[];
+}): boolean {
+  if (params.routeChoice === 'read_only_inquiry') return true;
+  return (params.files || []).length === 0;
+}
+
 // --- Regola 6: Fallback semantico in-memory a zero latenza (< 0.5 ms, attivo solo su isUncertain) ---
 const INTENT_PROTOTYPES: Array<{ choice: PreRouteChoice; samples: string[] }> = [
   {

@@ -786,6 +786,55 @@ function isValidAgentFileContent(filePath: string, content: string): boolean {
   return true;
 }
 
+// Rileva i segnaposto di elisione con cui i modelli riassumono un file al posto del contenuto
+// completo (commenti o marcatori che omettono il resto del file): scriverli sovrascriverebbe
+// codice reale con un file mutilato.
+const ELISION_PHRASE_RE =
+  /\b(?:rest|remainder) of (?:the )?(?:file|code|content|function|method|tests?)\b|\b(?:remaining|existing) (?:code|lines|content|tests?)\b|\b(?:omitted|elided)\b|\btruncated (?:here|below|above)\b|\bkeep (?:the )?existing\b|\bmantieni (?:il )?(?:codice|resto)\b/i;
+const ELISION_DOTS_RE = /(?:\.{3,}|…)/;
+const ELISION_DOTS_HINT_RE =
+  /\b(?:rest|resto|remaining|remainder|invariato|unchanged|omitted|elided|existing|file|codice|code|tests?)\b/i;
+const ELISION_BRACKET_RE =
+  /^\[\s*(?:\.{3,}|…|(?:rest|remaining|omitted|elided|truncated)\b[^\]]*)\s*\]$/i;
+const ELISION_ANGLE_RE = /^<\s*(?:omitted|elided|truncated|placeholder)\s*\/?>$/i;
+
+function isPlaceholderElisionBody(body: string): boolean {
+  const b = body.trim();
+  if (!b) return false;
+  if (/^(?:\.{3,}|…+)$/.test(b)) return true;
+  if (ELISION_PHRASE_RE.test(b)) return true;
+  return ELISION_DOTS_RE.test(b) && ELISION_DOTS_HINT_RE.test(b);
+}
+
+/**
+ * Restituisce una descrizione del segnaposto di elisione trovato nel contenuto, oppure `null`.
+ */
+export function detectElidedOrPlaceholderContent(content: string): string | null {
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (/^(?:\/\/|#|--|\/\*|\*|<!--)/.test(line)) {
+      const body = line
+        .replace(/^\/\*+\s?/, '')
+        .replace(/^<!--\s?/, '')
+        .replace(/^(?:\/\/|#|--|\*)\s?/, '')
+        .replace(/\s?\*\/$/, '')
+        .replace(/\s?-->$/, '')
+        .trim();
+      if (isPlaceholderElisionBody(body)) {
+        return `placeholder comment "${line}"`;
+      }
+      continue;
+    }
+
+    if (ELISION_BRACKET_RE.test(line) || ELISION_ANGLE_RE.test(line)) {
+      return `placeholder marker "${line}"`;
+    }
+  }
+  return null;
+}
+
 function unwrapOuterMarkdownFence(rawContent: string, filePath?: string): string {
   const trimmed = rawContent.trim();
   const m = trimmed.match(/^```[a-zA-Z0-9_+-]*[^\n]*\r?\n([\s\S]*?)\r?\n```\s*$/);
@@ -960,6 +1009,589 @@ export function applySurgicalEdits(
     matchedCount,
     unmatchedSearches,
   };
+}
+
+/**
+ * Riparazione deterministica degli import Rust impossibili.
+ *
+ * In Rust un `use` di primo livello che importa un nome **definito nello stesso file** è sempre un
+ * errore di compilazione (`E0603` "struct import is private" oppure `E0255` "the name is defined
+ * multiple times"): vince la definizione locale, quindi il nome va semplicemente rimosso
+ * dall'import. I modelli piccoli/locali tendono a **non toccare** queste righe `use` (le riproducono
+ * identiche o le "riordinano"), quindi il caso viene risolto in modo deterministico prima della
+ * scrittura, senza dipendere dal modello.
+ *
+ * Gestisce la forma raggruppata (`use path::{A, B as C};`) e quella singola (`use path::Name;`) solo
+ * a livello di modulo (righe non indentate): gli import dentro `mod { ... }` restano invariati.
+ */
+export function repairRustSelfImports(content: string, filePath: string): string {
+  if (!/\.rs$/i.test(filePath)) return content;
+
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+
+  // Nomi di item definiti a livello di modulo (colonna 0, eventualmente con prefisso `pub`).
+  const defined = new Set<string>();
+  const itemRe =
+    /^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union|trait|type|fn|const|static|mod)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const macroRe = /^macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  for (const line of lines) {
+    const m = macroRe.exec(line) || itemRe.exec(line);
+    if (m) defined.add(m[1]);
+  }
+  if (defined.size === 0) return content;
+
+  const isConflictingLeaf = (spec: string): boolean => {
+    const trimmed = spec.trim();
+    if (!trimmed) return false;
+    const aliased = /^[A-Za-z_][A-Za-z0-9_]*\s+as\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(trimmed);
+    if (aliased) return defined.has(aliased[1]);
+    return defined.has(trimmed.replace(/^r#/, ''));
+  };
+
+  let changed = false;
+  const outLines: string[] = [];
+  for (const line of lines) {
+    const m = /^(pub(?:\([^)]*\))?\s+)?use\s+(.+);\s*$/.exec(line);
+    if (!m) {
+      outLines.push(line);
+      continue;
+    }
+    const prefix = m[1] ? `${m[1]}use ` : 'use ';
+    const body = m[2].trim();
+
+    const grouped = /^([A-Za-z0-9_:]+)::\{(.*)\}$/.exec(body);
+    if (grouped) {
+      const specs = grouped[2]
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const kept = specs.filter((s) => !isConflictingLeaf(s));
+      if (kept.length === specs.length) {
+        outLines.push(line);
+        continue;
+      }
+      changed = true;
+      if (kept.length === 0) continue; // tutti i nomi erano auto-import: elimina la riga
+      if (kept.length === 1) {
+        outLines.push(`${prefix}${grouped[1]}::${kept[0]};`);
+        continue;
+      }
+      outLines.push(`${prefix}${grouped[1]}::{${kept.join(', ')}};`);
+      continue;
+    }
+
+    const single = /^[A-Za-z0-9_:]+::(r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)$/.exec(body);
+    if (single && isConflictingLeaf(single[1])) {
+      changed = true;
+      continue; // nome definito localmente: elimina l'import
+    }
+    outLines.push(line);
+  }
+
+  return changed ? outLines.join('\n') : content;
+}
+
+/**
+ * Rimuove da un manifest Cargo.toml i target dichiarati (`[[bin]]`/`[[test]]`/`[[example]]`/
+ * `[[bench]]`) il cui `path` punta a un file inesistente: Cargo fallisce con un *target resolution
+ * error* che **blocca l'intera compilazione**, mascherando tutti gli altri errori. Cargo
+ * auto-scopre già `tests/`, `examples/` e `benches/`, quindi rimuovere una dichiarazione pendente è
+ * sicuro e sblocca il build. `isMissing` decide, per ogni path, se il file non esiste nel progetto.
+ */
+export function stripDanglingCargoTargets(
+  content: string,
+  isMissing: (relPath: string) => boolean
+): { content: string; removed: string[] } {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  const removed: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const header = /^\s*\[\[(bin|test|example|bench)\]\]\s*$/.exec(lines[i]);
+    if (!header) {
+      out.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    const kind = header[1];
+    let j = i + 1;
+    const block: string[] = [];
+    while (j < lines.length && !/^\s*\[/.test(lines[j])) {
+      block.push(lines[j]);
+      j += 1;
+    }
+    const pathLine = block.find((l) => /^\s*path\s*=/.test(l));
+    const pathMatch = pathLine ? /^\s*path\s*=\s*["']([^"']+)["']/.exec(pathLine) : null;
+    const relPath = pathMatch ? pathMatch[1].trim() : '';
+    if (relPath && isMissing(relPath)) {
+      removed.push(`${kind}:${relPath}`);
+      i = j;
+      continue;
+    }
+    out.push(lines[i]);
+    out.push(...block);
+    i = j;
+  }
+  return { content: removed.length ? out.join('\n') : content, removed };
+}
+
+/**
+ * Riparazione deterministica degli import `crate::` nei **test di integrazione** Rust.
+ *
+ * Un file sotto `tests/` è un *crate di test separato*: al suo interno `crate::` indica il crate di
+ * test stesso, **non** la libreria del package. `use crate::parser::…` è quindi un errore di
+ * compilazione (`E0432 unresolved import`) anche se il modulo `parser` esiste in `src/`. Il
+ * riferimento corretto è il **nome del crate** (`use spesecsv::parser::…`). Essendo un errore
+ * strutturale di layout Cargo, i modelli piccoli/locali lo riproducono identico; lo sistemiamo in
+ * modo deterministico prima della scrittura.
+ *
+ * I `mod X;`/`mod X { … }` dichiarati localmente nel file restano l'unico caso in cui `crate::X` è
+ * legittimo: quei riferimenti vengono lasciati invariati.
+ */
+export function repairRustIntegrationTestCrateRefs(
+  content: string,
+  filePath: string,
+  crateName: string
+): string {
+  if (!/\.rs$/i.test(filePath)) return content;
+  // Solo i file di primo livello del package (`tests/…`), esclusi eventuali `src/tests/…`.
+  if (!/^tests\/.*\.rs$/i.test(filePath.replace(/\\/g, '/'))) return content;
+
+  const crate = (crateName || '').trim().replace(/-/g, '_');
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(crate)) return content;
+
+  const locallyDeclared = new Set<string>();
+  const modRe = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  for (const line of content.replace(/\r\n/g, '\n').split('\n')) {
+    const m = modRe.exec(line);
+    if (m) locallyDeclared.add(m[1]);
+  }
+
+  let changed = false;
+  const out = content.replace(/\bcrate::([A-Za-z_][A-Za-z0-9_]*)/g, (match, name) => {
+    if (locallyDeclared.has(name)) return match;
+    changed = true;
+    return `${crate}::${name}`;
+  });
+  return changed ? out : content;
+}
+
+/** Divide gli argomenti di una macro/chiamata Rust al primo livello (comma a profondità 0). */
+function splitRustTopLevelArgs(
+  src: string
+): Array<{ text: string; start: number; end: number }> {
+  const args: Array<{ text: string; start: number; end: number }> = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      const m = /^'(?:\\.|[^'\\])'/.exec(src.slice(i));
+      if (m) {
+        i += m[0].length;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      args.push({ text: src.slice(start, i), start, end: i });
+      start = i + 1;
+    }
+    i += 1;
+  }
+  args.push({ text: src.slice(start), start, end: n });
+  return args;
+}
+
+const RUST_BARE_LITERAL_RE =
+  /^(?:-?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?(?:f32|f64|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)'|true|false)$/;
+
+function isRustBareLiteral(spec: string): boolean {
+  return RUST_BARE_LITERAL_RE.test(spec.trim());
+}
+
+/**
+ * `HashMap::get(k).unwrap()` (e `get(k).unwrap()` in generale) restituisce un **riferimento** `&V`.
+ * Se il valore non viene dereferenziato (`.copied()`/`.cloned()`/`.to_owned()`/`.to_string()`)
+ * stiamo confrontando `&V` con un valore.
+ */
+function isRustReferenceProducer(spec: string): boolean {
+  const s = spec.trim();
+  return (
+    /\.get\s*\(/.test(s) &&
+    /\.(?:unwrap|expect)\s*\(/.test(s) &&
+    !/\.(?:copied|cloned|to_owned|to_string)\s*\(/.test(s)
+  );
+}
+
+/**
+ * Riparazione deterministica dei confronti con riferimenti Rust (`E0277`).
+ *
+ * `HashMap::get(k).unwrap()` restituisce `&V`, quindi confrontarlo con un literal nudo
+ * (`assert_eq!(map.get(k).unwrap(), 80.0)`) non compila: manca `PartialEq<f64> for &f64`, esiste
+ * solo `&V == &V` (impl blanket `PartialEq<&B> for &A`). I modelli piccoli riproducono la riga
+ * identica, quindi sistemiamo in modo deterministico aggiungendo la `&` al literal nudo.
+ * I casi già dereferenziati (`.copied()`/`.cloned()`) e i confronti già omogenei restano invariati.
+ */
+export function repairRustHashMapGetAssertions(content: string, filePath: string): string {
+  if (!/\.rs$/i.test(filePath)) return content;
+
+  const assertRe = /\b(?:debug_)?assert_(?:eq|ne)!\s*\(([\s\S]*?)\)\s*;/g;
+  let changed = false;
+  const out = content.replace(assertRe, (full, inner: string) => {
+    const args = splitRustTopLevelArgs(inner);
+    if (args.length !== 2) return full;
+    const a = args[0].text.trim();
+    const b = args[1].text.trim();
+    let litIndex = -1;
+    if (isRustReferenceProducer(a) && isRustBareLiteral(b)) litIndex = 1;
+    else if (isRustReferenceProducer(b) && isRustBareLiteral(a)) litIndex = 0;
+    if (litIndex === -1) return full;
+
+    const arg = args[litIndex];
+    const leadingWs = arg.text.length - arg.text.trimStart().length;
+    const lit = arg.text.trimStart();
+    const replacement = lit.startsWith('-') ? `&(${lit})` : `&${lit}`;
+    const newInner =
+      inner.slice(0, arg.start + leadingWs) +
+      replacement +
+      inner.slice(arg.start + leadingWs + lit.length);
+
+    const open = full.indexOf('(');
+    changed = true;
+    return full.slice(0, open + 1) + newInner + full.slice(open + 1 + inner.length);
+  });
+  return changed ? out : content;
+}
+
+/** Tipo std → path canonico usato per inserire l'`use` mancante (`E0433`). */
+const RUST_STD_TYPE_IMPORTS: Record<string, string> = {
+  File: 'std::fs::File',
+  FileType: 'std::fs::FileType',
+  Metadata: 'std::fs::Metadata',
+  DirEntry: 'std::fs::DirEntry',
+  Path: 'std::path::Path',
+  PathBuf: 'std::path::PathBuf',
+  HashMap: 'std::collections::HashMap',
+  HashSet: 'std::collections::HashSet',
+  BTreeMap: 'std::collections::BTreeMap',
+  BTreeSet: 'std::collections::BTreeSet',
+  VecDeque: 'std::collections::VecDeque',
+  BufReader: 'std::io::BufReader',
+  BufWriter: 'std::io::BufWriter',
+  Cursor: 'std::io::Cursor',
+  Read: 'std::io::Read',
+  Write: 'std::io::Write',
+  BufRead: 'std::io::BufRead',
+  Duration: 'std::time::Duration',
+  Instant: 'std::time::Instant',
+  SystemTime: 'std::time::SystemTime',
+  Rc: 'std::rc::Rc',
+  RefCell: 'std::cell::RefCell',
+  Arc: 'std::sync::Arc',
+  Mutex: 'std::sync::Mutex',
+  RwLock: 'std::sync::RwLock',
+  Command: 'std::process::Command',
+  ExitStatus: 'std::process::ExitStatus',
+  Cow: 'std::borrow::Cow',
+};
+
+/** Sostituisce con spazi commenti e literal (string/char/raw) per evitare falsi positivi sui nomi. */
+function stripRustCommentsAndStrings(src: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < n && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (src[i] === '/' && src[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+          continue;
+        }
+        if (src[i] === '*' && src[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+          continue;
+        }
+        i += 1;
+      }
+      out.push(' ');
+      continue;
+    }
+    if (ch === 'r' && (next === '"' || next === '#')) {
+      let j = i + 1;
+      let hashes = 0;
+      while (src[j] === '#') {
+        hashes += 1;
+        j += 1;
+      }
+      if (src[j] === '"') {
+        j += 1;
+        const terminator = `"${'#'.repeat(hashes)}`;
+        const end = src.indexOf(terminator, j);
+        i = end === -1 ? n : end + terminator.length;
+        out.push(' ');
+        continue;
+      }
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (src[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out.push(' ');
+      continue;
+    }
+    if (ch === "'") {
+      const m = /^'(?:\\.|[^'\\])'/.exec(src.slice(i));
+      if (m) {
+        i += m[0].length;
+        out.push(' ');
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+/**
+ * Riparazione deterministica dei tipi std usati **senza import** (`E0433`).
+ *
+ * Il caso tipico è un test di integrazione (`tests/*.rs`) o un modulo che usa `File::open`,
+ * `HashMap::new()`, `BufReader::new()` senza il relativo `use std::…`. Aggiungiamo l'import
+ * corretto subito dopo l'ultimo `use` di primo livello. I nomi già importati (anche via glob
+ * `use path::*;`), i nomi definiti nel file e i riferimenti qualificati (`std::fs::File`) restano
+ * invariati.
+ */
+export function repairRustUndeclaredStdTypes(content: string, filePath: string): string {
+  if (!/\.rs$/i.test(filePath)) return content;
+
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+
+  const defined = new Set<string>();
+  const itemRe =
+    /^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union|trait|type|fn|const|static|mod)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const macroRe = /^macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  for (const line of lines) {
+    const m = macroRe.exec(line) || itemRe.exec(line);
+    if (m) defined.add(m[1]);
+  }
+
+  // Pre-passo: sposta i tipi std importati dal modulo SBAGLIATO verso il path canonico
+  // (es. `use std::io::{Write, File};` → `File` appartiene a `std::fs`). Un nome importato dal
+  // modulo errato provoca `E0432`/`E0433`: lo correggiamo in modo deterministico prima di
+  // aggiungere eventuali import mancanti. Le righe svuotate diventano `null` e vengono rimosse.
+  const movedCanonicals: string[] = [];
+  const rewrittenLines: (string | null)[] = lines.map((line) => {
+    const m = /^(\s*)((?:pub(?:\([^)]*\))?\s+)?)use\s+([^;]+);\s*$/.exec(line);
+    if (!m) return line;
+    const indent = m[1];
+    const vis = m[2];
+    const body = m[3].trim();
+
+    const group = /^([A-Za-z0-9_:]+)::\{(.+)\}$/.exec(body);
+    if (group) {
+      const prefix = group[1];
+      const isStd = prefix === 'std' || prefix.startsWith('std::');
+      const keep: string[] = [];
+      for (const rawItem of group[2].split(',')) {
+        const item = rawItem.trim();
+        if (!item) continue;
+        if (/\bas\b/.test(item) || item.includes('*') || item === 'self') {
+          keep.push(item);
+          continue;
+        }
+        const canonical = RUST_STD_TYPE_IMPORTS[item];
+        // Sposta solo i tipi std importati dal modulo std SBAGLIATO; gli import da
+        // `crate::`/`super::`/terze parti restano intatti (nessun falso positivo).
+        if (isStd && canonical && canonical !== `${prefix}::${item}`) {
+          movedCanonicals.push(canonical);
+        } else {
+          keep.push(item);
+        }
+      }
+      if (keep.length === 0) return null;
+      // `use std::io::{Write};` → `use std::io::Write;` (ma `self` va tenuto tra graffe).
+      if (keep.length === 1 && keep[0] !== 'self') {
+        return `${indent}${vis}use ${prefix}::${keep[0]};`;
+      }
+      return `${indent}${vis}use ${prefix}::{${keep.join(', ')}};`;
+    }
+
+    const single = /^([A-Za-z0-9_:]+)::([A-Za-z_][A-Za-z0-9_]*)$/.exec(body);
+    if (single && body.startsWith('std::')) {
+      const canonical = RUST_STD_TYPE_IMPORTS[single[2]];
+      if (canonical && canonical !== body) {
+        movedCanonicals.push(canonical);
+        return null;
+      }
+    }
+    return line;
+  });
+
+  const effectiveLines: string[] = [];
+  for (const line of rewrittenLines) {
+    if (line !== null) effectiveLines.push(line);
+  }
+
+  const importedBodies: string[] = [];
+  const globPrefixes: string[] = [];
+  for (const line of effectiveLines) {
+    const m = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/.exec(line);
+    if (!m) continue;
+    importedBodies.push(m[1]);
+    const g = /^([A-Za-z0-9_:]+)::\*\s*$/.exec(m[1].trim());
+    if (g) globPrefixes.push(g[1]);
+  }
+  const importedText = importedBodies.join('\n');
+
+  const code = stripRustCommentsAndStrings(normalized);
+
+  const canonicals = new Set<string>();
+  for (const canonical of movedCanonicals) {
+    const simple = canonical.slice(canonical.lastIndexOf('::') + 2);
+    if (defined.has(simple)) continue;
+    canonicals.add(canonical);
+  }
+  for (const [name, path] of Object.entries(RUST_STD_TYPE_IMPORTS)) {
+    if (defined.has(name)) continue;
+    if (new RegExp(`\\b${name}\\b`).test(importedText)) continue;
+    if (globPrefixes.some((p) => path === p || path.startsWith(`${p}::`))) continue;
+    // Niente lookbehind: la webview (WebKit) piu' vecchia non lo supporta.
+    if (!new RegExp(`(?:^|[^A-Za-z0-9_:.])${name}(?:[^A-Za-z0-9_]|$)`).test(code)) continue;
+    canonicals.add(path);
+  }
+
+  const toAdd = Array.from(canonicals, (p) => `use ${p};`);
+  const rewriteChanged =
+    effectiveLines.length !== lines.length ||
+    effectiveLines.some((l, i) => l !== lines[i]);
+  if (toAdd.length === 0) {
+    return rewriteChanged ? effectiveLines.join('\n') : content;
+  }
+
+  let lastUse = -1;
+  for (let i = 0; i < effectiveLines.length; i += 1) {
+    if (/^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+[^;]+;/.test(effectiveLines[i])) lastUse = i;
+  }
+  let insertAt: number;
+  if (lastUse >= 0) {
+    insertAt = lastUse + 1;
+  } else {
+    let k = 0;
+    while (
+      k < effectiveLines.length &&
+      (effectiveLines[k].trim() === '' ||
+        /^\s*#!?\[/.test(effectiveLines[k]) ||
+        /^\s*\/\//.test(effectiveLines[k]) ||
+        /^\s*\/\*/.test(effectiveLines[k]))
+    ) {
+      k += 1;
+    }
+    insertAt = k;
+  }
+
+  return [
+    ...effectiveLines.slice(0, insertAt),
+    ...toAdd,
+    ...effectiveLines.slice(insertAt),
+  ].join('\n');
+}
+
+/**
+ * Riparazione deterministica dei campi privati letti da un altro modulo/crate (`E0616`).
+ *
+ * Un campo di `pub struct` acceduto come `.campo` da un ALTRO file deve essere `pub`.
+ * Promuoviamo a `pub` **solo** i campi il cui nome è davvero usato come accesso esterno
+ * (`externalAccessNames`), così non allarghiamo l'incapsulamento di campi realmente privati.
+ * L'aggiunta di visibilità è sempre sicura per la compilazione (non rimuove nulla).
+ */
+export function repairRustPrivateStructFields(
+  content: string,
+  filePath: string,
+  externalAccessNames: ReadonlySet<string>
+): string {
+  if (!/\.rs$/i.test(filePath)) return content;
+  if (externalAccessNames.size === 0) return content;
+
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const structOpenRe = /^\s*pub\s+struct\s+[A-Za-z_][A-Za-z0-9_]*\b[^;{]*\{\s*$/;
+  const fieldRe = /^(\s*)(?!pub\b)([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\S/;
+
+  let insideStruct = false;
+  let depth = 0;
+  let changed = false;
+  const out = lines.map((line) => {
+    if (!insideStruct) {
+      if (structOpenRe.test(line)) {
+        insideStruct = true;
+        depth = 1;
+      }
+      return line;
+    }
+    // corpo dello struct: traccia graffe annidate (tipi generici su più righe)
+    for (const ch of line) {
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth -= 1;
+    }
+    if (depth <= 0) {
+      insideStruct = false;
+      depth = 0;
+      return line;
+    }
+    const f = fieldRe.exec(line);
+    if (f && externalAccessNames.has(f[2])) {
+      changed = true;
+      return `${f[1]}pub ${line.slice(f[1].length)}`;
+    }
+    return line;
+  });
+
+  return changed ? out.join('\n') : content;
 }
 
 /**
@@ -1408,6 +2040,40 @@ function collectLocalExports(content: string): {
     }
   }
   return { names, hasStar, hasDefault };
+}
+
+/**
+ * Sceglie l'estensione corretta per un import locale privo di estensione
+ * (es. `./pages/Checkin`), rispettando lo stack reale del progetto: senza questo
+ * il recovery genererebbe il modulo con l'estensione sbagliata (es. `.ts` invece di
+ * `.jsx` in un progetto React JavaScript), riproducendo il medesimo errore.
+ *
+ * @param resolvedBase path del modulo risolto SENZA estensione (es. `src/pages/Checkin`)
+ * @param importerPath path del file che effettua l'import (es. `src/App.jsx`)
+ * @param knownPaths path già noti nel progetto (albero + target + scritture pianificate)
+ */
+export function resolveImportedModulePath(
+  resolvedBase: string,
+  importerPath: string,
+  knownPaths: Iterable<string>
+): string {
+  if (!resolvedBase || /\.[a-z0-9]+$/i.test(resolvedBase)) return resolvedBase;
+  const known = new Set(knownPaths);
+  const extCandidates = ['.jsx', '.tsx', '.js', '.ts', '.mjs', '.json'];
+  const existingWithExt = extCandidates
+    .map((ext) => `${resolvedBase}${ext}`)
+    .find((candidate) => known.has(candidate));
+  if (existingWithExt) return existingWithExt;
+  const basename = resolvedBase.slice(resolvedBase.lastIndexOf('/') + 1);
+  const isComponent =
+    /(?:^|\/)(?:components|ui|pages|views|screens)\//i.test(resolvedBase) ||
+    /^[A-Z]/.test(basename);
+  const isTsProject =
+    /\.tsx?$/i.test(importerPath) ||
+    known.has('tsconfig.json') ||
+    [...known].some((p) => /\.tsx?$/i.test(p));
+  if (isComponent) return `${resolvedBase}${isTsProject ? '.tsx' : '.jsx'}`;
+  return `${resolvedBase}${isTsProject ? '.ts' : '.js'}`;
 }
 
 /**

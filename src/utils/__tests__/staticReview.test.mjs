@@ -51,7 +51,16 @@ function loadTsModule(relPathFromSrc, extraMocks = {}) {
   return mod.exports;
 }
 
-const { reviewStaticContent, applySurgicalEdits } = loadTsModule('utils/agentActions.ts');
+const {
+  reviewStaticContent,
+  applySurgicalEdits,
+  repairRustSelfImports,
+  repairRustIntegrationTestCrateRefs,
+  repairRustHashMapGetAssertions,
+  repairRustPrivateStructFields,
+  repairRustUndeclaredStdTypes,
+  stripDanglingCargoTargets,
+} = loadTsModule('utils/agentActions.ts');
 
 test('detects real provider secrets as critical findings', () => {
   const openai = reviewStaticContent('export const key = "sk-AbCdEfGhIjKlMnOpQrSt1234";');
@@ -174,4 +183,190 @@ test('blocks degenerate prose repetition loops while allowing normal code', () =
     'const y = "some long non-secret description string value";',
   ].join('\n');
   assert.deepEqual(reviewStaticContent(normalCode), []);
+});
+
+test('repairRustSelfImports rimuove i nomi importati che il file definisce già (E0603)', () => {
+  const parser = [
+    'use crate::report::{ReportBuilder, Spesa};',
+    'use std::io::{BufRead, BufReader};',
+    '',
+    'pub struct Spesa {',
+    '    pub data: String,',
+    '}',
+  ].join('\n');
+  const parserFixed = repairRustSelfImports(parser, 'src/parser.rs');
+  assert.ok(parserFixed.includes('use crate::report::ReportBuilder;'), parserFixed);
+  assert.ok(!/report::\{[^}]*Spesa/.test(parserFixed), parserFixed);
+  // import legittimi (nessun nome definito localmente) restano invariati
+  assert.ok(parserFixed.includes('use std::io::{BufRead, BufReader};'));
+
+  const report = ['use crate::parser::{Spesa, ReportBuilder};', '', 'pub struct ReportBuilder;'].join(
+    '\n'
+  );
+  const reportFixed = repairRustSelfImports(report, 'src/report.rs');
+  assert.equal(reportFixed, 'use crate::parser::Spesa;\n\npub struct ReportBuilder;');
+
+  // file non-Rust e import dentro `mod { ... }` non vengono toccati
+  assert.equal(repairRustSelfImports(parser, 'app.js'), parser);
+  const nested = [
+    'use crate::a::Thing;',
+    '',
+    'mod tests {',
+    '    use crate::a::Thing;',
+    '}',
+  ].join('\n');
+  assert.equal(repairRustSelfImports(nested, 'src/x.rs'), nested);
+});
+
+test('stripDanglingCargoTargets rimuove i target con path inesistente', () => {
+  const cargo = [
+    '[package]',
+    'name = "spesecsv"',
+    '',
+    '[[bin]]',
+    'name = "spesecsv"',
+    'path = "src/main.rs"',
+    '',
+    '[[test]]',
+    'name = "spesecsv_tests"',
+    'path = "tests/integration.rs"',
+  ].join('\n');
+  const res = stripDanglingCargoTargets(cargo, (p) => p === 'tests/integration.rs');
+  assert.deepEqual(res.removed, ['test:tests/integration.rs']);
+  assert.ok(res.content.includes('path = "src/main.rs"'));
+  assert.ok(!res.content.includes('tests/integration.rs'));
+  assert.ok(!res.content.includes('[[test]]'));
+});
+
+test('repairRustIntegrationTestCrateRefs riscrive `crate::` verso il crate del package', () => {
+  const test = [
+    'use crate::parser::{CsvParser, Spesa};',
+    'use std::fs;',
+    '',
+    'mod helpers;',
+    '',
+    'fn f() {',
+    '    let _ = crate::parser::CsvParser::new();',
+    '    crate::helpers::setup();',
+    '}',
+  ].join('\n');
+  const fixed = repairRustIntegrationTestCrateRefs(test, 'tests/integration.rs', 'spesecsv');
+  // il crate della libreria sostituisce `crate::` in entrambe le forme (use + path)
+  assert.ok(fixed.includes('use spesecsv::parser::{CsvParser, Spesa};'), fixed);
+  assert.ok(fixed.includes('let _ = spesecsv::parser::CsvParser::new();'), fixed);
+  // `use` std e modulo dichiarato localmente (`mod helpers;`) restano invariati
+  assert.ok(fixed.includes('use std::fs;'));
+  assert.ok(fixed.includes('crate::helpers::setup();'), fixed);
+  assert.ok(!fixed.includes('spesecsv::helpers'), fixed);
+  // nomi con trattino normalizzati (`-`→`_`)
+  assert.ok(
+    repairRustIntegrationTestCrateRefs('use crate::a::B;', 'tests/x.rs', 'my-crate').includes(
+      'use my_crate::a::B;'
+    )
+  );
+  // fuori da `tests/` (es. `src/`) nessuna riscrittura: `crate::` è corretto lì
+  const src = 'use crate::parser::Spesa;';
+  assert.equal(repairRustIntegrationTestCrateRefs(src, 'src/main.rs', 'spesecsv'), src);
+  assert.equal(repairRustIntegrationTestCrateRefs(src, 'src/tests/helper.rs', 'spesecsv'), src);
+  // file non-Rust invariati
+  assert.equal(repairRustIntegrationTestCrateRefs(src, 'tests/x.js', 'spesecsv'), src);
+});
+
+test('repairRustHashMapGetAssertions aggiunge `&` al literal confrontato con `get().unwrap()` (E0277)', () => {
+  const src = [
+    'fn f() {',
+    '    assert_eq!(builder.totale_per_categoria.get("Alimentari").unwrap(), 80.0);',
+    '    assert_ne!(map.get("x").unwrap(), 3);',
+    '    assert_eq!(1.0, map.get("y").expect("missing"));',
+    '    assert_eq!(map.get("z").copied().unwrap(), 4.0);',
+    '    assert_eq!(a, b);',
+    '}',
+  ].join('\n');
+  const fixed = repairRustHashMapGetAssertions(src, 'src/report.rs');
+  assert.ok(
+    fixed.includes(
+      'assert_eq!(builder.totale_per_categoria.get("Alimentari").unwrap(), &80.0);'
+    ),
+    fixed
+  );
+  assert.ok(fixed.includes('assert_ne!(map.get("x").unwrap(), &3);'), fixed);
+  assert.ok(fixed.includes('assert_eq!(&1.0, map.get("y").expect("missing"));'), fixed);
+  // `.copied()` restituisce un valore (non un riferimento): nessuna `&` aggiunta
+  assert.ok(fixed.includes('assert_eq!(map.get("z").copied().unwrap(), 4.0);'), fixed);
+  // confronto già omogeneo invariato
+  assert.ok(fixed.includes('assert_eq!(a, b);'), fixed);
+  // file non-Rust invariato
+  assert.equal(repairRustHashMapGetAssertions(src, 'src/report.py'), src);
+});
+
+test('repairRustPrivateStructFields rende `pub` i campi letti da altri moduli (E0616)', () => {
+  const src = [
+    'pub struct ReportBuilder {',
+    '    spesa_totale: f64,',
+    '    totale_per_categoria: HashMap<String, f64>,',
+    '    interno: usize,',
+    '}',
+  ].join('\n');
+  const external = new Set(['spesa_totale', 'totale_per_categoria']);
+  const fixed = repairRustPrivateStructFields(src, 'src/report.rs', external);
+  assert.ok(fixed.includes('pub spesa_totale: f64,'), fixed);
+  assert.ok(fixed.includes('pub totale_per_categoria: HashMap<String, f64>,'), fixed);
+  // campo non letto altrove: resta privato
+  assert.ok(fixed.includes('    interno: usize,'), fixed);
+
+  // campo già `pub`: nessuna doppia promozione
+  const alreadyPub = 'pub struct A {\n    pub x: i32,\n}';
+  assert.equal(repairRustPrivateStructFields(alreadyPub, 'src/a.rs', new Set(['x'])), alreadyPub);
+
+  // nessun accesso esterno noto: invariato
+  assert.equal(repairRustPrivateStructFields(src, 'src/report.rs', new Set()), src);
+
+  // file non-Rust: invariato
+  assert.equal(repairRustPrivateStructFields(src, 'src/report.py', external), src);
+});
+
+test('repairRustUndeclaredStdTypes inserisce l’import dei tipi std usati senza `use` (E0433)', () => {
+  const src = [
+    'use spesecsv::parser::CsvParser;',
+    '',
+    'fn read(p: &str) -> std::io::Result<()> {',
+    '    let f = File::open(p)?;',
+    '    let counts: HashMap<String, usize> = HashMap::new();',
+    '    let mut reader = BufReader::new(f);',
+    '    let _ = (&counts, &mut reader);',
+    '    Ok(())',
+    '}',
+  ].join('\n');
+  const fixed = repairRustUndeclaredStdTypes(src, 'tests/integration.rs');
+  assert.ok(fixed.includes('use std::fs::File;'), fixed);
+  assert.ok(fixed.includes('use std::collections::HashMap;'), fixed);
+  assert.ok(fixed.includes('use std::io::BufReader;'), fixed);
+  // inserito dopo l'ultimo `use` di primo livello
+  assert.ok(fixed.indexOf('use std::fs::File;') > fixed.indexOf('use spesecsv::parser::CsvParser;'));
+
+  // già importato: nessun duplicato
+  const already = 'use std::fs::File;\n\nfn f() { let _ = File::open("x"); }';
+  assert.equal(repairRustUndeclaredStdTypes(already, 'src/a.rs'), already);
+
+  // tipo definito localmente: non viene importato
+  const local = 'pub struct File;\n\nfn f() { let _ = File; }';
+  assert.equal(repairRustUndeclaredStdTypes(local, 'src/a.rs'), local);
+
+  // riferimento qualificato (`std::fs::File`) non genera import
+  const qualified = 'fn f() -> std::fs::File { std::fs::File::open("x").unwrap() }';
+  assert.equal(repairRustUndeclaredStdTypes(qualified, 'src/a.rs'), qualified);
+
+  // modulo sbagliato: `File` importato da `std::io` viene spostato a `std::fs` (E0432)
+  const wrongModule = 'use std::io::{Write, File};\n\nfn f() { let _ = File::open("x"); }';
+  assert.equal(
+    repairRustUndeclaredStdTypes(wrongModule, 'tests/integration.rs'),
+    'use std::io::Write;\nuse std::fs::File;\n\nfn f() { let _ = File::open("x"); }'
+  );
+
+  // import da crate di terze parti: nessuna riscrittura (nessun falso positivo)
+  const thirdParty = 'use mycrate::io::File;\n\nfn f() { let _ = File::open("x"); }';
+  assert.equal(repairRustUndeclaredStdTypes(thirdParty, 'src/a.rs'), thirdParty);
+
+  // file non-Rust invariato
+  assert.equal(repairRustUndeclaredStdTypes(src, 'tests/integration.py'), src);
 });

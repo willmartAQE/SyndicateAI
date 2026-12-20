@@ -130,12 +130,20 @@ import {
 } from '../utils/agentPrompt';
 import {
   applySurgicalEdits,
+  detectElidedOrPlaceholderContent,
   enforceBookPdfAssemblyPlan,
   enforceGreenfieldWebAppPlan,
   parseAgentPlanResponse,
   parseAgentToolActions,
+  repairRustHashMapGetAssertions,
+  repairRustIntegrationTestCrateRefs,
+  repairRustPrivateStructFields,
+  repairRustSelfImports,
+  repairRustUndeclaredStdTypes,
+  resolveImportedModulePath,
   reviewStaticContent,
   sanitizeAgentCommands,
+  stripDanglingCargoTargets,
   SurgicalEditBlock,
   validateFrontendProjectIntegrity,
 } from '../utils/agentActions';
@@ -155,6 +163,7 @@ import {
   buildSurgicalPatchDirective,
   evaluatePromptRoute,
   isDestructiveAgentPlan,
+  isReadOnlyAgentPlan,
   PreRouteChoice,
   recordPreRouteCalibration,
   TaskCategory,
@@ -4997,6 +5006,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       recordPreRouteCalibration(trackedChoice, true);
       planRouteChoiceCache.delete(planId);
     }
+    // Contratto piano↔azione: un piano senza file dichiarati (o instradato in sola lettura) NON deve
+    // produrre scritture. `planReadOnly` è il vincolo duro applicato al gate di scrittura; il flag
+    // `readOnlyWritesBlocked` segnala che il modello ha comunque tentato di scrivere (mismatch).
+    const planReadOnly = isReadOnlyAgentPlan({
+      routeChoice: trackedChoice,
+      files: plan.files,
+    });
+    let readOnlyWritesBlocked = false;
+    let readOnlyBlockedCount = 0;
+    let readOnlyBlockReason: string | undefined;
     set((state) => ({
       agentIsBusy: true,
       agentStreamingText: '',
@@ -5153,6 +5172,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       let totalCreditsCost = plan.creditsCost || 0;
       let previousError: string | undefined;
+      // Distingue la CAUSA dell'ultimo errore: una patch chirurgica non allineata (SEARCH senza
+      // match, scrittura troncata, blocco static review) va recuperata con una riscrittura completa;
+      // un errore di compilazione/validazione (es. `cargo check`) va invece corretto con una patch
+      // chirurgica mirata sulle righe incriminate, altrimenti il modello riscrive l'intero file e
+      // introduce regressioni (riordini, cancellazioni collaterali).
+      let previousErrorFromPatchFailure = false;
       const loopDetector = new StateLoopDetector();
       let loopHaltedReason: string | undefined;
       let finalSummary = '';
@@ -5187,6 +5212,53 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let patchErrorThisPass: string | undefined;
       const reportedStaticReviewNotes = new Set<string>();
 
+      // Nome del crate Rust del progetto (package name del Cargo.toml, con `-`→`_`), usato per
+      // riscrivere i `crate::` dei test di integrazione verso il nome reale della libreria.
+      let rustCrateNameCache: string | null | undefined;
+      const resolveRustCrateName = async (): Promise<string | undefined> => {
+        if (rustCrateNameCache !== undefined) return rustCrateNameCache ?? undefined;
+        let name: string | null = null;
+        try {
+          const manifest = await readProjectFile('Cargo.toml');
+          const m = /\[package\][\s\S]*?^\s*name\s*=\s*["']([^"']+)["']/m.exec(manifest.content);
+          if (m) name = m[1];
+        } catch {
+          /* nessun Cargo.toml */
+        }
+        if (!name) {
+          const root = get().agentProjectOverview?.projectRoot;
+          if (root) name = root.split(/[\\/]/).filter(Boolean).pop() || null;
+        }
+        rustCrateNameCache = name;
+        return name ?? undefined;
+      };
+
+      // E0616: raccoglie i nomi acceduti come `.campo` negli ALTRI file del progetto (target
+      // pianificati + modifiche già in pending). Serve a rendere `pub` i campi privati di un
+      // `pub struct` letti da un modulo/crate diverso, senza allargare la visibilità di campi
+      // realmente privati.
+      const collectExternalFieldAccesses = (
+        excludePath: string,
+        pendingMap: Record<string, AgentPendingChange>
+      ): Set<string> => {
+        const names = new Set<string>();
+        const bodies: string[] = [];
+        for (const tf of targetFiles) {
+          if (tf.path !== excludePath && typeof tf.currentContent === 'string') {
+            bodies.push(tf.currentContent);
+          }
+        }
+        for (const [p, change] of Object.entries(pendingMap)) {
+          if (p !== excludePath && typeof change.proposedContent === 'string') {
+            bodies.push(change.proposedContent);
+          }
+        }
+        for (const body of bodies) {
+          for (const m of body.matchAll(/\.([A-Za-z_][A-Za-z0-9_]*)/g)) names.add(m[1]);
+        }
+        return names;
+      };
+
       const commitWriteToProject = async (
         filePath: string,
         nextContent: string,
@@ -5194,6 +5266,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         touchedPathsOut?: string[],
         options?: { unclosed?: boolean }
       ): Promise<boolean> => {
+        // Guardia read-only (coerenza piano↔azione): il piano ha dichiarato 0 file, quindi nessuna
+        // scrittura è ammessa. Blocca PRIMA di toccare il disco e registra il mismatch. NON
+        // impostiamo `patchErrorThisPass` (servirebbe a marcare `lastCommandFailed` e salterebbe i
+        // comandi read-only pianificati, es. `cargo test`): il mismatch è segnalato a fine piano.
+        if (planReadOnly) {
+          readOnlyWritesBlocked = true;
+          readOnlyBlockedCount += 1;
+          readOnlyBlockReason = `Blocked write to "${filePath}": the plan declared 0 files (read-only), so the agent must not modify the project.`;
+          recordDebugLog({ level: 'warn', source: 'Read-Only Guard', message: readOnlyBlockReason });
+          return false;
+        }
+
         let orig = originalContents.get(filePath);
         if (!orig) {
           try {
@@ -5207,6 +5291,144 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (options?.unclosed && orig.existed && orig.content.length > 200) {
           patchErrorThisPass = `Write for "${filePath}" was truncated before <<<END_SYND_WRITE>>> (${nextContent.length} chars emitted). Use compact <<<SYND_EDIT>>> patches or close <<<END_SYND_WRITE>>> properly so existing code is not truncated.`;
           return false;
+        }
+
+        // Guardia anti-elisione: se il modello "riassume" il file con un segnaposto al posto del
+        // contenuto completo, scriverlo cancellerebbe codice reale. Rifiutiamo e chiediamo il file intero.
+        const elisionReason = detectElidedOrPlaceholderContent(nextContent);
+        if (elisionReason) {
+          patchErrorThisPass = `Write for "${filePath}" contains an elision placeholder (${elisionReason}) instead of the complete content. Re-emit the FULL file inside <<<SYND_WRITE>>>, or apply minimal <<<SYND_EDIT>>> patches.`;
+          recordDebugLog({ level: 'warn', source: 'Elision Guard', message: patchErrorThisPass });
+          return false;
+        }
+
+        // Guardia anti-rimpicciolimento: una riscrittura completa che elimina oltre il 55% di un
+        // file esistente è quasi sempre un troncamento del modello (gemella della guardia su
+        // <<<SYND_EDIT>>> che rifiuta le patch distruttive).
+        if (
+          orig.existed &&
+          orig.content.length > 800 &&
+          nextContent.trim().length < orig.content.length * 0.45
+        ) {
+          const removedPct = Math.round(
+            (1 - nextContent.trim().length / orig.content.length) * 100
+          );
+          patchErrorThisPass = `Write for "${filePath}" would delete ~${removedPct}% of the existing file (${orig.content.length} -> ${nextContent.length} chars). Re-emit the COMPLETE file content, or use targeted <<<SYND_EDIT>>> patches for the intended change.`;
+          recordDebugLog({ level: 'warn', source: 'Shrink Guard', message: patchErrorThisPass });
+          return false;
+        }
+
+        // Riparazione deterministica Rust: rimuove gli import di primo livello impossibili (un `use`
+        // che importa un nome definito nello stesso file → `E0603`/`E0255`). I modelli piccoli non
+        // correggono quasi mai queste righe, quindi le sistemiamo prima della scrittura.
+        if (/\.rs$/i.test(filePath)) {
+          const repaired = repairRustSelfImports(nextContent, filePath);
+          if (repaired !== nextContent) {
+            nextContent = repaired;
+            recordDebugLog({
+              level: 'info',
+              source: 'Rust Import Repair',
+              message: `Riparati import impossibili in "${filePath}" (rimosso un nome auto-importato definito nel file).`,
+            });
+          }
+
+          // Confronti in `assert_eq!/assert_ne!` tra `HashMap::get(k).unwrap()` (che è `&V`) e un
+          // literal nudo (`E0277`): aggiungiamo la `&` al literal (`&V == &V`).
+          const repairedAssert = repairRustHashMapGetAssertions(nextContent, filePath);
+          if (repairedAssert !== nextContent) {
+            nextContent = repairedAssert;
+            recordDebugLog({
+              level: 'info',
+              source: 'Rust Assert Repair',
+              message: `Riparato un confronto con riferimento in "${filePath}" (aggiunto \`&\` al literal per \`E0277\`).`,
+            });
+          }
+
+          // Tipo std usato senza import (`File`, `HashMap`, `BufReader`, ...): inseriamo il `use`
+          // corretto (`E0433`). Non tocchiamo i nomi già definiti/importati nel file.
+          const repairedStdImports = repairRustUndeclaredStdTypes(nextContent, filePath);
+          if (repairedStdImports !== nextContent) {
+            nextContent = repairedStdImports;
+            recordDebugLog({
+              level: 'info',
+              source: 'Rust Std Import Repair',
+              message: `Inserito l'import dei tipi std mancanti in "${filePath}" (\`E0433\`).`,
+            });
+          }
+
+          // Campo privato di `pub struct` letto da un altro file (`E0616`): lo rendiamo `pub`.
+          const externalAccesses = collectExternalFieldAccesses(filePath, pendingMap);
+          if (externalAccesses.size > 0) {
+            const repairedFields = repairRustPrivateStructFields(
+              nextContent,
+              filePath,
+              externalAccesses
+            );
+            if (repairedFields !== nextContent) {
+              nextContent = repairedFields;
+              recordDebugLog({
+                level: 'info',
+                source: 'Rust Field Visibility Repair',
+                message: `Resi \`pub\` i campi di \`pub struct\` letti da altri moduli in "${filePath}" (\`E0616\`).`,
+              });
+            }
+          }
+        }
+
+        // Nei test di integrazione (`tests/*.rs`) `crate::` è il crate di test, non la libreria:
+        // `use crate::modulo::…` fallisce (`E0432`). Riscriviamo i riferimenti verso il nome reale
+        // del crate del package, senza dipendere dal modello (che li riproduce identici).
+        if (/^tests\/.*\.rs$/i.test(filePath.replace(/\\/g, '/'))) {
+          const crateName = await resolveRustCrateName();
+          if (crateName) {
+            const repaired = repairRustIntegrationTestCrateRefs(nextContent, filePath, crateName);
+            if (repaired !== nextContent) {
+              nextContent = repaired;
+              recordDebugLog({
+                level: 'info',
+                source: 'Rust Test Import Repair',
+                message: `Riscritti i \`crate::\` in "${filePath}" verso il crate \`${crateName}\` (in un test di integrazione \`crate\` è il crate di test).`,
+              });
+            }
+          }
+        }
+
+        // Guardia sui manifest Cargo: un target `[[bin]]/[[test]]/[[example]]/[[bench]]` con `path`
+        // verso un file inesistente produce un *target resolution error* che blocca l'intero build
+        // (mascherando ogni altro errore). Rimuoviamo le dichiarazioni pendenti per sbloccare la
+        // compilazione; Cargo auto-scopre già `tests/`, `examples/` e `benches/`.
+        if (/(?:^|\/)Cargo\.toml$/i.test(filePath)) {
+          const candidatePaths = Array.from(
+            nextContent.matchAll(/^\s*path\s*=\s*["']([^"']+)["']\s*$/gm)
+          ).map((m) => m[1].trim());
+          const missingPaths = new Set<string>();
+          for (const candidate of candidatePaths) {
+            if (!candidate) continue;
+            const exists = await readProjectFile(candidate)
+              .then(() => true)
+              .catch(() => false);
+            if (!exists) missingPaths.add(candidate);
+          }
+          const stripped = stripDanglingCargoTargets(nextContent, (p) => missingPaths.has(p));
+          if (stripped.removed.length > 0) {
+            nextContent = stripped.content;
+            const noteText =
+              language === 'en'
+                ? `Removed dangling Cargo target(s) referencing missing files: ${stripped.removed.join(', ')}.`
+                : `Rimossi target Cargo pendenti che puntano a file inesistenti: ${stripped.removed.join(', ')}.`;
+            recordDebugLog({ level: 'warn', source: 'Cargo Manifest Guard', message: noteText });
+            set((state) => ({
+              agentMessages: [
+                ...state.agentMessages,
+                {
+                  id: `agent-cargo-guard-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  role: 'system',
+                  content: noteText,
+                  timestamp: Date.now(),
+                },
+              ],
+            }));
+          }
         }
 
         const staticFindings = reviewStaticContent(nextContent);
@@ -5570,7 +5792,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         failedOut: Array<{ path: string; error: string }>,
         tagPrefix: string,
         passErrorContext?: string,
-        statusLabel?: string
+        statusLabel?: string,
+        forceFullWriteOnRepair = false
       ): Promise<{ summaryText: string; changed: boolean }> => {
         const orderedTargets = [...targetsForPass].sort(
           (a, b) => cascadeFileOrderRank(a.path) - cascadeFileOrderRank(b.path)
@@ -5633,6 +5856,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 succeededOut.add(cascadeAct.path);
                 summaryLines.push(`✂️ \`edit_file(${cascadeAct.path})\``);
                 void get().refreshAgentProjectTree();
+              } else {
+                // Patch valida ma rifiutata al commit (es. guardia anti-rimpicciolimento):
+                // registra il target per la recovery mirata.
+                failedOut.push({
+                  path: cascadeAct.path,
+                  error:
+                    patchErrorThisPass ||
+                    `Patch for "${cascadeAct.path}" was rejected before commit.`,
+                });
               }
             } else {
               patchErrorThisPass = patchRes.error;
@@ -5670,10 +5902,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? investigationNotesList.join('\n\n---\n\n').slice(-6_000)
                 : undefined,
             previousError: passErrorContext,
-            // In un passaggio di riparazione (passErrorContext valorizzato, es. patch chirurgica
-            // fallita con 0 match) forziamo la riscrittura completa: un SEARCH non allineato non
-            // può essere recuperato con un'altra patch, quindi il modello deve emettere <<<SYND_WRITE>>>.
-            forceFullWrite: Boolean(passErrorContext),
+            // Forziamo la riscrittura completa SOLO quando il passaggio precedente è fallito per una
+            // patch chirurgica non recuperabile (SEARCH non allineato, scrittura troncata). Per gli
+            // errori di compilazione/validazione NO: il modello deve emettere una patch mirata sulle
+            // righe incriminate, non riscrivere l'intero file (evita regressioni e riordini).
+            forceFullWrite: forceFullWriteOnRepair,
             language,
           });
           const numCtx = Math.min(
@@ -5823,6 +6056,57 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           });
       };
 
+      // I target pianificati con azione `delete` (es. l'entry legacy orfano "app.js" in
+      // architettura Vite) vanno rimossi DETERMINISTICAMENTE: lasciandoli al modello questo li
+      // riscriverebbe/patchherebbe all'infinito (loop di riparazione). Qui li eliminiamo una volta,
+      // li togliamo dalle code (plannedWriteTargets/targetFiles) e li registriamo come pending "delete".
+      const applyPlannedTargetDeletions = async (
+        pendingMap: Record<string, AgentPendingChange>,
+        touchedOut: string[]
+      ): Promise<boolean> => {
+        // Guardia read-only: un piano di sola lettura non cancella nulla. Segnala il mismatch SOLO
+        // se il piano conteneva DAVVERO dei target `delete`; chiamata a vuoto (nessuna cancellazione)
+        // è un no-op legittimo e NON deve marcare una violazione.
+        if (planReadOnly) {
+          if (plan.files.some((f) => f.action === 'delete')) {
+            readOnlyWritesBlocked = true;
+            readOnlyBlockedCount += 1;
+            readOnlyBlockReason =
+              readOnlyBlockReason ||
+              'Blocked planned deletion: the plan is read-only (0 files).';
+          }
+          return false;
+        }
+        let didDelete = false;
+        for (let i = plannedWriteTargets.length - 1; i >= 0; i -= 1) {
+          const pf = plannedWriteTargets[i];
+          if (pf.action !== 'delete') continue;
+          const targetPath = pf.path;
+          plannedWriteTargets.splice(i, 1);
+          const ti = targetFiles.findIndex((t) => t.path === targetPath);
+          if (ti >= 0) targetFiles.splice(ti, 1);
+          let origContent = '';
+          try {
+            origContent = (await readProjectFile(targetPath)).content;
+          } catch {
+            origContent = '';
+          }
+          await deleteProjectFile(targetPath).catch(() => {});
+          pendingMap[targetPath] = {
+            path: targetPath,
+            action: 'delete',
+            status: pendingStatus,
+            originalContent: origContent,
+            proposedContent: '',
+          };
+          touchedOut.push(targetPath);
+          writtenFilesThisPlan.add(targetPath);
+          didDelete = true;
+        }
+        if (didDelete) void get().refreshAgentProjectTree();
+        return didDelete;
+      };
+
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const attemptCommands: CommandOutputResult[] = [];
         set({
@@ -5853,6 +6137,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         patchErrorThisPass = undefined;
         let rawExecText = '';
         let actions: ReturnType<typeof parseAgentToolActions>['actions'] = [];
+
+        // Applica subito le cancellazioni pianificate (es. entry legacy orfano): così non finiscono
+        // nei target di riparazione e il modello non prova a rigenerarle.
+        if (await applyPlannedTargetDeletions(nextPendingMap, passTouchedPaths)) {
+          attemptChangedContent = true;
+        }
 
         const retryBrokenTargets =
           attempt >= 1 && isCompactModelForCascade && previousError
@@ -5892,7 +6182,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             previousError,
             language === 'en'
               ? `Targeted repair (${attempt}/3)...`
-              : `Riparazione mirata (${attempt}/3)...`
+              : `Riparazione mirata (${attempt}/3)...`,
+            previousErrorFromPatchFailure
           );
           if (repairRes.changed) {
             attemptChangedContent = true;
@@ -6087,6 +6378,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               }
             }
           } else if (action.type === 'create_directory') {
+            if (planReadOnly) {
+              readOnlyWritesBlocked = true;
+              readOnlyBlockedCount += 1;
+              readOnlyBlockReason =
+                readOnlyBlockReason ||
+                `Blocked directory creation "${action.path}": the plan is read-only (0 files).`;
+              continue;
+            }
             await createProjectDirectory(action.path);
           } else if (action.type === 'write_file') {
             if (
@@ -6100,6 +6399,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ) {
               attemptChangedContent = true;
               succeededPathsThisPass.add(action.path);
+            } else {
+              // Scrittura rifiutata dalle guardie (elision/anti-rimpicciolimento/troncamento):
+              // registra il target così la recovery mirata (pendingPatchRecoveries) lo ripropone
+              // con un prompt single-file dedicato e il motivo del rifiuto.
+              failedPatchTargets.push({
+                path: action.path,
+                error:
+                  patchErrorThisPass ||
+                  `Write block for "${action.path}" produced no committed changes.`,
+              });
             }
           } else if (action.type === 'edit_file') {
             const patchRes = await resolveSurgicalPatchContent(action.path, action.edits);
@@ -6114,6 +6423,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ) {
                 attemptChangedContent = true;
                 succeededPathsThisPass.add(action.path);
+              } else {
+                // Patch valida ma rifiutata al commit (es. guardia anti-rimpicciolimento o
+                // elision): registra il target per la recovery mirata.
+                failedPatchTargets.push({
+                  path: action.path,
+                  error:
+                    patchErrorThisPass ||
+                    `Patch for "${action.path}" was rejected before commit.`,
+                });
               }
             } else {
               patchErrorThisPass = patchRes.error;
@@ -6123,6 +6441,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               });
             }
           } else if (action.type === 'delete_file') {
+            if (planReadOnly) {
+              readOnlyWritesBlocked = true;
+              readOnlyBlockedCount += 1;
+              readOnlyBlockReason =
+                readOnlyBlockReason ||
+                `Blocked deletion of "${action.path}": the plan is read-only (0 files).`;
+              continue;
+            }
             let orig = originalContents.get(action.path);
             if (!orig) {
               try {
@@ -6394,7 +6720,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           (path) => path.toLowerCase() === (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
         );
         if (
-          (attempt === 0 && (passTouchedPaths.length > 0 || !investigatedInPass)) ||
+          (attempt === 0 &&
+            (passTouchedPaths.length > 0 || !investigatedInPass || planReadOnly)) ||
           (isPdfAssemblyTask && (pdfBuilderWasWritten || !investigatedInPass))
         ) {
           for (const plannedCmd of plan.commands) {
@@ -6414,14 +6741,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           investigatedInPass &&
           passTouchedPaths.length === 0 &&
           cmdsToRun.length === 0 &&
-          attempt < 3
+          attempt < 3 &&
+          !planReadOnly
         ) {
           previousError = undefined;
           continue;
         }
 
-        // Guardia anti-fallimento silenzioso: non chiudere MAI come completato con 0 scritture e 0 comandi
+        // Guardia anti-fallimento silenzioso: non chiudere MAI come completato con 0 scritture e 0 comandi.
+        // I piani di sola lettura (0 file) sono l'eccezione: non ci si aspetta alcuna scrittura, quindi
+        // non vanno sollecitati a produrre blocchi `<<<SYND_WRITE>>>`.
         if (
+          !planReadOnly &&
           writtenFilesThisPlan.size === 0 &&
           cmdsToRun.length === 0 &&
           !investigatedInPass
@@ -6452,6 +6783,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         );
         lastCommandFailed = Boolean(patchErrorThisPass);
         previousError = patchErrorThisPass;
+        previousErrorFromPatchFailure = Boolean(patchErrorThisPass);
         if (!lastCommandFailed && stillMissingPlanned.length > 0 && attempt < 2) {
           lastCommandFailed = true;
           previousError = `Planned target file(s) still missing or unchanged: ${stillMissingPlanned
@@ -6473,7 +6805,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? 'Validating files on parallel CPU cores...'
                 : 'Validazione parallela su core CPU...',
           });
-          const cpuVal = await runParallelCpuValidation(touchedPaths).catch(() => null);
+          const cpuVal = await runParallelCpuValidation(touchedPaths).catch((err) => {
+            recordDebugLog({
+              level: 'warn',
+              source: 'CpuValidation',
+              message: `runParallelCpuValidation è fallita: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            return null;
+          });
+          // Se la validazione non è stata eseguita (errore interno) NON possiamo dichiarare un
+          // esito "verde": sarebbe un falso successo nonostante errori reali nel codice.
+          if (cpuVal === null) {
+            lastCommandFailed = true;
+            previousError =
+              'La validazione parallela (cargo check / node / tsc) non è stata eseguita per un errore interno; impossibile confermare che il codice compili.';
+          }
           if (cpuVal && cpuVal.checkedFiles > 0) {
             const issueLines = cpuVal.issues
               .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`)
@@ -6496,6 +6842,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (!cpuVal.success) {
               lastCommandFailed = true;
               previousError = `Parallel CPU syntax/type validation failed:\n${issueLines}`;
+              // Errore di compilazione/validazione (non una patch non allineata): la riparazione
+              // deve usare una patch chirurgica mirata, non forzare la riscrittura integrale.
+              previousErrorFromPatchFailure = false;
             }
           }
 
@@ -6564,11 +6913,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     if (seg === '..') resolvedParts.pop();
                     else resolvedParts.push(seg);
                   }
-                  let resolvedMod = resolvedParts.join('/');
-                  if (resolvedMod && !/\.[a-z0-9]+$/i.test(resolvedMod)) {
-                    const isComponentUi = /(?:^|\/)(?:components|ui)\//i.test(resolvedMod) || /\.tsx$/i.test(importerPath) && /\/ui\//i.test(resolvedMod);
-                    resolvedMod = `${resolvedMod}${isComponentUi ? '.tsx' : '.ts'}`;
-                  }
+                  const resolvedBase = resolvedParts.join('/');
+                  // Import senza estensione: la risoluzione deve rispettare lo stack reale del
+                  // progetto, altrimenti si crea il modulo con l'estensione sbagliata
+                  // (es. `./pages/Checkin` da `src/App.jsx` -> `Checkin.ts` invece di `.jsx`).
+                  const resolvedMod = resolvedBase
+                    ? resolveImportedModulePath(resolvedBase, importerPath, [
+                        ...allTreeFiles,
+                        ...targetFiles.map((tf) => tf.path),
+                        ...plannedWriteTargets.map((pf) => pf.path),
+                      ])
+                    : resolvedBase;
                   if (
                     resolvedMod &&
                     !resolvedMod.includes('..') &&
@@ -6608,10 +6963,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   // incoerente (es. index.html React + app.js vanilla). In quel caso si lascia che
                   // l'agente generi l'entry coerente con lo stack richiesto.
                   const isComponentUiPlan =
-                    plannedWriteTargets.some((pf) => /\.(?:jsx|tsx|vue)$/i.test(pf.path)) ||
+                    // Intento di stack dal piano/task: al primo check di un progetto greenfield i file
+                    // (.jsx/.tsx/vite.config) NON esistono ancora, quindi il solo tree è insufficiente:
+                    // se il piano richiama un framework/bundler JS non va iniettato il trio vanilla.
+                    /\b(?:vite|webpack|next\.?js|nuxt|svelte(?:kit)?|remix|astro|vitejs|react|vue|angular|solid|tailwind|typescript|tsx|jsx)\b/i.test(
+                      corePlanPrompt
+                    ) ||
+                    plannedWriteTargets.some((pf) => /\.(?:jsx|tsx|vue|svelte)$/i.test(pf.path)) ||
                     plannedWriteTargets.some((pf) => /(?:^|\/)vite\.config\.[^/]+$/i.test(pf.path)) ||
-                    targetFiles.some((tf) => /\.(?:jsx|tsx|vue)$/i.test(tf.path)) ||
-                    allTreeFiles.some((p) => /\.(?:jsx|tsx|vue)$/i.test(p));
+                    targetFiles.some((tf) => /\.(?:jsx|tsx|vue|svelte)$/i.test(tf.path)) ||
+                    allTreeFiles.some((p) => /\.(?:jsx|tsx|vue|svelte)$/i.test(p));
                   if (!isComponentUiPlan) {
                     for (const [uiPath, uiSummary] of [
                       ['index.html', 'Entry-point HTML principale'],
@@ -6642,7 +7003,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     .split('?')[0];
                   if (
                     cleanRef &&
-                    /\.(?:css|scss|js|mjs|json|webmanifest)$/i.test(cleanRef) &&
+                    /\.(?:css|scss|js|mjs|jsx|tsx|json|webmanifest)$/i.test(cleanRef) &&
                     !cleanRef.includes('..')
                   ) {
                     const resolvedRef =
@@ -6784,6 +7145,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         if (!lastCommandFailed) {
+          break;
+        }
+
+        // Un piano di sola lettura non deve innescare cicli di riscrittura: le scritture sono già
+        // state bloccate dalla guardia read-only, quindi ogni ulteriore tentativo è inutile.
+        if (planReadOnly) {
           break;
         }
 
@@ -7028,7 +7395,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   const updatedPaths = Object.keys(pendingSnapshot);
                   const cpu =
                     updatedPaths.length > 0
-                      ? await runParallelCpuValidation(updatedPaths).catch(() => null)
+                      ? await runParallelCpuValidation(updatedPaths).catch((err) => {
+                          recordDebugLog({
+                            level: 'warn',
+                            source: 'CpuValidation',
+                            message: `Validazione post-audit fallita: ${err instanceof Error ? err.message : String(err)}`,
+                          });
+                          return null;
+                        })
                       : null;
                   const webFiles = targetFiles
                     .filter(
@@ -7058,8 +7432,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 };
 
                 let postVal = await validatePostAudit(nextPendingMap);
+                // `cpu === null` con file da validare = validazione NON eseguita (errore interno):
+                // non è un esito verde, quindi va trattato come problema.
                 const hasPostErr =
                   auditFailedPaths.length > 0 ||
+                  (postVal.updatedPaths.length > 0 && postVal.cpu === null) ||
                   Boolean(postVal.cpu && !postVal.cpu.success) ||
                   postVal.webIssues.length > 0;
 
@@ -7073,6 +7450,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       postVal.cpu.issues
                         .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`)
                         .join('\n')
+                    );
+                  }
+                  if (postVal.updatedPaths.length > 0 && postVal.cpu === null) {
+                    errParts.push(
+                      'La validazione post-audit non è stata eseguita (errore interno): impossibile confermare che il codice compili.'
                     );
                   }
                   if (postVal.webIssues.length > 0) {
@@ -7136,6 +7518,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 }
 
                 const stillBrokenAfterAuditFix =
+                  (postVal.updatedPaths.length > 0 && postVal.cpu === null) ||
                   Boolean(postVal.cpu && !postVal.cpu.success) ||
                   postVal.webIssues.length > 0 ||
                   (!auditWrote && auditFailedPaths.length > 0);
@@ -7209,8 +7592,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : 'Nessuna modifica al progetto: il modello non ha prodotto blocchi di scrittura o comandi validi.';
       }
 
+      // Coerenza piano↔azione: il piano è di sola lettura (0 file). Se il modello ha *comunque*
+      // tentato di scrivere, le azioni sono state bloccate dalla guardia read-only: il contratto è
+      // rispettato (0 file modificati), quindi l'esito è "completed" con una nota esplicita sul
+      // tentativo bloccato — NON un errore, perché nessun dato è stato alterato.
+      if (planReadOnly && !pdfOutputFailure && !zeroEffectFailure) {
+        // Il risultato è il REPORT dei comandi (es. `cargo test`), non un build verde. L'uscita
+        // non-zero di un comando diagnostico è un finding, non un fallimento del piano.
+        const cmdNote =
+          executedCommands.length > 0
+            ? language === 'en'
+              ? ` ${executedCommands.length} read-only command(s) executed.`
+              : ` Eseguiti ${executedCommands.length} comandi di sola lettura.`
+            : '';
+        const warnNote =
+          lastCommandFailed
+            ? language === 'en'
+              ? ' Note: some commands exited non-zero — see the output above; no files were modified.'
+              : ' Nota: alcuni comandi sono terminati con codice non-zero — vedi output sopra; nessun file è stato modificato.'
+            : '';
+        const blockedNote =
+          readOnlyWritesBlocked
+            ? language === 'en'
+              ? ` ${readOnlyBlockedCount} model write attempt(s) were blocked — no files were modified.`
+              : ` ${readOnlyBlockedCount} tentativo/i di scrittura del modello bloccato/i — nessun file modificato.`
+            : '';
+        finalSummary =
+          (language === 'en'
+            ? 'Read-only plan completed: no files were modified on disk.'
+            : 'Piano di sola lettura completato: nessun file è stato modificato su disco.') +
+          cmdNote +
+          warnNote +
+          blockedNote;
+      }
+
+      // Per un piano di sola lettura l'esito non deve dipendere né dal codice d'uscita dei comandi
+      // diagnostici né da un tentativo di scrittura bloccato: è "error" solo per difetti reali
+      // (effetto nullo / PDF mancante) o per un piano NON read-only i cui comandi sono falliti.
+      const planErrored =
+        zeroEffectFailure || pdfOutputFailure || (lastCommandFailed && !planReadOnly);
+
       updatePlanState({
-        status: zeroEffectFailure || pdfOutputFailure || lastCommandFailed ? 'error' : 'completed',
+        status: planErrored ? 'error' : 'completed',
         creditsCost: totalCreditsCost > 0 ? Number(totalCreditsCost.toFixed(6)) : undefined,
       });
 
@@ -7237,11 +7660,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
 
+      // L'etichetta distingue un vero errore di patch/sintassi (da riparare) da un comando
+      // diagnostico terminato con codice non-zero (es. `cargo test` con test rossi attesi): nel
+      // secondo caso non è un errore di sintassi e non va presentato come tale.
       const validationErrorNote =
-        !zeroEffectFailure && (lastCommandFailed || pdfOutputFailure) && previousError
-          ? language === 'en'
-            ? `\n\n⚠️ **Verification / syntax error remaining:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
-            : `\n\n⚠️ **Errore di verifica / sintassi residuo:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+        !zeroEffectFailure && previousError
+          ? previousErrorFromPatchFailure
+            ? language === 'en'
+              ? `\n\n⚠️ **Verification / syntax error remaining:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+              : `\n\n⚠️ **Errore di verifica / sintassi residuo:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+            : language === 'en'
+              ? `\n\nℹ️ **Command exited non-zero:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
+              : `\n\nℹ️ **Comando terminato con codice non-zero:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
           : '';
 
       const diskSummaryLine =
@@ -7262,8 +7692,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
       setExecStepStatus(
         'verify',
-        zeroEffectFailure || pdfOutputFailure || lastCommandFailed ? 'failed' : 'done',
-        lastCommandFailed ? (language === 'en' ? 'Remaining errors' : 'Errori residui') : 'OK'
+        zeroEffectFailure || pdfOutputFailure || (lastCommandFailed && !planReadOnly)
+          ? 'failed'
+          : 'done',
+        lastCommandFailed
+          ? planReadOnly
+            ? language === 'en'
+              ? 'Command non-zero'
+              : 'Comando non-zero'
+            : language === 'en'
+              ? 'Remaining errors'
+              : 'Errori residui'
+          : 'OK'
       );
 
       set((state) => ({
@@ -7282,7 +7722,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             commandResult: executedCommands[executedCommands.length - 1],
             contextIndexInfo: latestContextIndexBadge,
             timestamp: Date.now(),
-            isError: lastCommandFailed || zeroEffectFailure,
+            isError: planErrored,
           },
         ],
       }));
