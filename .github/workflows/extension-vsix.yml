@@ -14,14 +14,25 @@ name: Build Extension VSIX
 # ARM64 nativo (`ubuntu-24.04-arm`, disponibile per i repo pubblici), così il
 # crate è compilato sull'host senza `cross`/Docker.
 #
-# Pubblicazione: il job `publish` gira **solo** su tag `v*` e **solo** se il secret
-# `OVSX_PAT` è impostato (altrimenti salta con un avviso, senza fail). Ogni `.vsix`
-# (target-specific) è pubblicato separatamente su **Open VSX** con `ovsx publish`.
+# Pubblicazione: il job `publish` gira sul tag `v*` oppure su `workflow_dispatch`
+# con l'input `publish=true`. Ogni `.vsix` (target-specific) è pubblicato
+# separatamente su **Open VSX** con `ovsx publish`.
+#
+# Autenticazione: **Trusted Publishing (OIDC)** — nessun secret da custodire. Il
+# job richiede `id-token: write` e `ovsx` scambia l'ID token OIDC con un token
+# short-lived scoped alla singola estensione. La registrazione del publisher va
+# fatta una volta su https://open-vsx.org/user-settings/trusted-publishers
+# (repo `willmartAQE/SyndicateAI`, workflow `extension-vsix.yml`).
 #
 # Trigger manuale (`workflow_dispatch`) o sul tag di release (`v*`).
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Pubblica su Open VSX al termine della build (trusted publishing)'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -107,9 +118,12 @@ jobs:
   publish:
     name: Publish · Open VSX
     needs: vsix
-    # Solo su tag di release (`v*`); mai su workflow_dispatch.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Su tag di release (`v*`) sempre; su `workflow_dispatch` solo con `publish=true`.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -117,22 +131,10 @@ jobs:
           pattern: vsix-*
           merge-multiple: true
 
-      # Rileva in modo esplicito la presenza del token: la pubblicazione avviene
-      # solo se `OVSX_PAT` è impostato, altrimenti il job salta senza fallire.
-      - name: Detect OVSX token
-        id: token
-        env:
-          HAS_TOKEN: ${{ secrets.OVSX_PAT != '' }}
-        run: echo "present=${HAS_TOKEN}" >> "$GITHUB_OUTPUT"
-
-      - name: Skip notice (token assente)
-        if: steps.token.outputs.present != 'true'
-        run: echo "::notice::OVSX_PAT non impostato — pubblicazione su Open VSX saltata."
-
+      # Trusted Publishing (OIDC): nessun token long-lived. `ovsx` richiede un ID
+      # token OIDC al CI provider (audience = URL del registry) e lo scambia con
+      # un token short-lived scoped alla singola estensione.
       - name: Publish to Open VSX
-        if: steps.token.outputs.present == 'true'
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -143,6 +145,6 @@ jobs:
           fi
           for f in "${files[@]}"; do
             echo "· ovsx publish $f"
-            npx --yes ovsx publish "$f" --pat "$OVSX_PAT"
+            npx --yes ovsx publish "$f" --trusted-publishing
           done
 
