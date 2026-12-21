@@ -62,6 +62,11 @@ const {
   inferMonacoLanguage,
   resolveImportedModulePath,
   detectElidedOrPlaceholderContent,
+  detectUnifiedDiffOrPatchText,
+  detectInvalidAgentFileContent,
+  detectPublicApiSignatureMutation,
+  detectTestContractViolation,
+  detectUnrequestedDependencyAddition,
 } = loadTsModule('utils/agentActions.ts');
 const {
   buildCrossFileContractNotes,
@@ -1320,6 +1325,235 @@ test('detectElidedOrPlaceholderContent flags elision/placeholder writes but pass
     null
   );
 });
+
+test('detectUnifiedDiffOrPatchText rejects a diff pasted as file content (Fix 3.41 A)', () => {
+  // Caso reale del probe: l'agente ha "scritto" test/stats.test.ts incollando la patch.
+  const diffBody = [
+    '--- test/stats.test.ts',
+    '+++ test/stats.test.ts',
+    '@@ -1,4 +1,5 @@',
+    ' import { describe, test, expect } from "node:test";',
+    '+import { median } from "../src/stats";',
+  ].join('\n');
+  assert.ok(detectUnifiedDiffOrPatchText(diffBody));
+
+  const gitDiff = [
+    'diff --git a/src/format.ts b/src/format.ts',
+    '--- a/src/format.ts',
+    '+++ b/src/format.ts',
+    '@@ -10,3 +10,3 @@',
+    '-export function percent(a: number, b: number): number {',
+    '+export function percent(a: number, b: number): string {',
+  ].join('\n');
+  assert.ok(detectUnifiedDiffOrPatchText(gitDiff));
+
+  // Codice reale: nessun falso positivo.
+  assert.equal(
+    detectUnifiedDiffOrPatchText('export const median = (v: number[]) => v[0] ?? 0;'),
+    null
+  );
+  // Solo `---`/`+++` senza header di hunk non basta (es. front-matter o commenti).
+  assert.equal(detectUnifiedDiffOrPatchText('---\ntitle: x\n---\nconst a = 1;'), null);
+});
+
+test('detectInvalidAgentFileContent rejects diff bodies and invalid JSON manifests (Fix 3.41 A+B)', () => {
+  // (A) Diff incollato come contenuto di un file sorgente.
+  assert.ok(
+    detectInvalidAgentFileContent(
+      'test/stats.test.ts',
+      '--- test/stats.test.ts\n+++ test/stats.test.ts\n@@ -1,4 +1,5 @@\n-const a = 1;\n+const a = 2;'
+    )
+  );
+
+  // (B) `edit_file` su package.json con chiavi duplicate + virgola mancante → JSON invalido.
+  const brokenPackageJson = [
+    '{',
+    '  "name": "probe-lib-ts",',
+    '  "scripts": {',
+    '    "build": "tsc"',
+    '    "build": "tsc && vite build",',
+    '    "test": "node --test"',
+    '  }',
+    '}',
+  ].join('\n');
+  assert.ok(detectInvalidAgentFileContent('package.json', brokenPackageJson));
+  assert.ok(detectInvalidAgentFileContent('package.json', ''));
+  assert.equal(detectInvalidAgentFileContent('sub/package.json', brokenPackageJson) !== null, true);
+
+  // Manifest valido e sorgente valido: nessun rifiuto.
+  assert.equal(
+    detectInvalidAgentFileContent(
+      'package.json',
+      '{\n  "name": "probe-lib-ts",\n  "scripts": { "test": "node --test" }\n}'
+    ),
+    null
+  );
+  assert.equal(
+    detectInvalidAgentFileContent(
+      'src/stats.ts',
+      'export function median(values: number[]): number {\n  const sorted = [...values].sort((a, b) => a - b);\n  return sorted[Math.floor(sorted.length / 2)];\n}'
+    ),
+    null
+  );
+});
+
+test('detectTestContractViolation protects the existing test runner/framework (Fix 3.42)', () => {
+  // (C) Caso reale del probe: il `test` script passa da node built-in a vitest.
+  const baselinePkg =
+    '{\n  "scripts": { "build": "tsc", "test": "tsc && node --test dist/test/*.test.js" }\n}';
+  const vitestPkg = '{\n  "scripts": { "build": "tsc", "test": "vitest" }\n}';
+  assert.ok(detectTestContractViolation('package.json', baselinePkg, vitestPkg));
+
+  // Stesso runner (aggiunta di argomenti/flag): nessun rifiuto.
+  assert.equal(
+    detectTestContractViolation(
+      'package.json',
+      vitestPkg,
+      '{\n  "scripts": { "test": "vitest run --reporter=dot" }\n}'
+    ),
+    null
+  );
+  // Script `test` assente in uno dei due lati: nessun rifiuto.
+  assert.equal(
+    detectTestContractViolation('package.json', '{\n  "name": "x"\n}', vitestPkg),
+    null
+  );
+
+  // Anti-mutazione-API: il test passa da node:test a vitest per adattarsi al codice mutato.
+  const baselineTest = 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n';
+  const vitestTest = 'import { describe, it, expect } from "vitest";\n';
+  assert.ok(detectTestContractViolation('test/stats.test.ts', baselineTest, vitestTest));
+  assert.ok(detectTestContractViolation('tests/format.test.ts', baselineTest, vitestTest));
+
+  // Refactor che MANTIENE il framework: nessun rifiuto.
+  assert.equal(
+    detectTestContractViolation(
+      'test/stats.test.ts',
+      baselineTest,
+      'import { test } from "node:test";\nimport assert from "node:assert/strict";\n\ntest("median", () => {\n  assert.equal(1, 1);\n});\n'
+    ),
+    null
+  );
+  // File non di test e file nuovo (nessuna baseline): nessun rifiuto.
+  assert.equal(detectTestContractViolation('src/stats.ts', 'export const a = 1;', 'export const a = 2;'), null);
+  assert.equal(detectTestContractViolation('test/new.test.ts', '', vitestTest), null);
+});
+
+test('detectUnrequestedDependencyAddition blocks pulling in new deps for a plain fix request (Fix 3.43 F)', () => {
+  // Caso reale del probe: richiesta "correggi la build rossa ...", il modello aggiunge `eslint`.
+  const baselinePkg =
+    '{\n  "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.5.0" }\n}';
+  const eslintPkg =
+    '{\n  "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.5.0", "eslint": "^9.14.0" }\n}';
+  const fixRequest = 'correggi la build rossa e fai passare i test';
+  assert.ok(
+    detectUnrequestedDependencyAddition('package.json', baselinePkg, eslintPkg, fixRequest)
+  );
+
+  // Nessuna nuova dipendenza (stesso set): nessun rifiuto.
+  assert.equal(
+    detectUnrequestedDependencyAddition(
+      'package.json',
+      baselinePkg,
+      '{\n  "devDependencies": { "typescript": "^5.5.0", "@types/node": "^22.0.0" }\n}',
+      fixRequest
+    ),
+    null
+  );
+
+  // La richiesta menziona esplicitamente il pacchetto (o chiede di installare): ammesso.
+  assert.equal(
+    detectUnrequestedDependencyAddition('package.json', baselinePkg, eslintPkg, 'aggiungi eslint al progetto'),
+    null
+  );
+  assert.equal(
+    detectUnrequestedDependencyAddition(
+      'package.json',
+      '{\n  "dependencies": {}\n}',
+      '{\n  "dependencies": { "axios": "^1.7.0" }\n}',
+      'aggiungi la dipendenza axios per le chiamate HTTP'
+    ),
+    null
+  );
+
+  // File nuovo (nessuna baseline) e file non package.json: nessun rifiuto.
+  assert.equal(detectUnrequestedDependencyAddition('package.json', '', eslintPkg, fixRequest), null);
+  assert.equal(
+    detectUnrequestedDependencyAddition('src/format.ts', 'a', 'b', fixRequest),
+    null
+  );
+});
+
+test('detectPublicApiSignatureMutation blocks changing an exported return type to silence the compiler (Fix 3.44)', () => {
+  const fixRequest = 'correggi la build rossa e fai passare i test';
+  const before = [
+    'export function percent(value: number, total: number): number {',
+    '  if (total === 0) return 0;',
+    '  const pct = (value / total) * 100;',
+    '  return pct.toFixed(1);',
+    '}',
+  ].join('\n');
+  // Caso reale del probe: `: number` → `: string` per far tacere il TS2322.
+  const mutated = [
+    'export function percent(value: number, total: number): string {',
+    '  if (total === 0) return "0";',
+    '  const pct = (value / total) * 100;',
+    '  return `${pct.toFixed(1)}`;',
+    '}',
+  ].join('\n');
+  assert.ok(detectPublicApiSignatureMutation('src/format.ts', before, mutated, fixRequest));
+
+  // Fix corretto: stessa firma (`: number`), cambia solo il valore di ritorno → nessun rifiuto.
+  const valueFix = [
+    'export function percent(value: number, total: number): number {',
+    '  if (total === 0) return 0;',
+    '  const pct = (value / total) * 100;',
+    '  return parseFloat(pct.toFixed(1));',
+    '}',
+  ].join('\n');
+  assert.equal(
+    detectPublicApiSignatureMutation('src/format.ts', before, valueFix, fixRequest),
+    null
+  );
+
+  // Allargamento dei tipi dei parametri → rifiutato.
+  const widenedParams = before.replace(
+    'value: number, total: number',
+    'value: string | number, total: string | number'
+  );
+  assert.ok(detectPublicApiSignatureMutation('src/format.ts', before, widenedParams, fixRequest));
+
+  // Richiesta esplicita di cambio firma/API (o che menziona la funzione): ammesso.
+  assert.equal(
+    detectPublicApiSignatureMutation('src/format.ts', before, mutated, 'cambia la firma di percent in string'),
+    null
+  );
+  assert.equal(
+    detectPublicApiSignatureMutation('src/format.ts', before, mutated, 'refactor the API of percent'),
+    null
+  );
+
+  // File di test (la specifica), file nuovo: nessun rifiuto.
+  assert.equal(
+    detectPublicApiSignatureMutation('test/format.test.ts', before, mutated, fixRequest),
+    null
+  );
+  assert.equal(detectPublicApiSignatureMutation('src/format.ts', '', mutated, fixRequest), null);
+
+  // Firma multi-riga con la stessa semantica: nessun falso positivo.
+  const multiline = [
+    'export function percent(',
+    '  value: number,',
+    '  total: number',
+    '): number {',
+    '  const pct = (value / total) * 100;',
+    '  return parseFloat(pct.toFixed(1));',
+    '}',
+  ].join('\n');
+  assert.equal(detectPublicApiSignatureMutation('src/format.ts', before, multiline, fixRequest), null);
+});
+
+
 
 
 

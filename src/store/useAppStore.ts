@@ -131,6 +131,10 @@ import {
 import {
   applySurgicalEdits,
   detectElidedOrPlaceholderContent,
+  detectInvalidAgentFileContent,
+  detectPublicApiSignatureMutation,
+  detectTestContractViolation,
+  detectUnrequestedDependencyAddition,
   enforceBookPdfAssemblyPlan,
   enforceGreenfieldWebAppPlan,
   parseAgentPlanResponse,
@@ -5210,6 +5214,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
 
       let patchErrorThisPass: string | undefined;
+      // Fix 3.43 (E): esito dell'ultima verifica post-scrittura (compilazione + test del progetto)
+      // che è stata effettivamente eseguita. Persiste tra i tentativi così che un fallimento NON
+      // venga dimenticato quando il tentativo successivo non produce nuove scritture — caso in cui
+      // la verifica verrebbe altrimenti saltata, facendo chiudere la run come "completata" con i
+      // test ancora rossi (non-convergenza).
+      let pendingVerificationError: string | undefined;
       const reportedStaticReviewNotes = new Set<string>();
 
       // Nome del crate Rust del progetto (package name del Cargo.toml, con `-`→`_`), usato per
@@ -5300,6 +5310,79 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           patchErrorThisPass = `Write for "${filePath}" contains an elision placeholder (${elisionReason}) instead of the complete content. Re-emit the FULL file inside <<<SYND_WRITE>>>, or apply minimal <<<SYND_EDIT>>> patches.`;
           recordDebugLog({ level: 'warn', source: 'Elision Guard', message: patchErrorThisPass });
           return false;
+        }
+
+        // Guardia contenuto (Fix 3.41): copre il risultato SIA di <<<SYND_WRITE>>> sia di
+        // <<<SYND_EDIT>>>. (A) rifiuta il testo di una diff/patch incollato al posto del file;
+        // (B) rifiuta un manifest JSON (es. package.json) sintatticamente invalido prodotto da una
+        // patch. Registrando `patchErrorThisPass` l'agente riceve un errore e riprova, invece di
+        // committare un file corrotto che passerebbe la sola compilazione (compile-only).
+        const invalidContentReason = detectInvalidAgentFileContent(filePath, nextContent);
+        if (invalidContentReason) {
+          patchErrorThisPass = `Write for "${filePath}" rejected: ${invalidContentReason}. Emit the COMPLETE file content inside <<<SYND_WRITE>>> (never a diff/patch), and keep JSON manifests (package.json) syntactically valid.`;
+          recordDebugLog({ level: 'warn', source: 'Content Guard', message: patchErrorThisPass });
+          return false;
+        }
+
+        // Guardia "contratto di test" (Fix 3.42): il modello tende a far tacere il compilatore
+        // mutando l'API pubblica e poi adattando i test, oppure sostituendo il runner con uno non
+        // installato (`node --test` → `vitest`). Sui file PRE-ESISTENTI il test è la specifica:
+        // rifiutiamo il cambio di runner in package.json e il cambio di framework in un file di test.
+        if (orig.existed && orig.content) {
+          const contractViolation = detectTestContractViolation(filePath, orig.content, nextContent);
+          if (contractViolation) {
+            patchErrorThisPass = `Write for "${filePath}" rejected: ${contractViolation}. The existing tests/runner are the spec: fix the SOURCE under test (e.g. the wrong return value/type) instead of changing the test harness or its framework.`;
+            recordDebugLog({
+              level: 'warn',
+              source: 'Test Contract Guard',
+              message: patchErrorThisPass,
+            });
+            return false;
+          }
+        }
+
+        // Guardia "mutazione dipendenze" (Fix 3.43 F): riscrivere un package.json pre-esistente
+        // aggiungendo NUOVE dipendenze non richieste (es. `eslint` mai usato) è un anti-pattern:
+        // rompe lockfile/`npm ci` e allontana l'agente dalla causa reale. L'aggiunta è ammessa solo
+        // se la richiesta dell'utente la menziona esplicitamente.
+        if (orig.existed && orig.content) {
+          const depMutation = detectUnrequestedDependencyAddition(
+            filePath,
+            orig.content,
+            nextContent,
+            corePlanPrompt
+          );
+          if (depMutation) {
+            patchErrorThisPass = `Write for "${filePath}" rejected: ${depMutation}. Do not add dependencies the project did not already declare — fix the SOURCE or the test that fails instead.`;
+            recordDebugLog({
+              level: 'warn',
+              source: 'Dependency Guard',
+              message: patchErrorThisPass,
+            });
+            return false;
+          }
+        }
+
+        // Guardia "contratto API pubblica" (Fix 3.44): cambiare la firma di una funzione esportata
+        // (tipi dei parametri o tipo di ritorno) su un modulo pre-esistente per far tacere il
+        // compilatore muta l'API pubblica: i test — la specifica — restano rossi. Rifiuta il write
+        // con feedback mirato, salvo richiesta esplicita di cambio firma/API.
+        if (orig.existed && orig.content) {
+          const apiMutation = detectPublicApiSignatureMutation(
+            filePath,
+            orig.content,
+            nextContent,
+            corePlanPrompt
+          );
+          if (apiMutation) {
+            patchErrorThisPass = `Write for "${filePath}" rejected: ${apiMutation}.`;
+            recordDebugLog({
+              level: 'warn',
+              source: 'API Contract Guard',
+              message: patchErrorThisPass,
+            });
+            return false;
+          }
         }
 
         // Guardia anti-rimpicciolimento: una riscrittura completa che elimina oltre il 55% di un
@@ -6736,13 +6819,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
         set({ agentPendingChanges: nextPendingMap });
 
-        // Se l'Agente ha chiesto letture/ricerche senza ancora scrivere file, prosegui automaticamente al giro successivo
+        // Se l'Agente ha chiesto letture/ricerche senza ancora scrivere file, prosegui automaticamente al giro successivo.
+        // Fix 3.43 (E): NON azzerare l'errore se resta una verifica rossa non risolta (altrimenti si
+        // perderebbe l'unico suggerimento utile al modello per riparare).
         if (
           investigatedInPass &&
           passTouchedPaths.length === 0 &&
           cmdsToRun.length === 0 &&
           attempt < 3 &&
-          !planReadOnly
+          !planReadOnly &&
+          !pendingVerificationError
         ) {
           previousError = undefined;
           continue;
@@ -6782,7 +6868,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           (pf) => !writtenFilesThisPlan.has(pf.path)
         );
         lastCommandFailed = Boolean(patchErrorThisPass);
-        previousError = patchErrorThisPass;
+        // Fix 3.43 (E): se un tentativo precedente ha lasciato una verifica ROSSA non risolta e
+        // questo tentativo non l'ha ancora rieseguita, manteniamo l'errore visibile al modello
+        // (altrimenti il fallimento dei test andrebbe perso e la run chiuderebbe "completata").
+        previousError = patchErrorThisPass || pendingVerificationError;
         previousErrorFromPatchFailure = Boolean(patchErrorThisPass);
         if (!lastCommandFailed && stillMissingPlanned.length > 0 && attempt < 2) {
           lastCommandFailed = true;
@@ -6792,11 +6881,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         // Validazione parallela su core CPU locali + integrità web + Runtime Smoke Test reale in sandbox
+        // Fix 3.43 (E): rieseguiamo la verifica anche se questo tentativo non ha prodotto nuove
+        // scritture, quando resta un fallimento di verifica non risolto (`pendingVerificationError`).
         if (
           touchedPaths.length > 0 &&
           !patchErrorThisPass &&
-          (attemptChangedContent || attempt === 0 || passTouchedPaths.length > 0)
+          (attemptChangedContent ||
+            attempt === 0 ||
+            passTouchedPaths.length > 0 ||
+            Boolean(pendingVerificationError))
         ) {
+          // Questa verifica ricalcola l'esito da zero.
+          pendingVerificationError = undefined;
           setExecStepStatus('execute', 'done');
           setExecStepStatus('verify', 'in_progress', `attempt ${attempt + 1}`);
           set({
@@ -6819,6 +6915,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             lastCommandFailed = true;
             previousError =
               'La validazione parallela (cargo check / node / tsc) non è stata eseguita per un errore interno; impossibile confermare che il codice compili.';
+            pendingVerificationError = previousError;
           }
           if (cpuVal && cpuVal.checkedFiles > 0) {
             const issueLines = cpuVal.issues
@@ -6842,6 +6939,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (!cpuVal.success) {
               lastCommandFailed = true;
               previousError = `Parallel CPU syntax/type validation failed:\n${issueLines}`;
+              // Fix 3.43 (E): memorizza il fallimento (compilazione E/O test del progetto) così da
+              // non perderlo se il prossimo tentativo non produrrà nuove scritture.
+              pendingVerificationError = previousError;
               // Errore di compilazione/validazione (non una patch non allineata): la riparazione
               // deve usare una patch chirurgica mirata, non forzare la riscrittura integrale.
               previousErrorFromPatchFailure = false;
@@ -7041,6 +7141,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               previousError = previousError
                 ? `${previousError}\n\n${frontendErrBlock}`
                 : frontendErrBlock;
+              pendingVerificationError = previousError;
             }
           }
 
@@ -7083,6 +7184,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 previousError = previousError
                   ? `${previousError}\n\n${smokeErrBlock}`
                   : smokeErrBlock;
+                pendingVerificationError = previousError;
               }
             }
           }
@@ -7144,7 +7246,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         }
 
-        if (!lastCommandFailed) {
+        // Fix 3.43 (E): non chiudere il loop mentre resta un fallimento di verifica non risolto.
+        // Senza questo, un tentativo senza nuove scritture azzererebbe `lastCommandFailed` e la run
+        // terminerebbe "completata" pur con i test ancora rossi.
+        if (!lastCommandFailed && !pendingVerificationError) {
           break;
         }
 

@@ -464,6 +464,7 @@ where
     let mut targets: Vec<(String, PathBuf, String)> = Vec::new();
     let mut has_ts = false;
     let mut has_rs = false;
+    let mut has_node_src = false;
 
     for raw in relative_paths {
         let trimmed = raw.trim();
@@ -481,8 +482,11 @@ where
                 .unwrap_or_default();
             if ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" {
                 has_ts = true;
+                has_node_src = true;
             } else if ext == "rs" {
                 has_rs = true;
+            } else if ext == "js" || ext == "mjs" || ext == "cjs" || ext == "jsx" {
+                has_node_src = true;
             }
             targets.push((rel, resolved, ext));
         }
@@ -506,7 +510,16 @@ where
         None
     };
 
-    let total_tasks = targets.len() + usize::from(ts_root_has_config) + usize::from(rs_manifest.is_some());
+    // Step "suite di test del progetto": solo se il progetto definisce davvero dei test e i file
+    // toccati sono pertinenti (sorgenti Node o crate Rust), per non eseguire la suite a vuoto.
+    let node_test_step = has_node_src && package_json_has_test_script(project_root);
+    let rust_test_step = rs_manifest.is_some();
+
+    let total_tasks = targets.len()
+        + usize::from(ts_root_has_config)
+        + usize::from(rs_manifest.is_some())
+        + usize::from(node_test_step)
+        + usize::from(rust_test_step);
     if total_tasks == 0 {
         return CpuValidationResult {
             success: true,
@@ -752,6 +765,47 @@ where
                 }
             });
         }
+
+        // Suite di test del progetto: il gate NON deve dichiarare "verde" un progetto i cui test
+        // sono rossi (il solo `tsc`/`cargo check` compila ma non esegue). Nota: per Rust,
+        // `cargo check` e `cargo test` serializzano sul lock della build dir di Cargo.
+        if node_test_step {
+            scope.spawn(|| {
+                let pm = detect_package_manager(project_root);
+                let tool_label = format!("{pm} test");
+                if let Some(issue) = run_project_test_step(
+                    pm,
+                    &["test"],
+                    project_root,
+                    "package.json",
+                    &tool_label,
+                    PROJECT_TEST_TIMEOUT_MS,
+                    spawn,
+                ) {
+                    if let Ok(mut guard) = issues_lock.lock() {
+                        guard.push(issue);
+                    }
+                }
+            });
+        }
+
+        if rust_test_step {
+            scope.spawn(|| {
+                if let Some(issue) = run_project_test_step(
+                    "cargo",
+                    &["test", "--no-fail-fast"],
+                    project_root,
+                    "Cargo.toml",
+                    "cargo test",
+                    PROJECT_TEST_TIMEOUT_MS,
+                    spawn,
+                ) {
+                    if let Ok(mut guard) = issues_lock.lock() {
+                        guard.push(issue);
+                    }
+                }
+            });
+        }
     });
 
     let issues = issues_lock.into_inner().unwrap_or_default();
@@ -849,6 +903,75 @@ where
     } else {
         let msg = if !stderr.is_empty() { stderr } else { stdout };
         Some(Err(msg.chars().take(1500).collect()))
+    }
+}
+
+/// Timeout massimo per l'esecuzione della suite di test del progetto nel gate di validazione
+/// (`npm test` / `cargo test`): evita che un test bloccante o in loop blocchi la validazione.
+const PROJECT_TEST_TIMEOUT_MS: u64 = 120_000;
+
+/// Rileva il package manager Node dal lockfile del progetto (default `npm`).
+fn detect_package_manager(project_root: &Path) -> &'static str {
+    if project_root.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else if project_root.join("yarn.lock").is_file() {
+        "yarn"
+    } else {
+        "npm"
+    }
+}
+
+/// `true` se il progetto Node dichiara uno script `test` reale (esclude lo stub di default
+/// di `npm init`: "Error: no test specified").
+fn package_json_has_test_script(project_root: &Path) -> bool {
+    let Ok(content) = fs::read_to_string(project_root.join("package.json")) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
+        return false;
+    };
+    json.get("scripts")
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(|test| test.as_str())
+        .map(|script| {
+            let s = script.trim();
+            !s.is_empty() && !s.contains("no test specified")
+        })
+        .unwrap_or(false)
+}
+
+/// Esegue la suite di test del progetto come parte del gate di validazione. Senza questo step il
+/// gate guarda solo il compilatore (`tsc`/`cargo check` compilano ma NON eseguono i test), quindi
+/// una libreria con tipi corretti ma test rossi passerebbe come "verde".
+///
+/// `None` = runner assente dal PATH: con dei test definiti NON è un successo (sarebbe un falso
+/// "verde"), quindi produce una issue esplicita — coerente con la gestione di `cargo` assente (Fix 3.35).
+fn run_project_test_step<F>(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    manifest_label: &str,
+    tool_label: &str,
+    timeout_ms: u64,
+    spawn: &F,
+) -> Option<CpuValidationIssue>
+where
+    F: Fn(&str) -> Command + Sync,
+{
+    match run_smoke_cmd_with_timeout(program, args, cwd, &[("CI", "1")], timeout_ms, spawn) {
+        Some(Ok(_)) => None,
+        Some(Err(msg)) => Some(CpuValidationIssue {
+            file: manifest_label.to_string(),
+            tool: tool_label.to_string(),
+            message: strip_ansi(&msg).chars().take(2000).collect(),
+        }),
+        None => Some(CpuValidationIssue {
+            file: manifest_label.to_string(),
+            tool: tool_label.to_string(),
+            message: format!(
+                "{program} non trovato nel PATH: suite di test del progetto NON eseguita (potrebbe essere rossa)."
+            ),
+        }),
     }
 }
 
@@ -1712,6 +1835,88 @@ error: could not compile `spesecsv` (lib) due to 2 previous errors";
         assert!(
             joined.contains("E0600") || joined.to_lowercase().contains("unary operator"),
             "il messaggio deve riportare l'errore del target di test: {joined}"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn parallel_validation_runs_project_test_script() {
+        // Classe 4 (libreria Node/TS): il gate deve ESEGUIRE lo script di test del progetto, non solo
+        // compilare. Con uno script rosso la validazione deve fallire anche se il sorgente è ok.
+        // Salta se `npm` non è disponibile nell'ambiente di test.
+        if std::process::Command::new("npm").arg("--version").output().is_err() {
+            return;
+        }
+        let root = temp_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/util.js"), "module.exports = { value: 1 };\n").unwrap();
+
+        // Script di test ROSSO: il gate deve rilevarlo (il sorgente JS è formalmente valido).
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"probe","version":"0.1.0","private":true,"scripts":{"test":"node -e \"process.exit(1)\""}}"#,
+        )
+        .unwrap();
+        let bad = validate_project_files_parallel(&root, &["src/util.js".to_string()], &default_spawn);
+        assert!(
+            !bad.success,
+            "uno script di test rosso deve far fallire il gate: {:?}",
+            bad.issues
+        );
+        assert!(
+            bad.issues.iter().any(|i| i.tool == "npm test"),
+            "la issue deve provenire dallo step di test: {:?}",
+            bad.issues
+        );
+
+        // Script di test VERDE: nessuna issue di test.
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"probe","version":"0.1.0","private":true,"scripts":{"test":"node -e \"process.exit(0)\""}}"#,
+        )
+        .unwrap();
+        let good = validate_project_files_parallel(&root, &["src/util.js".to_string()], &default_spawn);
+        assert!(
+            good.issues.iter().all(|i| i.tool != "npm test"),
+            "con test verdi non deve esserci una issue di test: {:?}",
+            good.issues
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn parallel_validation_runs_cargo_test() {
+        // Classe 3 (crate Rust): `cargo check` compila i test ma NON li esegue. Un test di logica
+        // rosso (che compila senza errori) deve far fallire il gate. Salta se `cargo` non c'è.
+        if std::process::Command::new("cargo").arg("--version").output().is_err() {
+            return;
+        }
+        let root = temp_root();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        // La lib compila; il test compila ma fallisce a runtime.
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn f() -> i32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(f(), 2);\n    }\n}\n",
+        )
+        .unwrap();
+
+        let res = validate_project_files_parallel(&root, &["src/lib.rs".to_string()], &default_spawn);
+        assert!(
+            !res.success,
+            "un test di logica rosso deve far fallire il gate: {:?}",
+            res.issues
+        );
+        assert!(
+            res.issues.iter().any(|i| i.tool == "cargo test"),
+            "la issue deve provenire dallo step di test: {:?}",
+            res.issues
         );
 
         fs::remove_dir_all(&root).ok();

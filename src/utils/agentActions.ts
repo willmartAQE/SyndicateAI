@@ -786,6 +786,304 @@ function isValidAgentFileContent(filePath: string, content: string): boolean {
   return true;
 }
 
+// Riconosce il testo di una *unified diff* / patch (intestazioni `--- `/`+++ `/`diff --git` +
+// header di hunk `@@ -a,b +c,d @@`) emesso al posto del contenuto reale di un file. Il modello a
+// volte "scrive" un file incollando la patch; senza questa guardia il diff verrebbe salvato come
+// contenuto del file, distruggendo il sorgente.
+const DIFF_HUNK_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m;
+const DIFF_HEADER_RE = /^(?:diff --git |\+\+\+ |--- )/m;
+
+/** Restituisce una descrizione se `content` è una unified diff/patch, altrimenti `null`. */
+export function detectUnifiedDiffOrPatchText(content: string): string | null {
+  if (DIFF_HUNK_RE.test(content) && DIFF_HEADER_RE.test(content)) {
+    return 'unified diff/patch text (expected the complete file content, not a diff)';
+  }
+  return null;
+}
+
+/**
+ * Validazione del contenuto *risultante* di una scrittura/patch prima del commit su disco.
+ * Copre i difetti writer di Fix 3.41: (A) `write_file` che incolla un diff come contenuto e
+ * (B) `edit_file` che produce un manifest JSON (es. `package.json`) sintatticamente invalido.
+ * Restituisce una motivazione leggibile, oppure `null` se il contenuto è accettabile.
+ */
+export function detectInvalidAgentFileContent(filePath: string, content: string): string | null {
+  const diffReason = detectUnifiedDiffOrPatchText(content);
+  if (diffReason) return diffReason;
+
+  const trimmed = content.trim();
+  if (!trimmed) return 'empty content';
+
+  if (/(?:^|\/)package(?:-lock)?\.json$/i.test(filePath)) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object') return 'package.json must be a JSON object';
+    } catch (err) {
+      return `invalid JSON (${(err as Error).message})`;
+    }
+  }
+  return null;
+}
+
+// Runner di test di terze parti riconoscibili dallo script `test` di package.json.
+const KNOWN_THIRD_PARTY_TEST_RUNNERS = ['vitest', 'jest', 'mocha', 'ava', 'jasmine', 'tape', 'qunit'];
+
+// Framework di test riconoscibili dagli import di un file di test.
+const TEST_FRAMEWORK_IMPORT_RES: Array<{ name: string; re: RegExp }> = [
+  { name: 'node:test', re: /(?:from|require\()\s*['"]node:test['"]/ },
+  { name: 'vitest', re: /(?:from|require\()\s*['"]vitest['"]/ },
+  { name: 'jest', re: /(?:from|require\()\s*['"](?:jest|@jest\/globals)['"]/ },
+  { name: 'mocha', re: /(?:from|require\()\s*['"]mocha['"]/ },
+  { name: 'ava', re: /(?:from|require\()\s*['"]ava['"]/ },
+  { name: 'jasmine', re: /(?:from|require\()\s*['"]jasmine['"]/ },
+  { name: 'tape', re: /(?:from|require\()\s*['"]tape['"]/ },
+];
+
+function parsePackageTestScript(content: string): string | null {
+  try {
+    const pkg = JSON.parse(content) as { scripts?: Record<string, unknown> };
+    const test = pkg.scripts?.test;
+    return typeof test === 'string' ? test : null;
+  } catch {
+    return null;
+  }
+}
+
+function thirdPartyTestRunnersIn(script: string): Set<string> {
+  const found = new Set<string>();
+  for (const token of script.split(/[\s&|;]+/).filter(Boolean)) {
+    const bin = token.split('/').pop() || token;
+    if (KNOWN_THIRD_PARTY_TEST_RUNNERS.includes(bin)) found.add(bin);
+  }
+  return found;
+}
+
+function testFrameworksIn(content: string): Set<string> {
+  const found = new Set<string>();
+  for (const { name, re } of TEST_FRAMEWORK_IMPORT_RES) {
+    if (re.test(content)) found.add(name);
+  }
+  return found;
+}
+
+function isTestFilePath(filePath: string): boolean {
+  const norm = filePath.replace(/\\/g, '/');
+  return (
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(norm) || /(?:^|\/)(?:__tests__|tests?)\//i.test(norm)
+  );
+}
+
+/**
+ * Guardia "contratto di test" (Fix 3.42). Il modello tende a far tacere il compilatore mutando
+ * l'API pubblica e poi adattando i test, oppure sostituendo il runner di test con uno non
+ * installato (es. `node --test` → `vitest`). Sui file PRE-ESISTENTI questo è quasi sempre un
+ * anti-pattern: **il test è la specifica**. Rifiutiamo:
+ *  (a) il cambio del runner `test` in `package.json` verso uno di terze parti non usato prima;
+ *  (b) la sostituzione/rimozione del framework di test in un file di test già esistente.
+ * Restituisce la motivazione, oppure `null` se non c'è violazione.
+ */
+export function detectTestContractViolation(
+  filePath: string,
+  prevContent: string,
+  nextContent: string
+): string | null {
+  const norm = filePath.replace(/\\/g, '/');
+
+  if (/(?:^|\/)package\.json$/i.test(norm)) {
+    const prevScript = parsePackageTestScript(prevContent);
+    const nextScript = parsePackageTestScript(nextContent);
+    if (!prevScript || !nextScript) return null;
+    const prevRunners = thirdPartyTestRunnersIn(prevScript);
+    const introduced = [...thirdPartyTestRunnersIn(nextScript)].filter((r) => !prevRunners.has(r));
+    if (introduced.length > 0) {
+      return `the "test" script now uses "${introduced[0]}", a test runner the project did not use before`;
+    }
+    return null;
+  }
+
+  if (isTestFilePath(norm) && prevContent.trim().length > 0) {
+    const prevFrameworks = testFrameworksIn(prevContent);
+    if (prevFrameworks.size === 0) return null;
+    const nextFrameworks = testFrameworksIn(nextContent);
+    const missing = [...prevFrameworks].filter((f) => !nextFrameworks.has(f));
+    if (missing.length > 0) {
+      return `the test file no longer uses its original test framework (${missing.join(', ')})`;
+    }
+  }
+  return null;
+}
+
+// Chiavi dichiarate in uno qualunque dei gruppi di dipendenze di un package.json.
+function packageDependencyKeys(content: string): Set<string> {
+  const keys = new Set<string>();
+  try {
+    const pkg = JSON.parse(content) as Record<string, unknown>;
+    for (const group of [
+      'dependencies',
+      'devDependencies',
+      'peerDependencies',
+      'optionalDependencies',
+    ]) {
+      const obj = pkg[group];
+      if (obj && typeof obj === 'object') {
+        for (const key of Object.keys(obj as Record<string, unknown>)) keys.add(key);
+      }
+    }
+  } catch {
+    // JSON invalido: la validazione di contenuto (Fix 3.41 B) se ne occupa separatamente.
+  }
+  return keys;
+}
+
+// La richiesta utente chiede esplicitamente di gestire dipendenze/pacchetti (l'aggiunta è legittima).
+const DEPENDENCY_REQUEST_RE =
+  /\b(?:dependenc(?:y|ies)|dipendenz\w*|npm\s+(?:install|i|add)|yarn\s+add|pnpm\s+add|package\.json)\b/i;
+
+/**
+ * Guardia "mutazione dipendenze" (Fix 3.43 F). Riscrivere un `package.json` PRE-ESISTENTE
+ * aggiungendo NUOVE dipendenze non richieste è un anti-pattern osservato in run reali: il modello
+ * "aggiusta" il progetto trascinandosi pacchetti (es. `eslint`) mai usati né installati, rompendo
+ * il lockfile e `npm ci`. L'aggiunta è consentita SOLO se la richiesta dell'utente la menziona
+ * esplicitamente (per nome) o chiede di installare/aggiungere dipendenze.
+ * Restituisce la motivazione, oppure `null` se non c'è violazione.
+ */
+export function detectUnrequestedDependencyAddition(
+  filePath: string,
+  prevContent: string,
+  nextContent: string,
+  userRequest: string
+): string | null {
+  const norm = filePath.replace(/\\/g, '/');
+  if (!/(?:^|\/)package\.json$/i.test(norm)) return null;
+  if (prevContent.trim().length === 0) return null;
+
+  const prevKeys = packageDependencyKeys(prevContent);
+  const added = [...packageDependencyKeys(nextContent)].filter((key) => !prevKeys.has(key));
+  if (added.length === 0) return null;
+
+  const request = userRequest || '';
+  if (DEPENDENCY_REQUEST_RE.test(request)) return null;
+  const mentionsAdded = added.some((dep) =>
+    new RegExp(`\\b${dep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(request)
+  );
+  if (mentionsAdded) return null;
+
+  return `the write adds new dependenc${
+    added.length > 1 ? 'ies' : 'y'
+  } (${added.join(', ')}) to an existing package.json that did not need them`;
+}
+
+// Fix 3.44 (classe 4): presidio del "contratto API pubblica". Su un modulo SORGENTE pre-esistente,
+// cambiare la FIRMA dichiarata di una funzione esportata (tipi dei parametri o tipo di ritorno) per
+// far tacere il compilatore è un anti-pattern osservato in run reali: `percent(...): number` diventa
+// `: string`, il `TS2322` sparisce ma i test — la specifica — restano rossi. La guardia rifiuta la
+// mutazione salvo che la richiesta dell'utente la chieda esplicitamente.
+const API_CHANGE_REQUEST_RE =
+  /\b(?:signature|firma|return\s+type|tipo\s+di\s+ritorno|api|interface|breaking\s+change|refactor|rinomin\w*|renam\w*)\b/i;
+
+function normalizeSignatureFragment(fragment: string): string {
+  return fragment
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([:,<>|&()[\]{}?=])\s*/g, '$1')
+    .trim();
+}
+
+// Estrae le firme delle funzioni esportate come `export function nome(params): tipoRitorno`. Il
+// conteggio bilanciato delle parentesi gestisce le firme multi-riga; un tipo di ritorno assente è
+// registrato come stringa vuota (inferito).
+function extractExportedFunctionSignatures(
+  content: string
+): Map<string, { params: string; returnType: string }> {
+  const signatures = new Map<string, { params: string; returnType: string }>();
+  const headerRe = /export\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = headerRe.exec(content))) {
+    const name = match[1];
+    const openParen = headerRe.lastIndex - 1;
+    let depth = 0;
+    let cursor = openParen;
+    for (; cursor < content.length; cursor += 1) {
+      const ch = content[cursor];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) continue;
+    const params = content.slice(openParen + 1, cursor);
+    let j = cursor + 1;
+    while (j < content.length && /\s/.test(content[j])) j += 1;
+    let returnType = '';
+    if (content[j] === ':') {
+      j += 1;
+      const start = j;
+      while (j < content.length && content[j] !== '{' && content[j] !== '\n') j += 1;
+      returnType = content.slice(start, j);
+    }
+    signatures.set(name, { params, returnType });
+  }
+  return signatures;
+}
+
+/**
+ * Guardia "contratto API pubblica" (Fix 3.44). Rileva quando un write su un modulo sorgente
+ * PRE-ESISTENTE cambia la firma dichiarata (tipi dei parametri o tipo di ritorno) di una funzione
+ * esportata. Restituisce la motivazione, oppure `null` se non c'è violazione o se la richiesta
+ * dell'utente chiede esplicitamente il cambio di firma/API o menziona la funzione.
+ */
+export function detectPublicApiSignatureMutation(
+  filePath: string,
+  prevContent: string,
+  nextContent: string,
+  userRequest: string
+): string | null {
+  const norm = filePath.replace(/\\/g, '/');
+  if (!/\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i.test(norm)) return null;
+  // I file di test SONO la specifica: non sono un "modulo sorgente" ai fini della guardia.
+  if (/(?:^|\/)(?:tests?|__tests__)\//i.test(norm)) return null;
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(norm)) return null;
+  if (prevContent.trim().length === 0) return null;
+
+  const prev = extractExportedFunctionSignatures(prevContent);
+  if (prev.size === 0) return null;
+  const next = extractExportedFunctionSignatures(nextContent);
+
+  const changed: string[] = [];
+  const changedNames: string[] = [];
+  for (const [name, before] of prev) {
+    const after = next.get(name);
+    if (!after) continue; // esportazione rimossa: non di competenza di questa guardia
+    const beforeParams = normalizeSignatureFragment(before.params);
+    const afterParams = normalizeSignatureFragment(after.params);
+    const beforeReturn = normalizeSignatureFragment(before.returnType);
+    const afterReturn = normalizeSignatureFragment(after.returnType);
+    const parts: string[] = [];
+    if (beforeParams !== afterParams) {
+      parts.push(`parameters (${beforeParams || '—'} → ${afterParams || '—'})`);
+    }
+    if (beforeReturn !== afterReturn) {
+      parts.push(`return type (${beforeReturn || 'inferred'} → ${afterReturn || 'inferred'})`);
+    }
+    if (parts.length > 0) {
+      changed.push(`${name}: ${parts.join(', ')}`);
+      changedNames.push(name);
+    }
+  }
+  if (changed.length === 0) return null;
+
+  const request = userRequest || '';
+  if (API_CHANGE_REQUEST_RE.test(request)) return null;
+  const mentionsName = changedNames.some((name) =>
+    new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(request)
+  );
+  if (mentionsName) return null;
+
+  return `the write changes the public signature of exported function(s) — ${changed.join(
+    '; '
+  )} — in an existing module; the existing tests are the spec. Fix the returned VALUE or the implementation instead of changing the public API signature`;
+}
+
 // Rileva i segnaposto di elisione con cui i modelli riassumono un file al posto del contenuto
 // completo (commenti o marcatori che omettono il resto del file): scriverli sovrascriverebbe
 // codice reale con un file mutilato.
