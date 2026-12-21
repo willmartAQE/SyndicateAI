@@ -1,0 +1,10 @@
+src-tauri
+core
+node_modules
+.git
+extension
+dist
+build
+target
+*.log
+.DS_Store

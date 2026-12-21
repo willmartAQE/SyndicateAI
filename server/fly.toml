@@ -5,7 +5,6 @@ app = "synd-ai-wm-01"
 primary_region = "fra"
 
 [build]
-  dockerfile = "Dockerfile"
 
 [env]
   HOST = "0.0.0.0"
