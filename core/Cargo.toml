@@ -1,6 +1,6 @@
 [package]
 name = "syndicate-core"
-version = "0.1.61"
+version = "0.1.62"
 description = "Syndicate AI core sidecar — logica di business esposta via JSON-RPC 2.0 su stdio"
 edition = "2021"
 license-file = "../LICENSE"

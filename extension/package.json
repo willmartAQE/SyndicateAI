@@ -2,7 +2,7 @@
   "name": "syndicate",
   "displayName": "Syndicate AI",
   "description": "Client di syndicate-core (spike Fase 0): avvia il sidecar e parla JSON-RPC su stdio.",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "publisher": "syndicate-ai",
   "license": "PolyForm-Noncommercial-1.0.0",
   "icon": "icon.png",

@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "syndicate-core"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "futures-util",
  "reqwest",
