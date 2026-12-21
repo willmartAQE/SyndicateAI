@@ -65,8 +65,11 @@ const {
   detectUnifiedDiffOrPatchText,
   detectInvalidAgentFileContent,
   detectPublicApiSignatureMutation,
+  detectSymptomMaskingInBugFix,
   detectTestContractViolation,
   detectUnrequestedDependencyAddition,
+  isBugFixRequest,
+  isTestFilePath,
 } = loadTsModule('utils/agentActions.ts');
 const {
   buildCrossFileContractNotes,
@@ -1551,6 +1554,93 @@ test('detectPublicApiSignatureMutation blocks changing an exported return type t
     '}',
   ].join('\n');
   assert.equal(detectPublicApiSignatureMutation('src/format.ts', before, multiline, fixRequest), null);
+});
+
+test('detectSymptomMaskingInBugFix blocks rejecting the reported-valid input instead of fixing the calculation (Fix 3.47)', () => {
+  // Richiesta reale del probe (classe 5): un RISULTATO errato sugli importi negativi.
+  const bugReport =
+    'La funzione di ripartizione degli importi sbaglia sui valori negativi: dividendo un ' +
+    'rimborso di -1,00 € tra 3 persone, le tre quote sommano a -0,99 € invece di -1,00 €. ' +
+    'Correggi la causa: la somma delle quote deve sempre coincidere con l’importo di partenza.';
+
+  const before = [
+    'export function splitEvenly(total: number, parts: number): number[] {',
+    '  if (!Number.isInteger(parts) || parts <= 0) {',
+    '    throw new RangeError("parts must be a positive integer");',
+    '  }',
+    '  const base = Math.trunc(total / parts);',
+    '  const result: number[] = new Array(parts).fill(base);',
+    '  let remainder = total - base * parts;',
+    '  for (let i = 0; remainder > 0 && i < parts; i += 1, remainder -= 1) {',
+    '    result[i] += 1;',
+    '  }',
+    '  return result;',
+    '}',
+  ].join('\n');
+
+  // "Fix" mascherante osservato: rifiuta l'input negativo invece di correggere il calcolo.
+  const masked = [
+    'export function splitEvenly(total: number, parts: number): number[] {',
+    '  if (total < 0) {',
+    '    throw new RangeError("total must not be negative");',
+    '  }',
+    '  if (!Number.isInteger(parts) || parts <= 0) {',
+    '    throw new RangeError("parts must be a positive integer");',
+    '  }',
+    '  const base = Math.trunc(total / parts);',
+    '  const result: number[] = new Array(parts).fill(base);',
+    '  let remainder = total - base * parts;',
+    '  for (let i = 0; remainder > 0 && i < parts; i += 1, remainder -= 1) {',
+    '    result[i] += 1;',
+    '  }',
+    '  return result;',
+    '}',
+  ].join('\n');
+  assert.ok(detectSymptomMaskingInBugFix('src/split.ts', before, masked, bugReport));
+
+  // Fix corretto: distribuisce anche il residuo negativo, senza aggiungere guard → nessun rifiuto.
+  const correct = [
+    'export function splitEvenly(total: number, parts: number): number[] {',
+    '  if (!Number.isInteger(parts) || parts <= 0) {',
+    '    throw new RangeError("parts must be a positive integer");',
+    '  }',
+    '  const base = Math.trunc(total / parts);',
+    '  const result: number[] = new Array(parts).fill(base);',
+    '  let remainder = total - base * parts;',
+    '  const step = remainder > 0 ? 1 : -1;',
+    '  for (let i = 0; remainder !== 0 && i < parts; i += 1, remainder -= step) {',
+    '    result[i] += step;',
+    '  }',
+    '  return result;',
+    '}',
+  ].join('\n');
+  assert.equal(detectSymptomMaskingInBugFix('src/split.ts', before, correct, bugReport), null);
+
+  // Richiesta che chiede ESPLICITAMENTE di rifiutare/validare l'input: il guard è lecito.
+  const validationRequest =
+    'Aggiungi una validazione: rifiuta con un throw gli importi negativi non validi.';
+  assert.equal(
+    detectSymptomMaskingInBugFix('src/split.ts', before, masked, validationRequest),
+    null
+  );
+
+  // File di test (la specifica), file nuovo, non-modulo: nessun rifiuto.
+  assert.equal(detectSymptomMaskingInBugFix('test/split.test.ts', before, masked, bugReport), null);
+  assert.equal(detectSymptomMaskingInBugFix('src/split.ts', '', masked, bugReport), null);
+  assert.equal(detectSymptomMaskingInBugFix('package.json', before, masked, bugReport), null);
+
+  // Richiesta non di bug-fix (feature nuova): non attiva la guardia.
+  assert.equal(
+    detectSymptomMaskingInBugFix('src/split.ts', before, masked, 'aggiungi una nuova funzione di split'),
+    null
+  );
+
+  // Helper di supporto (Fix 3.47, usati anche dal presidio "regression test" della classe 5).
+  assert.equal(isBugFixRequest(bugReport), true);
+  assert.equal(isBugFixRequest('crea una nuova landing page'), false);
+  assert.equal(isTestFilePath('test/split.test.ts'), true);
+  assert.equal(isTestFilePath('src/__tests__/x.ts'), true);
+  assert.equal(isTestFilePath('src/split.ts'), false);
 });
 
 

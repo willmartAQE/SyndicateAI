@@ -866,7 +866,7 @@ function testFrameworksIn(content: string): Set<string> {
   return found;
 }
 
-function isTestFilePath(filePath: string): boolean {
+export function isTestFilePath(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, '/');
   return (
     /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(norm) || /(?:^|\/)(?:__tests__|tests?)\//i.test(norm)
@@ -1082,6 +1082,124 @@ export function detectPublicApiSignatureMutation(
   return `the write changes the public signature of exported function(s) — ${changed.join(
     '; '
   )} — in an existing module; the existing tests are the spec. Fix the returned VALUE or the implementation instead of changing the public API signature`;
+}
+
+// Fix 3.47 (classe 5 — bug-fix su repo esistente). La richiesta dell'utente è un bug report.
+const BUG_FIX_REQUEST_RE =
+  /\b(?:fix|corregg\w*|bug|sbaglia\w*|sbagliat\w*|errat\w*|wrong|non\s+corrett\w*|malfunzion\w*|invece\s+di|dovrebbe|should)\b/i;
+
+// La richiesta chiede ESPLICITAMENTE di validare/rifiutare l'input: aggiungere un guard è lecito.
+const VALIDATION_REQUEST_RE =
+  /\b(?:valid\w*|rifiut\w*|reject|throw|eccezion\w*|exception|sollev\w*|intercett\w*|non\s+valid\w*|invalid\w*|input\s+non|restrizion\w*|limita\w*)\b/i;
+
+// La richiesta riguarda valori negativi / rimborsi o valori positivi (la "direzione" del bug).
+const NEGATIVE_INPUT_TOPIC_RE =
+  /\b(?:negative?|negativ\w+|rimbors\w*|refund|storn\w*|underflow)\b|<\s*0(?![\d.])|meno\s+di\s+zero/i;
+const POSITIVE_INPUT_TOPIC_RE =
+  /\b(?:positive?|positiv\w+)\b|>\s*0(?![\d.])|maggiore\s+di\s+zero/i;
+
+// Condizioni di reiezione basate sul segno: `X < 0` / `X <= 0` (rifiuta negativi), `X > 0` / `X >= 0` (rifiuta positivi).
+const REJECTS_NEGATIVE_VALUE_RE = /<=?\s*0(?![\d.])|<\s*zero/i;
+const REJECTS_POSITIVE_VALUE_RE = />=?\s*0(?![\d.])|>\s*zero/i;
+
+/**
+ * Estrae le condizioni dei guard che lanciano (`if (COND) throw ...`), normalizzate. Serve a
+ * distinguere i guard PRE-ESISTENTI (legittimi, es. `parts <= 0`) dai guard NUOVI aggiunti da un
+ * write — quest'ultimi sono il segnale di una possibile mascheratura del sintomo.
+ */
+function extractThrowGuardConditions(content: string): Set<string> {
+  const guards = new Set<string>();
+  const ifRe = /\bif\s*\(/g;
+  for (let m = ifRe.exec(content); m; m = ifRe.exec(content)) {
+    const openParen = m.index + m[0].length - 1;
+    let depth = 0;
+    let cursor = openParen;
+    for (; cursor < content.length; cursor += 1) {
+      const ch = content[cursor];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) continue;
+    const cond = content.slice(openParen + 1, cursor);
+
+    let j = cursor + 1;
+    while (j < content.length && /\s/.test(content[j])) j += 1;
+    let body: string;
+    if (content[j] === '{') {
+      let brace = 0;
+      const start = j;
+      for (; j < content.length; j += 1) {
+        const ch = content[j];
+        if (ch === '{') brace += 1;
+        else if (ch === '}') {
+          brace -= 1;
+          if (brace === 0) {
+            j += 1;
+            break;
+          }
+        }
+      }
+      body = content.slice(start, j);
+    } else {
+      const semi = content.indexOf(';', j);
+      body = content.slice(j, semi === -1 ? content.length : semi + 1);
+    }
+    if (/\bthrow\b/.test(body)) guards.add(normalizeSignatureFragment(cond));
+  }
+  return guards;
+}
+
+export function isBugFixRequest(userRequest: string): boolean {
+  return BUG_FIX_REQUEST_RE.test(userRequest || '');
+}
+
+/**
+ * Guardia "mascheratura del sintomo" (Fix 3.47). Quando il bug report descrive un RISULTATO errato
+ * su un input VALIDO (es. "un rimborso di -1,00 € diviso fra 3 somma a -0,99 €: la somma deve sempre
+ * coincidere"), un modello piccolo può "risolverlo" RIFIUTANDO l'input — es. `if (total < 0) throw
+ * new RangeError(...)` — invece di correggere il calcolo: i test esistenti, che non coprono
+ * quell'input, restano verdi e il sintomo è solo nascosto. La guardia rifiuta un write su un modulo
+ * sorgente PRE-ESISTENTE che AGGIUNGE una reiezione anticipata per la DIREZIONE di valori che la
+ * richiesta dichiara validi (negativi/positivi), salvo che l'utente chieda esplicitamente la
+ * validazione/il rifiuto dell'input. Restituisce la motivazione, oppure `null` se non c'è violazione.
+ */
+export function detectSymptomMaskingInBugFix(
+  filePath: string,
+  prevContent: string,
+  nextContent: string,
+  userRequest: string
+): string | null {
+  const norm = filePath.replace(/\\/g, '/');
+  if (!/\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i.test(norm)) return null;
+  if (isTestFilePath(norm)) return null;
+  if (prevContent.trim().length === 0) return null;
+  // Deve essere un modulo sorgente con API esportata (il "calcolo" da correggere).
+  if (extractExportedFunctionSignatures(prevContent).size === 0) return null;
+
+  const request = userRequest || '';
+  if (!BUG_FIX_REQUEST_RE.test(request)) return null;
+  if (VALIDATION_REQUEST_RE.test(request)) return null;
+
+  const wantsNegative = NEGATIVE_INPUT_TOPIC_RE.test(request);
+  const wantsPositive = POSITIVE_INPUT_TOPIC_RE.test(request);
+  if (!wantsNegative && !wantsPositive) return null;
+
+  const prevGuards = extractThrowGuardConditions(prevContent);
+  const nextGuards = extractThrowGuardConditions(nextContent);
+  const added = [...nextGuards].filter((guard) => !prevGuards.has(guard));
+
+  for (const guard of added) {
+    if (wantsNegative && REJECTS_NEGATIVE_VALUE_RE.test(guard)) {
+      return `the write adds an early rejection (\`if (${guard}) throw\`) that refuses the very inputs the report describes as valid (negative amounts / refunds) — that masks the symptom instead of fixing it; the existing tests are the spec. Fix the CALCULATION so the result is correct for those inputs instead of rejecting them`;
+    }
+    if (wantsPositive && REJECTS_POSITIVE_VALUE_RE.test(guard)) {
+      return `the write adds an early rejection (\`if (${guard}) throw\`) that refuses the very inputs the report describes as valid (positive amounts) — that masks the symptom instead of fixing it; the existing tests are the spec. Fix the CALCULATION so the result is correct for those inputs instead of rejecting them`;
+    }
+  }
+  return null;
 }
 
 // Rileva i segnaposto di elisione con cui i modelli riassumono un file al posto del contenuto

@@ -133,10 +133,13 @@ import {
   detectElidedOrPlaceholderContent,
   detectInvalidAgentFileContent,
   detectPublicApiSignatureMutation,
+  detectSymptomMaskingInBugFix,
   detectTestContractViolation,
   detectUnrequestedDependencyAddition,
   enforceBookPdfAssemblyPlan,
   enforceGreenfieldWebAppPlan,
+  isBugFixRequest,
+  isTestFilePath,
   parseAgentPlanResponse,
   parseAgentToolActions,
   repairRustHashMapGetAssertions,
@@ -5186,6 +5189,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let loopHaltedReason: string | undefined;
       let finalSummary = '';
       let lastCommandFailed = false;
+      let regressionTestRequirementFired = false;
       let pdfOutputVerified = false;
       const executedCommands: CommandOutputResult[] = [];
       const investigationNotesList: string[] = [];
@@ -5379,6 +5383,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             recordDebugLog({
               level: 'warn',
               source: 'API Contract Guard',
+              message: patchErrorThisPass,
+            });
+            return false;
+          }
+        }
+
+        // Guardia "mascheratura del sintomo" (Fix 3.47): su un bug report che descrive un RISULTATO
+        // errato su un input VALIDO (es. importi negativi/rimborsi), rifiutare l'input con un `throw`
+        // aggiunto MASCHERA il sintomo invece di correggere il calcolo — e i test esistenti (che non
+        // coprono quell'input) restano verdi. Rifiutiamo il write con feedback mirato; la richiesta
+        // deve chiedere esplicitamente la validazione per poter aggiungere un guard.
+        if (orig.existed && orig.content) {
+          const maskedSymptom = detectSymptomMaskingInBugFix(
+            filePath,
+            orig.content,
+            nextContent,
+            corePlanPrompt
+          );
+          if (maskedSymptom) {
+            patchErrorThisPass = `Write for "${filePath}" rejected: ${maskedSymptom}.`;
+            recordDebugLog({
+              level: 'warn',
+              source: 'Symptom Masking Guard',
               message: patchErrorThisPass,
             });
             return false;
@@ -7246,6 +7273,39 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         }
 
+        // Fix 3.48 (classe 5) — gate "test di regressione": il green gate (3.40) esegue solo i test
+        // ESISTENTI, quindi per un bug-fix su un repo esistente un fix che tocca un modulo sorgente
+        // PRE-ESISTENTE senza AGGIUNGERE/aggiornare un test che riproduca il difetto segnalato non è
+        // verificabile: un "fix" che maschera il sintomo (throw) o che è no-op/dead-code passa
+        // comunque, perché il difetto non è coperto. Richiediamo il test e NON chiudiamo il loop
+        // "completato" finché manca: così il green gate diventa significativo (il nuovo test fa
+        // fallire i falsi fix → rosso → il loop continua).
+        if (!lastCommandFailed && !pendingVerificationError && isBugFixRequest(corePlanPrompt)) {
+          const planPaths = Array.from(writtenFilesThisPlan);
+          const touchedExistingSource = planPaths.some(
+            (p) =>
+              !isTestFilePath(p) &&
+              /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|py|go)$/i.test(p.replace(/\\/g, '/')) &&
+              originalContents.get(p)?.existed === true
+          );
+          const addedRegressionTest = planPaths.some((p) => isTestFilePath(p));
+          if (touchedExistingSource && !addedRegressionTest) {
+            regressionTestRequirementFired = true;
+            lastCommandFailed = true;
+            previousError =
+              language === 'en'
+                ? 'REQUIRED: a bug fix on an existing project must ship a regression test that reproduces the reported defect (using the exact input from the report) and that would fail before the fix. Add or update a test file that exercises the fixed function, then run the test suite — without it the fix cannot be verified (a masking or no-op "fix" must not pass).'
+                : 'OBBLIGATORIO: un bug-fix su un progetto esistente deve includere un test di regressione che riproduca il difetto segnalato (con l\'input esatto del report) e che fallirebbe PRIMA del fix. Aggiungi o aggiorna un file di test che eserciti la funzione corretta, poi esegui la suite: senza di esso il fix non è verificabile (un "fix" che maschera o che è no-op non deve passare).';
+            pendingVerificationError = previousError;
+            recordDebugLog({
+              level: 'warn',
+              source: 'Regression Test Guard',
+              message:
+                'Bug fix on an existing module without a regression test — the plan cannot complete until a test reproducing the reported defect is added.',
+            });
+          }
+        }
+
         // Fix 3.43 (E): non chiudere il loop mentre resta un fallimento di verifica non risolto.
         // Senza questo, un tentativo senza nuove scritture azzererebbe `lastCommandFailed` e la run
         // terminerebbe "completata" pur con i test ancora rossi.
@@ -7765,11 +7825,51 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       }
 
+      // Fix 3.48 (classe 5) — "B da nota a gate": per un bug-fix su un repo ESISTENTE, il green gate
+      // (3.40) esegue solo i test PRE-ESISTENTI. Un fix che modifica un modulo sorgente esistente
+      // senza aggiungere/aggiornare alcun test che riproduca il difetto segnalato NON è verificabile:
+      // un "fix" che maschera il sintomo (throw) o che è no-op/dead-code passa comunque, perché il
+      // difetto non è coperto (è il caso `splitEvenly(-100,3)` → somma −99). In quel caso il piano NON
+      // può chiudersi "completato": il gate nel ciclo ri-prompta (vedi sopra) e, se il test resta
+      // assente, l'esito finale è un errore con questa nota.
+      const bugFixTestMissing =
+        isBugFixRequest(corePlanPrompt) &&
+        writtenList.some((p) => {
+          const norm = p.replace(/\\/g, '/');
+          if (isTestFilePath(norm)) return false;
+          if (!/\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|py|go)$/i.test(norm)) return false;
+          return originalContents.get(p)?.existed === true;
+        }) &&
+        !writtenList.some((p) => isTestFilePath(p));
+      const bugFixTestMissingNote = bugFixTestMissing
+        ? language === 'en'
+          ? '\n\n⚠️ **Not verified:** this bug fix touched an existing source module but added/updated no test that reproduces the reported bug. A regression test that exercises the fixed function (using the reported input) is required so the fix is checked, not just compiled.'
+          : "\n\n⚠️ **Non verificato:** questo bug-fix ha toccato un modulo sorgente esistente ma non ha aggiunto/aggiornato alcun test che riproduca il bug segnalato. È richiesto un test di regressione che eserciti la funzione corretta (con l'input segnalato), così il fix viene verificato e non solo compilato."
+        : '';
+      if (bugFixTestMissing) {
+        recordDebugLog({
+          level: 'warn',
+          source: 'Regression Test Guard',
+          message: `Bug fix on an existing module without a regression test (${writtenList.join(
+            ', '
+          )}); the plan is not verified.`,
+        });
+      }
+      // Se il test di regressione è stato aggiunto (obbligo del gate soddisfatto), l'eventuale
+      // `previousError` della richiesta non è più un residuo: va azzerato per non produrre un falso
+      // avviso nel messaggio finale.
+      if (regressionTestRequirementFired && !bugFixTestMissing) {
+        previousError = undefined;
+        pendingVerificationError = undefined;
+      }
+
       // L'etichetta distingue un vero errore di patch/sintassi (da riparare) da un comando
       // diagnostico terminato con codice non-zero (es. `cargo test` con test rossi attesi): nel
-      // secondo caso non è un errore di sintassi e non va presentato come tale.
+      // secondo caso non è un errore di sintassi e non va presentato come tale. Quando l'unico
+      // residuo è il test di regressione mancante, la nota dedicata (`bugFixTestMissingNote`) lo
+      // descrive: non duplichiamo qui il messaggio.
       const validationErrorNote =
-        !zeroEffectFailure && previousError
+        !zeroEffectFailure && previousError && !bugFixTestMissing
           ? previousErrorFromPatchFailure
             ? language === 'en'
               ? `\n\n⚠️ **Verification / syntax error remaining:**\n\`\`\`text\n${previousError.slice(0, 1200)}\n\`\`\``
@@ -7821,7 +7921,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             id: `agent-done-${Date.now()}`,
             role: 'assistant',
             model: selectedModel,
-            content: `${finalSummary}${diskSummaryLine}${validationErrorNote}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
+            content: `${finalSummary}${diskSummaryLine}${validationErrorNote}${bugFixTestMissingNote}\n\n🔖 Git Checkpoint: \`${checkpoint.commitSha.slice(0, 7)}\`${
               totalCreditsCost > 0 ? ` • -${totalCreditsCost.toFixed(4)} SYND` : ''
             }`,
             commandResult: executedCommands[executedCommands.length - 1],
