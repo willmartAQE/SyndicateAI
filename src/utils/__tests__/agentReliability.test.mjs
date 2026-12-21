@@ -1437,9 +1437,26 @@ test('detectTestContractViolation protects the existing test runner/framework (F
     ),
     null
   );
-  // File non di test e file nuovo (nessuna baseline): nessun rifiuto.
+  // File non di test e file nuovo (nessuna baseline) che IMPORTA un framework: nessun rifiuto.
   assert.equal(detectTestContractViolation('src/stats.ts', 'export const a = 1;', 'export const a = 2;'), null);
   assert.equal(detectTestContractViolation('test/new.test.ts', '', vitestTest), null);
+
+  // Fix 3.50: file di test NUOVO con globali di framework NON importati ⇒ rifiuto (non compila).
+  const bareJest =
+    'describe("splitEvenly", () => {\n  it("somma -100", () => {\n    expect(1).toBe(1);\n  });\n});\n';
+  assert.ok(detectTestContractViolation('test/split.regression.test.ts', '', bareJest));
+  assert.ok(detectTestContractViolation('tests/new.spec.ts', '', bareJest));
+  // File NUOVO che IMPORTA il runner del progetto ⇒ nessun rifiuto.
+  assert.equal(
+    detectTestContractViolation(
+      'test/new.test.ts',
+      '',
+      'import { test } from "node:test";\nimport assert from "node:assert/strict";\n\ntest("x", () => { assert.equal(1, 1); });\n'
+    ),
+    null
+  );
+  // File NUOVO non di test (o non JS/TS) ⇒ nessun rifiuto.
+  assert.equal(detectTestContractViolation('src/foo.ts', '', bareJest), null);
 });
 
 test('detectUnrequestedDependencyAddition blocks pulling in new deps for a plain fix request (Fix 3.43 F)', () => {

@@ -14,7 +14,9 @@ pub use syndicate_core::project::{
 // Struct di checkpoint/diff/accept: sorgente unica in `syndicate-core`.
 pub use syndicate_core::git::{AcceptChangesResult, AgentFileDiff, CheckpointResult};
 // Struct di validazione restituite dai comandi Tauri: sorgente unica in `syndicate-core`.
-pub use syndicate_core::validation::{CpuValidationResult, RuntimeSmokeResult};
+pub use syndicate_core::validation::{
+    CpuValidationIssue, CpuValidationResult, RegressionOverlayFile, RuntimeSmokeResult,
+};
 // Ricerca testuale nel progetto: sorgente unica in `syndicate-core`.
 pub use syndicate_core::search::CodeSearchMatch;
 
@@ -389,6 +391,26 @@ pub async fn run_parallel_cpu_validation(
     })
     .await
     .map_err(|e| format!("Errore thread validazione CPU: {}", e))
+}
+
+/// Fix 3.49 — gate "red-before-fix" (classe 5): verifica che il test di regressione aggiunto da un
+/// bug-fix sia **ROSSO** sul codice pre-fix (ripristino temporaneo dei moduli sorgente in `files`).
+/// Ritorna l'issue se il test passa anche senza il fix (non riproduce il difetto), altrimenti `null`.
+#[tauri::command]
+pub async fn verify_regression_test_red_before_fix(
+    state: State<'_, AppState>,
+    files: Vec<RegressionOverlayFile>,
+) -> Result<Option<CpuValidationIssue>, String> {
+    let project_root = get_active_project_root(&state)?;
+    tokio::task::spawn_blocking(move || {
+        syndicate_core::validation::verify_regression_test_red_before_fix(
+            &project_root,
+            &files,
+            &silent_command,
+        )
+    })
+    .await
+    .map_err(|e| format!("Errore verifica regression test: {}", e))
 }
 
 /// Esegue un vero smoke test runtime in sandbox su DOM/JS e backend Python (zero costi LLM, timeout 4.5s).

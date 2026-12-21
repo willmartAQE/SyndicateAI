@@ -995,6 +995,7 @@ fn main() {
             agent::get_command_output,
             agent::build_project_context,
             agent::run_parallel_cpu_validation,
+            agent::verify_regression_test_red_before_fix,
             agent::run_project_runtime_smoke_test,
             agent::search_in_files,
             read_dropped_attachment,

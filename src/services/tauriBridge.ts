@@ -1538,6 +1538,24 @@ export async function runParallelCpuValidation(
   return invoke<CpuValidationResult>('run_parallel_cpu_validation', { paths });
 }
 
+/**
+ * Fix 3.49 (classe 5) — gate "red-before-fix": verifica che il test di regressione aggiunto da un
+ * bug-fix sia ROSSO sul codice pre-fix. `files` = moduli sorgente pre-esistenti toccati, col
+ * contenuto **pre-fix**: il core li ripristina temporaneamente, esegue la suite e pretende che
+ * fallisca. Ritorna l'issue (test non significativo) oppure `null` (test valido / non applicabile).
+ */
+export async function verifyRegressionTestRedBeforeFix(
+  files: { path: string; content: string }[]
+): Promise<import('../types').CpuValidationIssue | null> {
+  if (!isTauriRuntime() || files.length === 0) {
+    return null;
+  }
+  return invoke<import('../types').CpuValidationIssue | null>(
+    'verify_regression_test_red_before_fix',
+    { files }
+  );
+}
+
 export async function runProjectRuntimeSmokeTest(
   paths: string[]
 ): Promise<RuntimeSmokeResult> {

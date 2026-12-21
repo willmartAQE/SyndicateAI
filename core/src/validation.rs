@@ -36,6 +36,17 @@ pub struct CpuValidationResult {
     pub issues: Vec<CpuValidationIssue>,
 }
 
+/// Fix 3.49 (classe 5) — file di overlay per il gate "red-before-fix": un modulo sorgente
+/// PRE-ESISTENTE toccato da un piano di bug-fix, col contenuto che aveva **prima** del fix.
+/// Il core lo usa per ripristinare temporaneamente lo stato pre-fix ed esigere che il test di
+/// regressione aggiunto sia **ROSSO** senza il fix (altrimenti non riproduce il difetto segnalato).
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegressionOverlayFile {
+    pub path: String,
+    pub content: String,
+}
+
 /// Rimuove le sequenze di escape ANSI/SGR (es. `\x1b[1m`, `\x1b[91m`) prodotte da
 /// `cargo`, `tsc`, ecc. senza un terminale a colori, così i messaggi di errore
 /// mostrati all'utente e al modello restano leggibili e privi di rumore.
@@ -499,13 +510,7 @@ where
     };
     let ts_root_has_config = has_ts && project_root.join("tsconfig.json").is_file();
     let rs_manifest = if has_rs {
-        if project_root.join("src-tauri/Cargo.toml").is_file() {
-            Some("src-tauri/Cargo.toml".to_string())
-        } else if project_root.join("Cargo.toml").is_file() {
-            Some("Cargo.toml".to_string())
-        } else {
-            None
-        }
+        detect_cargo_manifest(project_root)
     } else {
         None
     };
@@ -972,6 +977,116 @@ where
                 "{program} non trovato nel PATH: suite di test del progetto NON eseguita (potrebbe essere rossa)."
             ),
         }),
+    }
+}
+
+/// Individua il manifest Cargo del progetto (root o `src-tauri/`), come il gate di validazione.
+fn detect_cargo_manifest(project_root: &Path) -> Option<String> {
+    if project_root.join("src-tauri/Cargo.toml").is_file() {
+        Some("src-tauri/Cargo.toml".to_string())
+    } else if project_root.join("Cargo.toml").is_file() {
+        Some("Cargo.toml".to_string())
+    } else {
+        None
+    }
+}
+
+/// Fix 3.49 (classe 5) — gate "red-before-fix": un test di regressione, per definizione, deve
+/// **FALLIRE** sul codice NON corretto. Il green gate (3.40) esegue i test solo sul codice
+/// **corretto**, quindi non può distinguere un test che riproduce davvero il difetto da uno che lo
+/// ignora. Questa verifica ripristina **temporaneamente** i moduli sorgente PRE-ESISTENTI al loro
+/// contenuto **pre-fix** (`overlay`), mantenendo in tree i file di test NUOVI, esegue la suite e la
+/// considera valida solo se è **ROSSA**; poi ripristina **sempre** i contenuti post-fix.
+/// Se la suite resta **VERDE** coi sorgenti pre-fix, il test aggiunto non esercita il difetto → il
+/// fix non è verificabile → `Some(issue)`.
+///
+/// Ritorna `None` se il test è significativo (rosso sul pre-fix) oppure se la verifica non è
+/// applicabile/eseguibile (nessun runner di test, overlay vuoto, IO fallito): in quei casi NON
+/// produciamo un falso errore.
+pub fn verify_regression_test_red_before_fix<F>(
+    project_root: &Path,
+    overlay: &[RegressionOverlayFile],
+    spawn: &F,
+) -> Option<CpuValidationIssue>
+where
+    F: Fn(&str) -> Command + Sync,
+{
+    if overlay.is_empty() {
+        return None;
+    }
+
+    // Runner come nel gate verde: Node (`package.json` con script `test` reale) e/o Rust.
+    let node_test = package_json_has_test_script(project_root);
+    let has_cargo = detect_cargo_manifest(project_root).is_some();
+    if !node_test && !has_cargo {
+        return None; // nessun runner di test: nulla da verificare
+    }
+
+    // 1. Salva i contenuti POST-FIX e riscrivi i moduli col contenuto PRE-FIX.
+    let mut saved: Vec<(PathBuf, String)> = Vec::new();
+    let mut restore_io_error = false;
+    for entry in overlay {
+        let Ok((abs, _rel)) = resolve_sandboxed_path(project_root, &entry.path, false) else {
+            continue;
+        };
+        if !abs.is_file() {
+            continue;
+        }
+        if let Ok(post_fix) = fs::read_to_string(&abs) {
+            if fs::write(&abs, &entry.content).is_ok() {
+                saved.push((abs, post_fix));
+            }
+        }
+    }
+    if saved.is_empty() {
+        return None;
+    }
+
+    // 2. Esegue la suite sul codice PRE-FIX: deve essere ROSSA (exit != 0).
+    let pre_fix_result = if node_test {
+        let pm = detect_package_manager(project_root);
+        run_smoke_cmd_with_timeout(
+            pm,
+            &["test"],
+            project_root,
+            &[("CI", "1")],
+            PROJECT_TEST_TIMEOUT_MS,
+            spawn,
+        )
+    } else {
+        run_smoke_cmd_with_timeout(
+            "cargo",
+            &["test", "--no-fail-fast"],
+            project_root,
+            &[("CI", "1")],
+            PROJECT_TEST_TIMEOUT_MS,
+            spawn,
+        )
+    };
+
+    // 3. Ripristina SEMPRE i contenuti post-fix (il progetto non deve restare in stato pre-fix).
+    for (abs, post_fix) in saved.iter() {
+        if fs::write(abs, post_fix).is_err() {
+            restore_io_error = true;
+        }
+    }
+
+    // 4. Verde sul pre-fix ⇒ il test non riproduce il difetto. (Runner assente/errore → nessun
+    //    verdetto: non concludiamo.)
+    match pre_fix_result {
+        Some(Ok(_)) => Some(CpuValidationIssue {
+            file: overlay.first().map(|e| e.path.clone()).unwrap_or_default(),
+            tool: "regression-test".to_string(),
+            message: format!(
+                "The added regression test does not reproduce the reported defect: the project test suite PASSES on the pre-fix sources, so the new test is green without the fix. A regression test must FAIL before the fix — make it exercise the reported input (red on the old code, green after the fix).{}",
+                if restore_io_error {
+                    " (Warning: restoring the post-fix sources reported an IO error.)"
+                } else {
+                    ""
+                }
+            ),
+        }),
+        _ => None,
     }
 }
 
@@ -1918,6 +2033,55 @@ error: could not compile `spesecsv` (lib) due to 2 previous errors";
             "la issue deve provenire dallo step di test: {:?}",
             res.issues
         );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn regression_gate_requires_red_on_pre_fix_sources() {
+        // Classe 5: un test di regressione è significativo solo se è ROSSO sui sorgenti pre-fix.
+        // Il gate "red-before-fix" ripristina i moduli al contenuto pre-fix, esegue la suite e
+        // pretende che fallisca; se resta verde, il test non riproduce il difetto. Salta se `npm`
+        // non è disponibile.
+        if std::process::Command::new("npm").arg("--version").output().is_err() {
+            return;
+        }
+        let root = temp_root();
+        fs::create_dir_all(root.join("src")).unwrap();
+        // Sorgente POST-FIX: contiene il marcatore che il test verifica.
+        fs::write(root.join("src/util.js"), "module.exports = { value: 'FIXED' };\n").unwrap();
+        // Lo script di test è verde solo se il sorgente contiene 'FIXED'.
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"probe","version":"0.1.0","private":true,"scripts":{"test":"node -e \"const s=require('fs').readFileSync('src/util.js','utf8');process.exit(s.includes('FIXED')?0:1)\""}}"#,
+        )
+        .unwrap();
+
+        // (a) Test SIGNIFICATIVO: il pre-fix NON contiene il marcatore ⇒ suite ROSSA ⇒ None.
+        let significant = vec![RegressionOverlayFile {
+            path: "src/util.js".to_string(),
+            content: "module.exports = { value: 'BROKEN' };\n".to_string(),
+        }];
+        let issue = verify_regression_test_red_before_fix(&root, &significant, &default_spawn);
+        assert!(issue.is_none(), "un test rosso sul pre-fix è significativo: {issue:?}");
+        // Il contenuto POST-FIX deve essere sempre ripristinato sul disco.
+        assert!(
+            !fs::read_to_string(root.join("src/util.js")).unwrap().contains("BROKEN"),
+            "il sorgente deve tornare al contenuto post-fix"
+        );
+
+        // (b) Test NON significativo: il pre-fix contiene già il marcatore ⇒ suite VERDE ⇒ issue.
+        let non_significant = vec![RegressionOverlayFile {
+            path: "src/util.js".to_string(),
+            content: "module.exports = { value: 'FIXED' };\n".to_string(),
+        }];
+        let issue = verify_regression_test_red_before_fix(&root, &non_significant, &default_spawn);
+        let issue = issue.expect("un test verde sul pre-fix non riproduce il difetto");
+        assert_eq!(issue.tool, "regression-test");
+        assert!(fs::read_to_string(root.join("src/util.js")).unwrap().contains("FIXED"));
+
+        // (c) Overlay vuoto ⇒ verifica non applicabile ⇒ None (nessun falso errore).
+        assert!(verify_regression_test_red_before_fix(&root, &[], &default_spawn).is_none());
 
         fs::remove_dir_all(&root).ok();
     }

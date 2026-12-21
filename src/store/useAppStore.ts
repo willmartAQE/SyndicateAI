@@ -104,6 +104,7 @@ import {
   stopSharingMode,
   subscribeTrainerEvents,
   syncAuthTokenToBackend,
+  verifyRegressionTestRedBeforeFix,
   writeProjectFile,
 } from '../services/tauriBridge';
 import {
@@ -5190,6 +5191,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       let finalSummary = '';
       let lastCommandFailed = false;
       let regressionTestRequirementFired = false;
+      // Fix 3.49 (classe 5): il test di regressione è presente ma NON significativo (passa anche sul
+      // codice pre-fix). Stato distinto da `regressionTestRequirementFired` per non essere azzerato
+      // dal reset di fine piano (che riguarda solo il caso "test mancante").
+      let regressionTestRedCheckFailed = false;
       let pdfOutputVerified = false;
       const executedCommands: CommandOutputResult[] = [];
       const investigationNotesList: string[] = [];
@@ -5328,14 +5333,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           return false;
         }
 
-        // Guardia "contratto di test" (Fix 3.42): il modello tende a far tacere il compilatore
-        // mutando l'API pubblica e poi adattando i test, oppure sostituendo il runner con uno non
-        // installato (`node --test` → `vitest`). Sui file PRE-ESISTENTI il test è la specifica:
-        // rifiutiamo il cambio di runner in package.json e il cambio di framework in un file di test.
-        if (orig.existed && orig.content) {
+        // Guardia "contratto di test" (Fix 3.42; estesa ai file NUOVI in Fix 3.50): il modello
+        // tende a far tacere il compilatore mutando l'API pubblica e poi adattando i test, oppure
+        // sostituendo il runner con uno non installato (`node --test` → `vitest`). Sui file
+        // PRE-ESISTENTI il test è la specifica: rifiutiamo il cambio di runner in package.json e il
+        // cambio di framework in un file di test. Sui file NUOVI rifiutiamo un test che usa globali
+        // di un framework non importato (es. `describe`/`it`/`expect` di Jest): non compila
+        // (`TS2593`/`TS2304`) e impedirebbe la convergenza del piano.
+        if ((orig.existed && orig.content) || (!orig.existed && isTestFilePath(filePath))) {
           const contractViolation = detectTestContractViolation(filePath, orig.content, nextContent);
           if (contractViolation) {
-            patchErrorThisPass = `Write for "${filePath}" rejected: ${contractViolation}. The existing tests/runner are the spec: fix the SOURCE under test (e.g. the wrong return value/type) instead of changing the test harness or its framework.`;
+            patchErrorThisPass = `Write for "${filePath}" rejected: ${contractViolation}. The tests/runner are the spec: fix the SOURCE under test, and make any test file IMPORT its test functions from the runner the project already uses (do not rely on undeclared jest/mocha globals like \`describe\`/\`it\`/\`expect\` — they are not installed here and the file will not compile).`;
             recordDebugLog({
               level: 'warn',
               source: 'Test Contract Guard',
@@ -7303,6 +7311,59 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               message:
                 'Bug fix on an existing module without a regression test — the plan cannot complete until a test reproducing the reported defect is added.',
             });
+          } else if (touchedExistingSource && addedRegressionTest) {
+            // Fix 3.49 (classe 5) — "red-before-fix": avendo un test di regressione, pretendiamo che
+            // sia SIGNIFICATIVO. Un test di regressione, per definizione, deve FALLIRE sul codice NON
+            // corretto: se passa anche coi sorgenti pre-fix, non esercita il difetto segnalato (il
+            // fix resta non verificato). L'overlay = i moduli sorgente PRE-ESISTENTI toccati, col
+            // contenuto pre-fix: il core li ripristina temporaneamente ed esige la suite ROSSA.
+            const overlay = planPaths
+              .filter(
+                (p) =>
+                  !isTestFilePath(p) &&
+                  /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|py|go)$/i.test(p.replace(/\\/g, '/')) &&
+                  originalContents.get(p)?.existed === true
+              )
+              .map((p) => ({ path: p, content: originalContents.get(p)?.content ?? '' }));
+            if (overlay.length > 0) {
+              let checkRan = false;
+              const preFixStillGreen = await verifyRegressionTestRedBeforeFix(overlay)
+                .then((res) => {
+                  checkRan = true;
+                  return res;
+                })
+                .catch((err) => {
+                  recordDebugLog({
+                    level: 'warn',
+                    source: 'Regression Test Guard',
+                    message: `verifica red-before-fix non eseguita: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  });
+                  return null;
+                });
+              regressionTestRedCheckFailed = Boolean(preFixStillGreen);
+              if (preFixStillGreen) {
+                lastCommandFailed = true;
+                previousError =
+                  language === 'en'
+                    ? `The regression test is not meaningful: ${preFixStillGreen.message}`
+                    : `Il test di regressione non è significativo: ${preFixStillGreen.message}`;
+                pendingVerificationError = previousError;
+                recordDebugLog({
+                  level: 'warn',
+                  source: 'Regression Test Guard',
+                  message: `Regression test passes on the pre-fix sources (does not reproduce the reported defect) — the plan cannot complete: ${preFixStillGreen.message}`,
+                });
+              } else if (checkRan) {
+                recordDebugLog({
+                  level: 'info',
+                  source: 'Regression Test Guard',
+                  message:
+                    'Red-before-fix check passed: the project suite is RED on the pre-fix sources, so the added regression test reproduces the reported defect.',
+                });
+              }
+            }
           }
         }
 
@@ -7855,10 +7916,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           )}); the plan is not verified.`,
         });
       }
-      // Se il test di regressione è stato aggiunto (obbligo del gate soddisfatto), l'eventuale
-      // `previousError` della richiesta non è più un residuo: va azzerato per non produrre un falso
-      // avviso nel messaggio finale.
-      if (regressionTestRequirementFired && !bugFixTestMissing) {
+      // Se il test di regressione è stato aggiunto (obbligo del gate soddisfatto) E quel test è
+      // significativo (`!regressionTestRedCheckFailed`, Fix 3.49), l'eventuale `previousError` della
+      // richiesta non è più un residuo: va azzerato per non produrre un falso avviso nel messaggio
+      // finale. Se invece il test c'è ma non è significativo, l'errore va conservato.
+      if (regressionTestRequirementFired && !bugFixTestMissing && !regressionTestRedCheckFailed) {
         previousError = undefined;
         pendingVerificationError = undefined;
       }

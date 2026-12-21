@@ -866,6 +866,17 @@ function testFrameworksIn(content: string): Set<string> {
   return found;
 }
 
+// Fix 3.50 (classe 5): globali dei framework di test (Jest/Mocha/Vitest) che NON esistono in un
+// progetto TypeScript/JavaScript "puro" (es. `node --test`): se usati SENZA importare alcun
+// framework di test, il file non compila (`TS2593`/`TS2304`). Riconoscerli permette di guidare
+// l'agente verso il runner del progetto invece di inventarne uno.
+const BARE_TEST_GLOBAL_RE =
+  /(?:^|[^\w.$])(?:describe|it|expect|beforeEach|afterEach|beforeAll|afterAll)\s*\(/;
+
+function isJsTsPath(norm: string): boolean {
+  return /\.(?:[cm]?[jt]sx?)$/i.test(norm);
+}
+
 export function isTestFilePath(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, '/');
   return (
@@ -908,6 +919,19 @@ export function detectTestContractViolation(
     const missing = [...prevFrameworks].filter((f) => !nextFrameworks.has(f));
     if (missing.length > 0) {
       return `the test file no longer uses its original test framework (${missing.join(', ')})`;
+    }
+    return null;
+  }
+
+  // Fix 3.50 (classe 5) — file di test NUOVO (nessuna baseline): il modello tende a inventare un
+  // framework (globali Jest/Mocha `describe`/`it`/`expect`) che il progetto non usa né ha
+  // installato, producendo un file che NON compila (`TS2593`/`TS2304`); il piano allora non
+  // converge e il gate di regressione non può nemmeno essere esercitato. Sui file NUOVI esigiamo
+  // che le funzioni di test siano IMPORTATE dal runner del progetto (come fanno i test esistenti),
+  // non usate come globali.
+  if (isTestFilePath(norm) && isJsTsPath(norm) && prevContent.trim().length === 0) {
+    if (testFrameworksIn(nextContent).size === 0 && BARE_TEST_GLOBAL_RE.test(nextContent)) {
+      return 'the new test file uses test-framework globals (describe/it/expect/…) without importing any test runner';
     }
   }
   return null;

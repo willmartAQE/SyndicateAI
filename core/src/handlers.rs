@@ -233,6 +233,22 @@ pub fn dispatch(method: &str, params: &Value, state: &ServerState) -> Result<Val
             );
             serde_json::to_value(res).map_err(|e| err(-32603, e.to_string()))
         }
+        // Fix 3.49 (classe 5) — gate "red-before-fix": il test di regressione deve essere ROSSO sul
+        // codice pre-fix. `files` = moduli sorgente pre-esistenti toccati, col contenuto pre-fix.
+        "verify_regression_test_red_before_fix" => {
+            let project_root = require_str(params, "projectRoot")?;
+            let files: Vec<validation::RegressionOverlayFile> = params
+                .get("files")
+                .cloned()
+                .map(|v| serde_json::from_value(v).unwrap_or_default())
+                .unwrap_or_default();
+            let res = validation::verify_regression_test_red_before_fix(
+                Path::new(&project_root),
+                &files,
+                &sandbox::default_spawn,
+            );
+            serde_json::to_value(res).map_err(|e| err(-32603, e.to_string()))
+        }
         "run_project_runtime_smoke_test" => {
             let project_root = require_str(params, "projectRoot")?;
             let paths = params
