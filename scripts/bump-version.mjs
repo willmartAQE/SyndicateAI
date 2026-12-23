@@ -107,6 +107,18 @@ function updateSocialPreviewVersion(relPath, nextVersion) {
   fs.writeFileSync(absPath, updated, 'utf8');
 }
 
+function updateNpmCliReadmeVersion(relPath, nextVersion) {
+  const absPath = path.join(ROOT_DIR, relPath);
+  if (!fs.existsSync(absPath)) return;
+  const raw = fs.readFileSync(absPath, 'utf8');
+  const digits = nextVersion.replace(/\./g, '');
+  const updated = raw
+    .replace(/(\*\*Syndicate AI\*\* \(`v)\d+\.\d+\.\d+(`\))/g, `$1${nextVersion}$2`)
+    .replace(/(## Key Features \(`v)\d+\.\d+\.\d+(`\))/g, `$1${nextVersion}$2`)
+    .replace(/(\[Key Features \(`v)\d+\.\d+\.\d+(`\)\]\(#key-features-v)\d+(\))/g, `$1${nextVersion}$2${digits}$3`);
+  fs.writeFileSync(absPath, updated, 'utf8');
+}
+
 const currentVersion = readRootVersion();
 const nextVersion = computeNextVersion(currentVersion, process.argv[2]);
 
@@ -127,6 +139,7 @@ if (fs.existsSync(path.join(ROOT_DIR, 'extension', 'package.json'))) {
 updateDocsIndexVersion('docs/index.html', nextVersion);
 updateSocialPreviewVersion('docs/social-preview-template.html', nextVersion);
 updateReadmeVersion('README.md', nextVersion);
+updateNpmCliReadmeVersion('npm-cli/README.md', nextVersion);
 
 console.log(`[Syndicate AI] Versione aggiornata: ${currentVersion} -> ${nextVersion}`);
 console.log(

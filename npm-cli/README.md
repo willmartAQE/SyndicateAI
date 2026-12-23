@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/willmartAQE/SyndicateAI/main/logo.png" alt="Syndicate AI Logo" width="220" />
 </p>
 
-<h1 align="center">Syndicate AI — Unified Agent IDE &amp; Decentralized Vibe Coding</h1>
+<h1 align="center">Syndicate AI — Unified Agent IDE, VS Code Extension &amp; Decentralized Vibe Coding</h1>
 
 <p align="center">
   <em>SYND: The Alliance They Can’t Control. One Machine is a Tool. The Syndicate is a Weapon.</em>
@@ -10,25 +10,24 @@
 
 ---
 
-**Syndicate AI** (`v0.1.56`) is a cross-platform desktop IDE (**macOS**, **Windows**, **Linux**) built with **Tauri v2**, **React**, **Rust**, **Monaco Editor**, and **Ollama / vLLM**. It combines an autonomous **3-Panel Coding Agent**, **SystemOne Pre-Router**, **Local Semantic RAG + Smart Log Compression**, **Multi-GPU & Headless Server Workers**, **LoRA / QLoRA Fine-Tuning (local + P2P E2E)**, and **SYND Credits** — with **zero personal data** collected.
+**Syndicate AI** (`v0.1.63`) is a cross-platform desktop IDE (**macOS**, **Windows**, **Linux**) and **VS Code / Open VSX extension** (`syndicate-ai.syndicate`) powered by a shared Rust sidecar (`syndicate-core`), **Tauri v2**, **React**, **Monaco Editor**, and **Ollama / vLLM / llama.cpp**. It combines a **Deterministic Senior Supervisor** (**2-Stage `Red-Before-Fix` Locked TDD**, **DAG Plan &amp; Execute**, **Live Coalesced Guard Cards**), **Hardware-Aware Task Routing (HATR)** with **Ensemble Mixture-of-Agents**, **Local Semantic RAG**, **Offline Voice Dictation**, **LoRA / QLoRA Fine-Tuning (local + P2P E2E)**, and **SYND Credits** — with **zero personal data** collected.
 
 ---
 
 ## Table of Contents
 
-- [Quick Install via npm](#quick-install-via-npm)
+- [Quick Install (npm, Desktop & VS Code)](#quick-install-npm-desktop--vs-code)
 - [Why Syndicate AI](#why-syndicate-ai)
-- [Key Features (v0.1.56)](#key-features-v0156)
+- [Key Features (`v0.1.63`)](#key-features-v0163)
 - [Security & Privacy Model](#security--privacy-model)
-- [Official Release SHA-256 Checksums (`v0.1.56`)](#official-release-sha-256-checksums-v0156)
-- [Tiering & SYND Credit Economy](#tiering--synd-credit-economy)
+- [Tiering, HATR & SYND Credit Economy](#tiering-hatr--synd-credit-economy)
 - [Headless Multi-GPU & Training Worker](#headless-multi-gpu--training-worker-linux-server)
 - [Support & Donate](#support--donate)
 - [License & Intellectual Property](#license--intellectual-property)
 
 ---
 
-## Quick Install via npm
+## Quick Install (npm, Desktop & VS Code)
 
 ```bash
 npx syndicate-ai
@@ -36,17 +35,17 @@ npx syndicate-ai
 npx syndicate-ai --build
 ```
 
-Native prebuilt installers (`.dmg`, `.pkg`, `.exe`, `.msi`, `.rpm`, `.deb`, `.AppImage`) are also published on **[GitHub Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)**.
+- **Native Desktop Installers (`.dmg`, `.pkg`, `.exe`, `.msi`, `.rpm`, `.deb`, `.AppImage`)**: **[GitHub Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)**
+- **VS Code Marketplace**: **[`syndicate-ai.syndicate`](https://marketplace.visualstudio.com/items?itemName=syndicate-ai.syndicate)**
+- **Open VSX (Cursor / Windsurf / VSCodium)**: **[`syndicate-ai/syndicate`](https://open-vsx.org/extension/syndicate-ai/syndicate)**
 
 ---
 
 ## Why Syndicate AI
 
-- **100% Local-First & Free**: Run models locally via Ollama or vLLM for **0 SYND** with zero cloud subscriptions or telemetry.
-- **Zero Personal Data**: No accounts, emails, hostnames, IPs, or analytics. Nodes authenticate via anonymous **ECDSA P-256** keys; remote traffic is encrypted end-to-end (**ECDH P-256 + HKDF-SHA256 + AES-256-GCM**).
-- **Local Semantic RAG & Context Compression**: Hybrid vector embeddings + BM25 code index stored per project in `.syndai/rag-index.json`, plus `<= 4096 B` `Head + [Error Matches ±2 lines] + Tail` terminal log summaries (`ctx_search`).
-- **Multi-GPU & Headless CLI (`server/worker-headless.mjs`)**: Linear multi-GPU NVIDIA calibration, native vLLM / SGLang `/v1/chat/completions` streaming, and headless worker sharing.
-- **LoRA & QLoRA Fine-Tuning**: Train locally on CUDA or Apple Silicon MPS (merged cleanly into Ollama `FROM`), or dispatch E2E-encrypted remote GPU fine-tuning with **SHA-256** verification on both JSONL datasets and reassembled `adapter.tar.gz` archives.
+- **Deterministic Senior Supervisor Architecture**: Instead of trusting probabilistic LLM output blindly, the Rust/TS engine enforces universal DAG file-by-file execution (`50%+` smaller per-step prompt context), live deterministic guards (`API Contract`, `Test Contract`, `Symptom Masking`, `Content & Diff`, `Locked Test`), and a **2-Stage `Red-Before-Fix` TDD pipeline** that reproduces bugs on untouched code and locks the regression test read-only while fixing the source.
+- **Hardware-Aware Task Routing (HATR) & Ensemble MoA**: Every node works above its hardware ceiling — per-file `FileTaskProfile` routing (`HeavyGeneration` on Tier S/A or Tier B `14B Q4` VRAM+RAM offload, `TestGeneration` on fast Tier B/C `1.5B–3.8B` models, `0`-token deterministic CPU lint fast-path), plus multi-proposer **Ensemble Mixture-of-Agents** filtered by the deterministic test-suite oracle.
+- **100% Local-First & Zero Personal Data**: Run locally for **0 SYND** with zero cloud subscriptions or telemetry. Nodes authenticate via anonymous **ECDSA P-256** keys; P2P traffic is encrypted end-to-end (**ECDH P-256 + HKDF-SHA256 + AES-256-GCM**).
 
 ---
 
@@ -62,49 +61,32 @@ Native prebuilt installers (`.dmg`, `.pkg`, `.exe`, `.msi`, `.rpm`, `.deb`, `.Ap
 
 ---
 
-## Key Features (`v0.1.56`)
+## Key Features (`v0.1.63`)
 
-- **3-Panel Agent Workspace & Offline Monaco Diff**: Explorer, multi-tab Monaco Editor (red/green Diff Accept/Reject, `Cmd+K` inline edits, `±60`-line cursor context windowing on tight token budgets), and bottom Sandboxed Terminal with 1-click AI error fixes.
-- **SystemOne Local Pre-Router & Loop Guard**: `< 0.1ms` intent & complexity classifier (`read_only_inquiry` diagnostics, surgical `<<<SYND_EDIT>>>` enforcement, adaptive `ragBudget`, destructive-plan safety guard) + `< 0.05ms` state-signature loop detection (`A -> B -> A` & unchanged-error halt).
-- **HTML-to-Markdown Web & GitHub Reader**: Detects bare domains and GitHub URLs in Chat & Agent Mode, isolates `<main>`/`<article>` + SPA `<meta>` tags, preserves `[label](href)` docs links, caches for 5 minutes, and blocks hallucinations when URLs fail.
-- **4 Routing Modes (`Local` / `Auto` / `Net` / `Swarm`)**: Distributed E2E micro-task Assembly Line with Foreman Shared Contract, auto-failover reassignment, live `tok/s` telemetry, and proportional settlement.
-- **Diagnostics & Theme**: Dark/Bright UI toggle, built-in **Donate** dialog, and global **`Cmd+Shift+D` / `Ctrl+Shift+D`** Debug Console.
+- **3-Panel Agent IDE + Native VS Code Sidecar**: Shared `syndicate-core` JSON-RPC 2.0 Rust binary powers both the Tauri Desktop app and the native VS Code / Open VSX extension (with native VS Code Diff & Pseudoterminal integration).
+- **2-Stage `Red-Before-Fix` TDD & Live Guard UX**: Stage 1 (`🔴`) isolates and confirms a failing regression test on untouched pre-fix code; Stage 2 (`🟢`) locks the test read-only and fixes only the source until the test suite passes, displaying coalesced `🛡️` shield cards whenever a deterministic guard blocks an unsafe LLM mutation.
+- **Local Semantic RAG, Context Index & Offline Dictation**: Hybrid vector + BM25 index (`.syndai/rag-index.json`), `<= 4096 B` compressed terminal log summaries (`ctx_search`), native GGUF `llama-server` & zero-config UDP LAN mesh, plus offline Parakeet v3 voice dictation.
+- **LoRA & QLoRA Fine-Tuning**: Train locally on CUDA or Apple Silicon MPS, or dispatch E2E-encrypted remote GPU fine-tuning with **SHA-256** dataset and `adapter.tar.gz` verification.
 
 ---
 
 ## Security & Privacy Model
 
-- **Hardened Rust Sandbox (`src-tauri/src/agent.rs`)**: Confines all file operations inside `project_root`, blocks `.git`, `.ssh`, `.aws`, `.gnupg`, `.env*` (preserving `.env.example`/`.env.sample`/`.env.template`), `*.pem`, `*.key`, `id_rsa*`, and `*secret*` pre- and post-symlink canonicalization and inside CLI arguments/inline scripts, plus whitelists dev binaries without a shell.
-- **P2P E2E + Anti-Replay Guard**: Ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM encryption + monotonic `jobId` replay protection across desktop & headless workers.
+- **Hardened Rust Sandbox (`core/src/sandbox.rs` & `paths.rs`)**: Confines all file operations inside `project_root`, blocks `.git`, `.ssh`, `.aws`, `.gnupg`, `.env*` (preserving `.env.example`/`.env.sample`/`.env.template`), `*.pem`, `*.key`, `id_rsa*`, and `*secret*` pre- and post-symlink canonicalization and inside CLI arguments/inline scripts, plus whitelists dev binaries without a shell.
+- **P2P E2E + SHA-256 Settlement Receipts**: Ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM encryption, monotonic `jobId` anti-replay protection, decayed peer-trust circuit breakers, and SHA-256 settlement receipts.
 
 ---
 
-## Official Release SHA-256 Checksums (`v0.1.56`)
+## Tiering, HATR & SYND Credit Economy
 
-| Platform | Installer Asset | SHA-256 |
-| :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `Syndicate.AI_0.1.56_aarch64.dmg` | `92daca83489df4b4d0965bb92f031408d6afe1f90210a6c29e2ae067dd39370e` |
-| **macOS (Apple Silicon pkg)** | `Syndicate.AI_0.1.56_aarch64.pkg` | `549b8f9171bd46107ea1fdffc18207791348aa24219b26106ce810870ab310fa` |
-| **macOS (Intel)** | `Syndicate.AI_0.1.56_x64.dmg` | `0e38b3197d6f5c2b0af81c4d7072ce02338beaef471582042d0a1864e6ada150` |
-| **macOS (Intel pkg)** | `Syndicate.AI_0.1.56_x64.pkg` | `40923ba81af7e328449d31fca235c389059502fb680495194c04cc2529c3f640` |
-| **Windows (NSIS)** | `Syndicate.AI_0.1.56_x64-setup.exe` | `26820842ec9fe51d907d24349ba9b287c24a493b5d233a388d142ac362ddac11` |
-| **Windows (MSI)** | `Syndicate.AI_0.1.56_x64_en-US.msi` | `0a008066e058ce4e4ce807751d2fa7e3af3d80a77cbbbecc13222a507d6fbb9d` |
-| **Linux (AppImage)** | `Syndicate.AI_0.1.56_amd64.AppImage` | `2a2b4f163efad944ebfc337ad916168fdd1798802921ca2b87513dc33f11c09b` |
-| **Linux (Debian/Ubuntu)** | `Syndicate.AI_0.1.56_amd64.deb` | `6b0f803461bf171a351851e1315285b8347841e4e363a1a6881653668fa3f99a` |
-| **Linux (Fedora/RHEL)** | `Syndicate.AI-0.1.56-1.x86_64.rpm` | `b2f0203d3ca5c62bc02f477a189df6ca97cc318f017131490828bcc9d9d5ac91` |
+Every new node receives **+20.0 SYND starter credits**. Sharing Mode accumulates passive Time-for-Compute credits every 5 seconds, and P2P inference settles zero-sum from requester to worker with **HATR Pillar E** role-parity uplift (for specialized `lint`/`test_gen`/`embedding` & `agentic` VRAM+RAM offload) plus deterministic **Accepted-Contribution Bonuses** (`+0.15` to `+0.45 SYND`) when a worker's candidate passes the requester's test oracle:
 
----
-
-## Tiering & SYND Credit Economy
-
-Every new node receives **+2.0 SYND starter credits**. Sharing Mode accumulates passive Time-for-Compute credits every 5 seconds, and P2P inference / remote LoRA training settles directly from requester to worker (`Worker TF × seconds`):
-
-| Tier | Hardware Threshold | Sharing Reward | P2P Task Factor (`TF`) |
+| Tier | Hardware Threshold | Sharing Reward | Base P2P Task Factor (`TF`) |
 | :--- | :--- | :--- | :--- |
 | **Tier S** | RAM `>= 64 GB` or VRAM `>= 24 GB` | `3.00 SYND / min` | `0.50 SYND / s` |
 | **Tier A** | RAM `>= 32 GB` or VRAM `>= 12 GB` | `1.80 SYND / min` | `0.30 SYND / s` |
-| **Tier B** | RAM `>= 16 GB` | `0.60 SYND / min` | `0.10 SYND / s` |
-| **Tier C** | Other configurations | `0.30 SYND / min` | `0.05 SYND / s` |
+| **Tier B** | RAM `>= 16 GB` | `0.60 SYND / min` | `0.10 SYND / s` *(+ HATR offload/role uplift)* |
+| **Tier C** | Other configurations | `0.30 SYND / min` | `0.05 SYND / s` *(+ HATR role uplift & oracle bonus)* |
 
 ---
 
