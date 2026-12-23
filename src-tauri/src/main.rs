@@ -26,9 +26,9 @@ use tauri_plugin_dialog::DialogExt;
 pub use syndicate_core::net::{normalize_base_url, DEFAULT_OLLAMA_URL, DEFAULT_SERVER_URL};
 pub use syndicate_core::sharing::SharingStatus;
 use syndicate_core::engine::{
-    apply_optional_bearer, apply_structured_format, build_ollama_generate_body_with_opts,
-    build_openai_chat_body, build_relaxed_structured_body, detect_engine_backend,
-    detect_repetitive_loop, detect_thinking_loop, extract_openai_sse_delta,
+    apply_optional_bearer, apply_partial_offload_num_gpu, apply_structured_format,
+    build_ollama_generate_body_with_opts, build_openai_chat_body, build_relaxed_structured_body,
+    detect_engine_backend, detect_repetitive_loop, detect_thinking_loop, extract_openai_sse_delta,
     friendly_ollama_http_error, has_visible_content, recover_code_from_thinking,
     spawn_ollama_unload, EngineInstallResult, EngineRecommendation, HardwareSpecs,
     OllamaGenerateChunk, OllamaModel, OllamaStatus,
@@ -360,6 +360,14 @@ async fn generate_code(
             repeat_last_n,
         )
     };
+    if backend != "openai" {
+        apply_partial_offload_num_gpu(
+            &mut body,
+            &target_model,
+            resolved_num_ctx,
+            &silent_command,
+        );
+    }
     apply_structured_format(&mut body, backend, json_schema.as_ref());
 
     let initial_response = apply_optional_bearer(

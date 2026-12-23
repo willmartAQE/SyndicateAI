@@ -1629,9 +1629,11 @@ fn estimate_model_layer_footprint(model_name: &str) -> (u32, f64) {
     };
 
     let (layers, base_layer_gb) =
-        if lower.contains(":1b") || lower.contains("1.5b") || lower.contains(":2b") {
+        if lower.contains("135m") || lower.contains("360m") {
+            (16_u32, 0.025_f64)
+        } else if lower.contains(":1b") || lower.contains("1.5b") || lower.contains(":2b") || lower.contains("nano") {
             (24_u32, 0.06_f64)
-        } else if lower.contains(":3b") || lower.contains(":4b") || lower.contains("3b") {
+        } else if lower.contains(":3b") || lower.contains(":4b") || lower.contains("3b") || lower.contains("mini") {
             (32_u32, 0.085_f64)
         } else if lower.contains("12b") || lower.contains("14b") || lower.contains("16b") {
             (42_u32, 0.21_f64)
@@ -1679,6 +1681,131 @@ pub fn compute_optimal_num_gpu_for_ctx(
     let usable_gb = (free_vram_gb - reserve_gb).max(0.0);
     let computed = (usable_gb / layer_gb).floor() as u32;
     Some(computed.min(total_layers))
+}
+
+/// Tetto di parametri (miliardi) eseguibile interamente in VRAM a velocità piena (HATR Pillar B).
+pub fn max_safe_params_fast(gpu_vram_gb: f64, ram_gb: f64) -> f64 {
+    let mut max_safe: f64 = if gpu_vram_gb >= 64.0 {
+        74.0
+    } else if gpu_vram_gb >= 40.0 {
+        36.0
+    } else if gpu_vram_gb >= 20.0 {
+        34.0
+    } else if gpu_vram_gb >= 12.0 {
+        16.0
+    } else if gpu_vram_gb >= 6.5 {
+        8.5
+    } else if gpu_vram_gb >= 3.5 {
+        4.5
+    } else {
+        4.2
+    };
+
+    if ram_gb >= 32.0 && (gpu_vram_gb >= 6.0 || gpu_vram_gb <= 0.0) {
+        max_safe = max_safe.max(16.0);
+    } else if ram_gb >= 16.0 && (gpu_vram_gb >= 4.0 || gpu_vram_gb <= 0.0) {
+        max_safe = max_safe.max(8.5);
+    }
+    max_safe
+}
+
+/// Tetto di parametri (miliardi) eseguibile con offload parziale VRAM+RAM (HATR Pillar B, §3.2).
+/// Allineato 1:1 a `maxSafeParamsUsable` in `src/utils/nodeCapability.ts`.
+pub fn max_safe_params_usable(gpu_vram_gb: f64, ram_gb: f64) -> f64 {
+    const RAM_OS_RESERVE_GB: f64 = 6.0;
+    const RAM_OFFLOAD_FACTOR: f64 = 0.55;
+    const MAX_OFFLOAD_PARAM_MULTIPLIER: f64 = 2.2;
+
+    let fast = max_safe_params_fast(gpu_vram_gb, ram_gb);
+    if ram_gb <= RAM_OS_RESERVE_GB {
+        return fast;
+    }
+
+    let offload_ram_gb = (ram_gb - RAM_OS_RESERVE_GB).max(0.0) * RAM_OFFLOAD_FACTOR;
+    let effective_mem_gb = gpu_vram_gb.max(0.0) + offload_ram_gb;
+
+    let mut usable: f64 = if effective_mem_gb >= 48.0 {
+        74.0
+    } else if effective_mem_gb >= 22.0 {
+        34.0
+    } else if effective_mem_gb >= 15.0 {
+        22.0
+    } else if effective_mem_gb >= 10.5 {
+        16.0
+    } else if effective_mem_gb >= 6.5 {
+        8.5
+    } else if effective_mem_gb >= 5.0 {
+        7.5
+    } else {
+        4.5
+    };
+
+    if gpu_vram_gb <= 0.0 {
+        usable = usable.min(if ram_gb >= 32.0 { 16.0 } else { 8.5 });
+    }
+    let anti_spill_cap = ((fast * MAX_OFFLOAD_PARAM_MULTIPLIER) * 10.0).round() / 10.0;
+    usable = usable.min(anti_spill_cap);
+    fast.max(usable)
+}
+
+/// Calcola `num_gpu` deterministico su **VRAM totale** (non `memory.free` fluttuante) SOLO quando
+/// il modello spilla fuori dalla VRAM su GPU dedicata e i layer residui entrano nella RAM di sistema.
+/// Restituisce `None` quando il modello entra tutto in VRAM o su Apple Silicon (memoria unificata).
+pub fn compute_partial_offload_num_gpu(
+    total_vram_gb: f64,
+    total_ram_gb: f64,
+    model_name: &str,
+    gpu_name: Option<&str>,
+    num_ctx: u32,
+) -> Option<u32> {
+    let name = gpu_name?;
+    if !total_vram_gb.is_finite() || total_vram_gb <= 0.0 {
+        return None;
+    }
+    if name.to_ascii_lowercase().contains("apple") {
+        return None;
+    }
+    let (total_layers, layer_gb) = estimate_model_layer_footprint(model_name);
+    if total_layers == 0 || layer_gb <= 0.0 {
+        return None;
+    }
+    let vram_layers =
+        compute_optimal_num_gpu_for_ctx(total_vram_gb, model_name, Some(name), num_ctx)?;
+    if vram_layers == 0 || vram_layers >= total_layers {
+        return None;
+    }
+    let spilled_gb = ((total_layers - vram_layers) as f64) * layer_gb;
+    let usable_ram_gb = (total_ram_gb - 4.0).max(0.0);
+    if spilled_gb > usable_ram_gb {
+        return None;
+    }
+    Some(vram_layers)
+}
+
+/// Inietta `options.num_gpu` nel body Ollama solo se il modello richiede offload parziale VRAM+RAM.
+pub fn apply_partial_offload_num_gpu<F>(
+    body: &mut serde_json::Value,
+    model_name: &str,
+    num_ctx: u32,
+    spawn: &F,
+) where
+    F: Fn(&str) -> Command,
+{
+    let ram_gb = system_ram_gb();
+    let (gpu_name, total_vram_gb, _) = detect_gpu(ram_gb, spawn);
+    let Some(layers) = compute_partial_offload_num_gpu(
+        total_vram_gb,
+        ram_gb,
+        model_name,
+        gpu_name.as_deref(),
+        num_ctx,
+    ) else {
+        return;
+    };
+    if let Some(opts) = body.get_mut("options").and_then(serde_json::Value::as_object_mut) {
+        opts.entry("num_gpu".to_string())
+            .or_insert_with(|| serde_json::json!(layers));
+    }
 }
 
 /// Rileva la VRAM effettivamente libera in tempo reale (nvidia-smi `memory.free` su GPU NVIDIA,
@@ -2338,5 +2465,69 @@ bad line without vram, NaN
             "hf.co/TheBloke/phi-2-GGUF"
         );
         assert_eq!(normalize_pull_model_name("qwen2.5-coder:7b"), "qwen2.5-coder:7b");
+    }
+
+    #[test]
+    fn max_safe_params_fast_and_usable_match_pillar_b_hierarchy() {
+        // Tier B target spec §3.2: 6GB VRAM + 16GB RAM -> fast 8.5B, usable 16B (>= 14B Q4)
+        assert_eq!(max_safe_params_fast(6.0, 16.0), 8.5);
+        assert_eq!(max_safe_params_usable(6.0, 16.0), 16.0);
+
+        // Tier C: 4GB VRAM + 8GB RAM -> fast 4.5B, usable 7.5B
+        assert_eq!(max_safe_params_fast(4.0, 8.0), 4.5);
+        assert_eq!(max_safe_params_usable(4.0, 8.0), 7.5);
+
+        // Cap anti-spill patologico: 3GB VRAM + 64GB RAM non sblocca 34B
+        let capped = max_safe_params_usable(3.0, 64.0);
+        assert!(capped >= max_safe_params_fast(3.0, 64.0) && capped <= 9.5);
+    }
+
+    #[test]
+    fn compute_partial_offload_num_gpu_sets_layers_only_when_model_spills_vram() {
+        // Modello che entra tutto in VRAM -> None (lascia lo scheduler full-GPU nativo di Ollama)
+        assert_eq!(
+            compute_partial_offload_num_gpu(
+                8.0,
+                16.0,
+                "starcoder2:3b",
+                Some("NVIDIA GeForce RTX 4060"),
+                4096,
+            ),
+            None
+        );
+
+        // Tier B (6GB VRAM + 16GB RAM) con 14B Q4 (42 layer * 0.21 GB) -> offload parziale deterministico
+        let layers = compute_partial_offload_num_gpu(
+            6.0,
+            16.0,
+            "qwen2.5-coder:14b",
+            Some("NVIDIA GeForce RTX 3060"),
+            4096,
+        );
+        assert_eq!(layers, Some(23));
+
+        // RAM insufficiente per accogliere i layer spillati di un 70B -> None
+        assert_eq!(
+            compute_partial_offload_num_gpu(
+                6.0,
+                8.0,
+                "llama3.1:70b",
+                Some("NVIDIA GeForce RTX 3060"),
+                4096,
+            ),
+            None
+        );
+
+        // Apple Silicon (memoria unificata Metal) -> None
+        assert_eq!(
+            compute_partial_offload_num_gpu(
+                12.0,
+                16.0,
+                "qwen2.5-coder:14b",
+                Some("Apple M2"),
+                4096,
+            ),
+            None
+        );
     }
 }

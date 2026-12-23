@@ -266,15 +266,29 @@ export interface LegacyPlanLike {
 export function profileToLegacyPlan(profile: TaskProfile, fallbackPrompt: string): LegacyPlanLike {
   const files: AgentPlannedFileChange[] = [];
   const seen = new Set<string>();
+  const stepMutableFiles = new Map<string, string[]>();
   for (const step of profile.plan) {
+    stepMutableFiles.set(
+      step.id,
+      step.files.filter((f) => f.action !== 'reference').map((f) => f.path)
+    );
+  }
+  for (const step of profile.plan) {
+    const upstreamPaths = Array.from(
+      new Set(
+        (step.dependsOn || []).flatMap((depId) => stepMutableFiles.get(depId) || [])
+      )
+    );
     for (const file of step.files) {
       if (file.action === 'reference') continue;
       if (seen.has(file.path)) continue;
       seen.add(file.path);
+      const filteredDeps = upstreamPaths.filter((p) => p !== file.path);
       files.push({
         path: file.path,
         action: (file.action === 'create' || file.action === 'delete' ? file.action : 'modify'),
         summary: file.summary,
+        ...(filteredDeps.length > 0 ? { dependsOn: filteredDeps } : {}),
       });
     }
   }

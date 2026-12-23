@@ -215,6 +215,40 @@ async fn send_heartbeat_request(
     }
 }
 
+/// Costruisce il body JSON di `POST /register` includendo la capacità fast e con offload RAM (HATR Pillar B).
+pub fn build_register_body(
+    specs: &crate::engine::HardwareSpecs,
+    preferred_name: &str,
+    input: &StartSharingInput,
+) -> Value {
+    let max_params_fast = crate::engine::max_safe_params_fast(specs.gpu_vram_gb, specs.ram_gb);
+    let max_params_usable = crate::engine::max_safe_params_usable(specs.gpu_vram_gb, specs.ram_gb);
+    let mut register_body = json!({
+        "nodeId": input.existing_node_id,
+        "name": preferred_name,
+        "cpuModel": specs.cpu_model,
+        "cpuCores": specs.cpu_cores,
+        "ramGb": specs.ram_gb,
+        "gpuName": specs.gpu_name,
+        "gpuVramGb": specs.gpu_vram_gb,
+        "gpuCount": specs.gpu_count,
+        "measuredCpuGflops": specs.measured_cpu_gflops,
+        "maxParamsFast": max_params_fast,
+        "maxParamsUsable": max_params_usable,
+        "memoryOffloadCapable": max_params_usable > max_params_fast,
+    });
+    if let (Some(ref pk), Some(ts), Some(ref sig)) =
+        (&input.public_key, input.auth_timestamp, &input.signature)
+    {
+        if let Some(obj) = register_body.as_object_mut() {
+            obj.insert("publicKey".to_string(), json!(pk));
+            obj.insert("authTimestamp".to_string(), json!(ts));
+            obj.insert("signature".to_string(), json!(sig));
+        }
+    }
+    register_body
+}
+
 /// Registra il nodo sul server di coordinamento e avvia il loop di heartbeat ogni 5 secondi.
 pub async fn start_sharing_mode<F>(
     client: &reqwest::Client,
@@ -226,34 +260,18 @@ pub async fn start_sharing_mode<F>(
 where
     F: Fn(&str) -> Command,
 {
-    let resolved_server = normalize_base_url(input.server_url, DEFAULT_SERVER_URL);
+    let resolved_server = normalize_base_url(input.server_url.clone(), DEFAULT_SERVER_URL);
     let specs = crate::engine::collect_hardware_specs(spawn);
     let preferred_name = input
         .node_name
-        .map(|s| s.trim().to_string())
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
         .unwrap_or_else(|| specs.node_label.clone());
 
     let register_url = format!("{}/register", resolved_server);
-    let mut register_body = json!({
-        "nodeId": input.existing_node_id,
-        "name": preferred_name,
-        "cpuModel": specs.cpu_model,
-        "cpuCores": specs.cpu_cores,
-        "ramGb": specs.ram_gb,
-        "gpuName": specs.gpu_name,
-        "gpuVramGb": specs.gpu_vram_gb,
-        "gpuCount": specs.gpu_count,
-        "measuredCpuGflops": specs.measured_cpu_gflops,
-    });
-    if let (Some(pk), Some(ts), Some(sig)) = (input.public_key, input.auth_timestamp, input.signature)
-    {
-        if let Some(obj) = register_body.as_object_mut() {
-            obj.insert("publicKey".to_string(), json!(pk));
-            obj.insert("authTimestamp".to_string(), json!(ts));
-            obj.insert("signature".to_string(), json!(sig));
-        }
-    }
+    let register_body = build_register_body(&specs, &preferred_name, &input);
 
     let register_resp = client
         .post(&register_url)
@@ -503,5 +521,42 @@ mod tests {
         assert!(sharing.auth_token.lock().unwrap().is_none());
         assert!(!sharing.is_sharing.load(Ordering::SeqCst));
         assert!(sharing.task_id.load(Ordering::SeqCst) > token_before);
+    }
+
+    #[test]
+    fn build_register_body_declares_fast_and_usable_offload_capacity() {
+        let tier_b_specs = crate::engine::HardwareSpecs {
+            cpu_model: "AMD Ryzen 5 5600".to_string(),
+            cpu_cores: 6,
+            ram_gb: 16.0,
+            gpu_name: Some("NVIDIA GeForce RTX 3060 Laptop".to_string()),
+            gpu_vram_gb: 6.0,
+            gpu_count: 1,
+            measured_cpu_gflops: 180.0,
+            measured_ram_bw_gbs: 36.0,
+            estimated_gpu_tflops: 7.5,
+            estimated_total_tflops: 7.68,
+            os: "Linux".to_string(),
+            node_label: "SYND-TierB".to_string(),
+        };
+        let input = StartSharingInput {
+            existing_node_id: Some("node-123".to_string()),
+            ..Default::default()
+        };
+        let body = build_register_body(&tier_b_specs, "SYND-TierB", &input);
+        assert_eq!(body["maxParamsFast"], json!(8.5));
+        assert_eq!(body["maxParamsUsable"], json!(16.0));
+        assert_eq!(body["memoryOffloadCapable"], json!(true));
+
+        let low_ram_specs = crate::engine::HardwareSpecs {
+            ram_gb: 4.0,
+            gpu_name: None,
+            gpu_vram_gb: 0.0,
+            ..tier_b_specs
+        };
+        let low_body = build_register_body(&low_ram_specs, "SYND-Low", &StartSharingInput::default());
+        assert_eq!(low_body["maxParamsFast"], json!(4.2));
+        assert_eq!(low_body["maxParamsUsable"], json!(4.2));
+        assert_eq!(low_body["memoryOffloadCapable"], json!(false));
     }
 }

@@ -118,6 +118,12 @@ if (fs.existsSync(path.join(ROOT_DIR, 'npm-cli', 'package.json'))) {
 }
 updateJsonVersion('src-tauri/tauri.conf.json', nextVersion);
 updateCargoTomlVersion('src-tauri/Cargo.toml', nextVersion);
+if (fs.existsSync(path.join(ROOT_DIR, 'core', 'Cargo.toml'))) {
+  updateCargoTomlVersion('core/Cargo.toml', nextVersion);
+}
+if (fs.existsSync(path.join(ROOT_DIR, 'extension', 'package.json'))) {
+  updateJsonVersion('extension/package.json', nextVersion);
+}
 updateDocsIndexVersion('docs/index.html', nextVersion);
 updateSocialPreviewVersion('docs/social-preview-template.html', nextVersion);
 updateReadmeVersion('README.md', nextVersion);

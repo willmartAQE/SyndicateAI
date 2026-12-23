@@ -21,6 +21,8 @@
 import { useAppStore } from '../store/useAppStore';
 import { subscribeTauriEvents } from './tauriBridge';
 import { syndNetworkClient } from './syndNetworkClient';
+import { partitionFastAndOffloadModels } from '../utils/modelAvailability';
+import { buildCapabilityEnvelope } from '../utils/nodeCapability';
 import { getWebSocketCtor } from '../utils/runtimeEnv';
 
 /** Polling di fallback del coordinatore (crediti/leaderboard). */
@@ -32,8 +34,17 @@ const OLLAMA_SYNC_POLL_MS = 30_000;
 function announceWorkerCapabilities(): void {
   const state = useAppStore.getState();
   const gpuCount = state.hardwareSpecs?.gpuCount ?? 1;
+  const gpuVramGb = state.hardwareSpecs?.gpuVramGb || 0;
+  const ramGb = state.hardwareSpecs?.ramGb || 0;
   const backend =
     state.ollamaStatus.backend === 'openai' ? 'vllm' : state.ollamaStatus.backend || 'ollama';
+  const modelNames = state.models.map((m) => m.name);
+  const envelope = buildCapabilityEnvelope({ gpuVramGb, ramGb });
+  const { offloadModels } = partitionFastAndOffloadModels({
+    installedModels: modelNames,
+    gpuVramGb,
+    ramGb,
+  });
   syndNetworkClient.updateWorkerCapabilities({
     nodeId: state.nodeId,
     authToken: state.authToken,
@@ -44,17 +55,20 @@ function announceWorkerCapabilities(): void {
     workerBackend: backend,
     gpuCount,
     maxConcurrentJobs:
-      backend !== 'ollama' && (gpuCount > 1 || (state.hardwareSpecs?.gpuVramGb || 0) >= 24)
+      backend !== 'ollama' && (gpuCount > 1 || gpuVramGb >= 24)
         ? Math.min(16, Math.max(4, gpuCount * 3))
         : gpuCount > 1
           ? 4
           : 3,
     trainingCapable: Boolean(state.trainerEnv?.readyForLora),
     trainingBackends: state.trainerEnv?.trainingBackends ?? [],
-    trainingVramGb: state.trainerEnv?.gpuVramGb || state.hardwareSpecs?.gpuVramGb || 0,
+    trainingVramGb: state.trainerEnv?.gpuVramGb || gpuVramGb,
     allowRemoteTraining: state.allowRemoteTraining,
     localTrainingActive: state.isTrainingLora,
-    models: state.models.map((m) => m.name),
+    models: modelNames,
+    offloadModels,
+    maxParamsFast: envelope.maxParamsFast,
+    maxParamsUsable: envelope.maxParamsUsable,
   });
 }
 

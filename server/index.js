@@ -146,6 +146,12 @@ if (!existingColumns.has('gpu_count')) {
 if (!existingColumns.has('worker_backend')) {
   db.exec("ALTER TABLE nodes ADD COLUMN worker_backend TEXT NOT NULL DEFAULT 'ollama';");
 }
+if (!existingColumns.has('max_params_fast')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN max_params_fast REAL NOT NULL DEFAULT 0;');
+}
+if (!existingColumns.has('max_params_usable')) {
+  db.exec('ALTER TABLE nodes ADD COLUMN max_params_usable REAL NOT NULL DEFAULT 0;');
+}
 
 const settlementColumns = new Set(
   db.prepare('PRAGMA table_info(task_settlements)').all().map((c) => c.name)
@@ -156,10 +162,25 @@ if (!settlementColumns.has('worker_tier_factor')) {
 if (!settlementColumns.has('receipt_hash')) {
   db.exec('ALTER TABLE task_settlements ADD COLUMN receipt_hash TEXT;');
 }
+if (!settlementColumns.has('contribution_kind')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN contribution_kind TEXT;');
+}
+if (!settlementColumns.has('capability_uplift_credits')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN capability_uplift_credits REAL NOT NULL DEFAULT 0;');
+}
+if (!settlementColumns.has('accepted_contribution')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN accepted_contribution INTEGER NOT NULL DEFAULT 0;');
+}
+if (!settlementColumns.has('accepted_bonus_credits')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN accepted_bonus_credits REAL NOT NULL DEFAULT 0;');
+}
+if (!settlementColumns.has('accepted_at')) {
+  db.exec('ALTER TABLE task_settlements ADD COLUMN accepted_at INTEGER;');
+}
 // Allinea eventuali record storici legacy precedenti alla scala calibrata TF (crediti/s) * secondi
 const legacySettlements = db
   .prepare(
-    'SELECT id, worker_tier, duration_sec, worker_tier_factor FROM task_settlements WHERE worker_tier_factor IS NULL OR worker_tier_factor > 0.5'
+    'SELECT id, worker_tier, duration_sec, worker_tier_factor FROM task_settlements WHERE (worker_tier_factor IS NULL OR worker_tier_factor > 0.5) AND COALESCE(capability_uplift_credits, 0) = 0 AND COALESCE(accepted_contribution, 0) = 0'
   )
   .all();
 if (legacySettlements.length > 0) {
@@ -366,12 +387,12 @@ const stmtFindNodeById = db.prepare('SELECT * FROM nodes WHERE id = ?');
 const stmtInsertNode = db.prepare(`
   INSERT INTO nodes (
     id, name, cpu_model, cpu_cores, ram_gb, gpu_name, gpu_vram_gb, gpu_count, worker_backend,
-    measured_cpu_gflops, estimated_tflops,
+    measured_cpu_gflops, estimated_tflops, max_params_fast, max_params_usable,
     tier, credits, is_sharing, last_heartbeat, last_credit_at, created_at,
     public_key, auth_token_hash
   ) VALUES (
     @id, @name, @cpu_model, @cpu_cores, @ram_gb, @gpu_name, @gpu_vram_gb, @gpu_count, @worker_backend,
-    @measured_cpu_gflops, @estimated_tflops,
+    @measured_cpu_gflops, @estimated_tflops, @max_params_fast, @max_params_usable,
     @tier, @credits, @is_sharing, @last_heartbeat, @last_credit_at, @created_at,
     @public_key, @auth_token_hash
   )
@@ -388,6 +409,8 @@ const stmtUpdateNodeSpecs = db.prepare(`
     worker_backend = @worker_backend,
     measured_cpu_gflops = @measured_cpu_gflops,
     estimated_tflops = @estimated_tflops,
+    max_params_fast = @max_params_fast,
+    max_params_usable = @max_params_usable,
     tier = @tier,
     last_heartbeat = @last_heartbeat
   WHERE id = @id
@@ -424,6 +447,8 @@ const stmtLeaderboard = db.prepare(`
     measured_cpu_gflops,
     estimated_tflops,
     measured_tok_s,
+    max_params_fast,
+    max_params_usable,
     time_for_compute_credits,
     tier,
     credits,
@@ -478,12 +503,13 @@ function recordPeerTrustOutcome(peerId, outcome, nowMs = Date.now()) {
   const decayedPrev = existing
     ? computeDecayedTrustScore(existing.score, existing.last_updated_at, nowMs)
     : PEER_TRUST_BASELINE;
-  const delta = outcome === 'success' ? 2 : -10;
+  const delta = outcome === 'accepted' ? 3 : outcome === 'success' ? 2 : -10;
   const nextScore = Math.max(
     PEER_TRUST_MIN,
     Math.min(PEER_TRUST_MAX, Number((decayedPrev + delta).toFixed(2)))
   );
-  const successCount = (existing?.success_count || 0) + (outcome === 'success' ? 1 : 0);
+  const successCount =
+    (existing?.success_count || 0) + (outcome === 'success' || outcome === 'accepted' ? 1 : 0);
   const failureCount = (existing?.failure_count || 0) + (outcome === 'failure' ? 1 : 0);
   stmtUpsertPeerTrust.run({
     peer_id: peerId,
@@ -514,20 +540,23 @@ const stmtStats = db.prepare(`
   FROM nodes
 `);
 
-// Query per tracciamento settlement proporzionali tra nodi
+// Query per tracciamento settlement proporzionali e incentivi per contributo accettato (HATR Pillar E)
 const stmtInsertSettlement = db.prepare(`
   INSERT INTO task_settlements (
     id, session_id, requester_node_id, worker_node_id, worker_name, worker_tier,
     worker_tier_factor, model, phase, worker_tflops, duration_sec, tokens_generated,
-    compute_units, credits_transferred, receipt_hash, created_at
+    compute_units, credits_transferred, receipt_hash,
+    contribution_kind, capability_uplift_credits, accepted_contribution, accepted_bonus_credits, accepted_at,
+    created_at
   ) VALUES (
     @id, @session_id, @requester_node_id, @worker_node_id, @worker_name, @worker_tier,
     @worker_tier_factor, @model, @phase, @worker_tflops, @duration_sec, @tokens_generated,
-    @compute_units, @credits_transferred, @receipt_hash, @created_at
+    @compute_units, @credits_transferred, @receipt_hash,
+    @contribution_kind, @capability_uplift_credits, @accepted_contribution, @accepted_bonus_credits, @accepted_at,
+    @created_at
   )
 `);
-const stmtRecentSettlements = db.prepare(`
-  SELECT
+const SETTLEMENT_SELECT_COLUMNS = `
     id AS jobId,
     session_id AS sessionId,
     requester_node_id AS requesterNodeId,
@@ -543,29 +572,37 @@ const stmtRecentSettlements = db.prepare(`
     compute_units AS computeUnits,
     credits_transferred AS creditsTransferred,
     receipt_hash AS receiptHash,
+    contribution_kind AS contributionKind,
+    capability_uplift_credits AS capabilityUpliftCredits,
+    accepted_contribution AS acceptedContribution,
+    accepted_bonus_credits AS acceptedBonusCredits,
+    accepted_at AS acceptedAt,
     created_at AS createdAt
+`;
+const stmtFindSettlementById = db.prepare(`
+  SELECT ${SETTLEMENT_SELECT_COLUMNS}
+  FROM task_settlements
+  WHERE id = ?
+`);
+const stmtAcceptSettlement = db.prepare(`
+  UPDATE task_settlements SET
+    compute_units = @compute_units,
+    credits_transferred = @credits_transferred,
+    receipt_hash = @receipt_hash,
+    contribution_kind = @contribution_kind,
+    accepted_contribution = 1,
+    accepted_bonus_credits = @accepted_bonus_credits,
+    accepted_at = @accepted_at
+  WHERE id = @id
+`);
+const stmtRecentSettlements = db.prepare(`
+  SELECT ${SETTLEMENT_SELECT_COLUMNS}
   FROM task_settlements
   ORDER BY created_at DESC
   LIMIT ?
 `);
 const stmtNodeSettlements = db.prepare(`
-  SELECT
-    id AS jobId,
-    session_id AS sessionId,
-    requester_node_id AS requesterNodeId,
-    worker_node_id AS workerNodeId,
-    worker_name AS workerName,
-    worker_tier AS workerTier,
-    worker_tier_factor AS workerTierFactor,
-    model,
-    phase,
-    worker_tflops AS workerTflops,
-    duration_sec AS durationSec,
-    tokens_generated AS tokensGenerated,
-    compute_units AS computeUnits,
-    credits_transferred AS creditsTransferred,
-    receipt_hash AS receiptHash,
-    created_at AS createdAt
+  SELECT ${SETTLEMENT_SELECT_COLUMNS}
   FROM task_settlements
   WHERE requester_node_id = @nodeId OR worker_node_id = @nodeId
   ORDER BY created_at DESC
@@ -576,6 +613,11 @@ function enrichSettlementRow(row) {
   return {
     ...row,
     workerTierFactor: row.workerTierFactor ?? getTaskFactorForTier(row.workerTier),
+    contributionKind: row.contributionKind ?? null,
+    capabilityUpliftCredits: Number(Number(row.capabilityUpliftCredits || 0).toFixed(6)),
+    acceptedContribution: Boolean(row.acceptedContribution),
+    acceptedBonusCredits: Number(Number(row.acceptedBonusCredits || 0).toFixed(6)),
+    acceptedAt: row.acceptedAt ?? null,
   };
 }
 const stmtSettlementStats = db.prepare(`
@@ -695,8 +737,11 @@ function checkRateLimit(nodeId) {
  */
 function extractExplicitParamB(modelName) {
   const lower = String(modelName || '').toLowerCase();
-  const match = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:$|[^a-z0-9])/);
-  return match ? Number(match[1]) || null : null;
+  const matchB = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:$|[^a-z0-9])/);
+  if (matchB) return Number(matchB[1]) || null;
+  const matchM = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)m(?:$|[^a-z0-9])/);
+  if (matchM && Number(matchM[1]) > 0) return Number((Number(matchM[1]) / 1000).toFixed(4));
+  return null;
 }
 
 function normalizeModelKey(modelName) {
@@ -766,9 +811,82 @@ function extractModelParamB(modelName) {
   const lower = String(modelName || '').toLowerCase();
   const explicit = extractExplicitParamB(lower);
   if (explicit !== null) return explicit;
+  if (/(?:^|[:\-_/])nano(?:$|[^a-z0-9])/.test(lower)) return 1.5;
+  if (/(?:^|[:\-_/])mini(?:$|[^a-z0-9])/.test(lower)) return 3.8;
   if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
   if (lower.includes('codestral')) return 22;
   return 7;
+}
+
+const VALID_TASK_CATEGORIES = new Set([
+  'book_document',
+  'coding',
+  'analysis',
+  'conversation',
+  'greeting',
+  'lint',
+  'test_gen',
+  'embedding',
+]);
+
+const ULTRA_LIGHT_MODELS_BY_ROLE = {
+  coding: ['qwen2.5-coder:3b', 'qwen2.5-coder:1.5b'],
+  test_gen: ['qwen2.5-coder:3b', 'qwen2.5:1.5b'],
+  lint: ['qwen2.5:1.5b', 'phi3:mini'],
+  embedding: ['qwen2.5:1.5b', 'smollm:360m'],
+  metadata: ['smollm:135m', 'smollm:360m'],
+};
+
+const ULTRA_LIGHT_MODEL_RE =
+  /(?:^|[:\-_/])(?:1b|1\.5b|2b|3b|135m|360m|mini|nano)(?:$|[^a-z0-9])/i;
+
+function normalizeTaskCategory(raw) {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return VALID_TASK_CATEGORIES.has(clean) ? clean : undefined;
+}
+
+function isLowVramTaskCategory(taskCategory) {
+  return taskCategory === 'lint' || taskCategory === 'test_gen' || taskCategory === 'embedding';
+}
+
+function rowSupportsTaskCategory(row, taskCategory) {
+  if (!taskCategory) return true;
+  const maxParams = getMaxSafeParamsForNode(row);
+  const tier = String(row?.tier || 'C').toUpperCase();
+  if (taskCategory === 'coding') {
+    return maxParams >= 6.5 || tier === 'S' || tier === 'A';
+  }
+  if (taskCategory === 'test_gen') {
+    return maxParams >= 3;
+  }
+  return true;
+}
+
+function scoreModelForTaskCategory(modelName, taskCategory) {
+  if (!isLowVramTaskCategory(taskCategory)) {
+    return scoreCodingModelFamily(modelName);
+  }
+  const lower = String(modelName || '').trim().toLowerCase();
+  const paramB = extractModelParamB(lower);
+  const defaults = ULTRA_LIGHT_MODELS_BY_ROLE[taskCategory] || [];
+  const isRoleDefault = defaults.some((d) => Boolean(matchWorkerModel([lower], d)));
+  const isUltraLight = isRoleDefault || ULTRA_LIGHT_MODEL_RE.test(lower) || paramB <= 3.8;
+  if (!isUltraLight) return 20;
+  const coderFamily = /qwen2\.5-coder|qwen3-coder|deepseek-coder|codestral/.test(lower);
+  const instructFamily = /qwen2\.5|qwen3|phi3|smollm|gemma|llama|mistral/.test(lower);
+  const base =
+    taskCategory === 'test_gen'
+      ? coderFamily
+        ? 95
+        : 82
+      : taskCategory === 'lint'
+        ? instructFamily
+          ? 92
+          : 74
+        : instructFamily || coderFamily
+          ? 88
+          : 70;
+  return isRoleDefault ? base + 8 : base;
 }
 
 /**
@@ -797,21 +915,104 @@ function scoreCodingModelFamily(modelName) {
   return score;
 }
 
+const MIN_AGENTIC_OFFLOAD_TOK_PER_SEC = 2.5;
+
+function normalizeExecutionMode(raw) {
+  return raw === 'agentic' ? 'agentic' : 'interactive';
+}
+
+function computeHardwareMaxFastParams(vram, ram, tflops) {
+  if (vram >= 64) return 74;
+  if (vram >= 40) return 36;
+  if (vram >= 20) return 34;
+  if (vram >= 12) return 16;
+  if (vram >= 6.0) return 8.5;
+  if (vram <= 0 && ram >= 32 && tflops >= 4.0) return 16;
+  if (ram >= 24 && tflops >= 3.0) return 8.5;
+  if (vram <= 0 && ram >= 16 && tflops >= 2.0) return 8.5;
+  if (vram >= 3.5) return 4.5;
+  return 4.2;
+}
+
+function computeHardwareMaxUsableParams(vram, ram, tflops) {
+  const fast = computeHardwareMaxFastParams(vram, ram, tflops);
+  if (ram <= 6) return fast;
+  const offloadRamGb = Math.max(0, ram - 6) * 0.55;
+  const effectiveMemGb = Math.max(0, vram) + offloadRamGb;
+  let usable =
+    effectiveMemGb >= 48
+      ? 74
+      : effectiveMemGb >= 22
+        ? 34
+        : effectiveMemGb >= 15
+          ? 22
+          : effectiveMemGb >= 10.5
+            ? 16
+            : effectiveMemGb >= 6.5
+              ? 8.5
+              : effectiveMemGb >= 5.0
+                ? 7.5
+                : 4.5;
+  if (vram <= 0) {
+    usable = Math.min(usable, ram >= 32 ? 16 : 8.5);
+  }
+  const antiSpillCap = Number((fast * 2.2).toFixed(1));
+  usable = Math.min(usable, antiSpillCap);
+  return Math.max(fast, usable);
+}
+
 /**
- * Limite massimo sicuro di parametri (in miliardi) che il nodo puo' reggere senza offload CPU pesante.
+ * Limite massimo sicuro di parametri (in miliardi) che il nodo puo' reggere interamente in VRAM veloce.
  */
 function getMaxSafeParamsForNode(row) {
   const vram = Number(row?.gpu_vram_gb) || 0;
   const ram = Number(row?.ram_gb) || 0;
   const tflops = Number(row?.estimated_tflops) || 0;
-  if (vram >= 64) return 74;
-  if (vram >= 40) return 36;
-  if (vram >= 20) return 34;
-  if (vram >= 12) return 16;
-  if (vram >= 6.5) return 8.5;
-  if (ram >= 24 && tflops >= 3.0) return 8.5;
-  if (vram >= 3.5) return 4.5;
-  return 4.2;
+  const hwFast = computeHardwareMaxFastParams(vram, ram, tflops);
+  const declared = Number(row?.max_params_fast);
+  if (Number.isFinite(declared) && declared > 0) {
+    return Math.min(hwFast, Math.max(4.2, declared));
+  }
+  return hwFast;
+}
+
+/**
+ * Limite massimo di parametri eseguibile con offload parziale VRAM+RAM su task agentici (HATR Pillar B).
+ */
+function getMaxUsableParamsForNode(row) {
+  const vram = Number(row?.gpu_vram_gb) || 0;
+  const ram = Number(row?.ram_gb) || 0;
+  const tflops = Number(row?.estimated_tflops) || 0;
+  const fast = getMaxSafeParamsForNode(row);
+  const hwUsable = computeHardwareMaxUsableParams(vram, ram, tflops);
+  const declared = Number(row?.max_params_usable);
+  if (Number.isFinite(declared) && declared > 0) {
+    return Math.min(hwUsable, Math.max(fast, declared));
+  }
+  return Math.max(fast, hwUsable);
+}
+
+function estimateOffloadSpeedFactorForNode(paramB, row) {
+  const maxFast = getMaxSafeParamsForNode(row);
+  if (!Number.isFinite(paramB) || paramB <= maxFast) return 1;
+  const spilled = Math.max(0, Math.min(1, (paramB - maxFast) / Math.max(0.5, paramB)));
+  return Number((1 / (1 + 4 * spilled)).toFixed(4));
+}
+
+function fitsNodeExecutionEnvelope(paramB, row, executionMode, lowVramRole) {
+  const maxFast = getMaxSafeParamsForNode(row);
+  if (paramB <= maxFast) return true;
+  if (executionMode !== 'agentic' || lowVramRole) return false;
+  const maxUsable = getMaxUsableParamsForNode(row);
+  if (paramB > maxUsable) return false;
+  const measuredTokS = Number(row?.measured_tok_s) || 0;
+  if (measuredTokS > 0) {
+    const estOffloadSpeed = measuredTokS * estimateOffloadSpeedFactorForNode(paramB, row);
+    if (estOffloadSpeed < MIN_AGENTIC_OFFLOAD_TOK_PER_SEC) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -828,7 +1029,14 @@ function isFimCompletionOnlyModel(modelName) {
  * altrimenti il miglior modello coding instruct compatibile con le risorse hardware del nodo
  * (escludendo modelli solo-FIM come `starcoder2:3b`).
  */
-function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = 'exact') {
+function resolveWorkerModel(
+  workerModels,
+  row,
+  requestedModel,
+  modelStrategy = 'exact',
+  taskCategory = undefined,
+  executionMode = 'interactive'
+) {
   if (!Array.isArray(workerModels) || workerModels.length === 0) return null;
   const exact = matchWorkerModel(workerModels, requestedModel);
   if (modelStrategy !== 'best-fit') {
@@ -842,12 +1050,19 @@ function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = '
     return null;
   }
 
-  const maxSafeParams = getMaxSafeParamsForNode(row);
-  if (exact && !isFimCompletionOnlyModel(exact) && extractModelParamB(exact) <= maxSafeParams) {
+  const lowVramRole = isLowVramTaskCategory(taskCategory);
+  if (
+    exact &&
+    !isFimCompletionOnlyModel(exact) &&
+    fitsNodeExecutionEnvelope(extractModelParamB(exact), row, executionMode, lowVramRole) &&
+    (!lowVramRole || extractModelParamB(exact) <= 3.8)
+  ) {
     return exact;
   }
 
-  const fitsSafe = usableModels.filter((m) => extractModelParamB(m) <= maxSafeParams);
+  const fitsSafe = usableModels.filter((m) =>
+    fitsNodeExecutionEnvelope(extractModelParamB(m), row, executionMode, lowVramRole)
+  );
   if (
     fitsSafe.length === 0 &&
     Number(row?.ram_gb || 0) > 0 &&
@@ -860,10 +1075,12 @@ function resolveWorkerModel(workerModels, row, requestedModel, modelStrategy = '
   const pool = fitsSafe.length > 0 ? fitsSafe : usableModels;
 
   const ranked = [...pool].sort((a, b) => {
-    const famDiff = scoreCodingModelFamily(b) - scoreCodingModelFamily(a);
+    const famDiff =
+      scoreModelForTaskCategory(b, taskCategory) - scoreModelForTaskCategory(a, taskCategory);
     if (famDiff !== 0) return famDiff;
     const pa = extractModelParamB(a);
     const pb = extractModelParamB(b);
+    if (lowVramRole) return pa - pb;
     return fitsSafe.length > 0 ? pb - pa : pa - pb;
   });
 
@@ -978,7 +1195,7 @@ function filterFastWorkerPool(candidates, maxSpeedGap = 8, maxBusyJobsPerFastNod
   return fast.length > 0 ? fast : base;
 }
 
-function compareRankedWorkers(a, b) {
+function compareRankedWorkers(a, b, taskCategory = undefined) {
   const trustA = Number.isFinite(a.trustScore) ? a.trustScore : PEER_TRUST_BASELINE;
   const trustB = Number.isFinite(b.trustScore) ? b.trustScore : PEER_TRUST_BASELINE;
   const trustedA = trustA >= PEER_TRUST_CIRCUIT_THRESHOLD ? 1 : 0;
@@ -987,9 +1204,25 @@ function compareRankedWorkers(a, b) {
 
   const capA = a.maxConcurrentJobs || 3;
   const capB = b.maxConcurrentJobs || 3;
-  const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < capA ? 1 : 0;
-  const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < capB ? 1 : 0;
-  if (bucketB !== bucketA) return bucketB - bucketA;
+
+  if (isLowVramTaskCategory(taskCategory)) {
+    const lowVramBucket = (c, cap) => {
+      if ((c.busyCount || 0) >= cap) return 0;
+      if (!rowSupportsTaskCategory(c.row, taskCategory)) return 0;
+      const measuredTokS = Number(c.row?.measured_tok_s) || 0;
+      const notProvenStalled =
+        measuredTokS > 0 ? measuredTokS >= 1.5 : (c.effectiveSpeed || 0) >= 0.5;
+      if ((c.tierRank || 0) <= 2 && notProvenStalled) return 2;
+      return 1;
+    };
+    const roleA = lowVramBucket(a, capA);
+    const roleB = lowVramBucket(b, capB);
+    if (roleB !== roleA) return roleB - roleA;
+  } else {
+    const bucketA = (a.tierRank || 0) >= 2 && (a.busyCount || 0) < capA ? 1 : 0;
+    const bucketB = (b.tierRank || 0) >= 2 && (b.busyCount || 0) < capB ? 1 : 0;
+    if (bucketB !== bucketA) return bucketB - bucketA;
+  }
 
   // Penalizza gradualmente la velocita' stimata solo per i nodi sotto la baseline di trust (50)
   const trustScaleA = trustA < PEER_TRUST_BASELINE ? 0.4 + 0.6 * (trustA / PEER_TRUST_BASELINE) : 1.0;
@@ -1015,6 +1248,8 @@ function selectBestWorker({
   excludeNodeIds = [],
   requireE2e = false,
   modelStrategy = 'exact',
+  taskCategory = undefined,
+  executionMode = 'interactive',
 }) {
   const excludedSet = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds : []);
   const allCandidates = [];
@@ -1046,15 +1281,19 @@ function selectBestWorker({
       worker.models,
       row,
       requestedModel,
-      modelStrategy
+      modelStrategy,
+      taskCategory,
+      executionMode
     );
     if (!matchedModel) {
       continue;
     }
 
     const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
-    const effectiveSpeed = getEffectiveNodeSpeed(row, tflops);
     const paramB = extractModelParamB(matchedModel);
+    const offloadFactor =
+      executionMode === 'agentic' ? estimateOffloadSpeedFactorForNode(paramB, row) : 1;
+    const effectiveSpeed = Number((getEffectiveNodeSpeed(row, tflops) * offloadFactor).toFixed(2));
     const capabilityBand =
       modelStrategy === 'best-fit' && effectiveSpeed >= 10
         ? (scoreCodingModelFamily(matchedModel) >= 80 ? 10 : 0) +
@@ -1099,9 +1338,9 @@ function selectBestWorker({
 
   const basePool = preferredCandidates.length > 0 ? preferredCandidates : allCandidates;
   if (basePool.length === 0) return null;
-  const pool = filterFastWorkerPool(basePool, 8, 16);
 
-  pool.sort(compareRankedWorkers);
+  // Pillar A (HATR, Fase 1) + Fase 2 (Ruoli) — ranking capability-first o specializzato per ruolo.
+  const pool = [...basePool].sort((a, b) => compareRankedWorkers(a, b, taskCategory));
 
   return pool[0];
 }
@@ -1118,7 +1357,12 @@ function selectDistinctWorkers({
   maxTflopsGap = 0,
   minWorkerSpeed = 0,
   modelStrategy = 'exact',
+  taskCategory = undefined,
+  executionMode = 'interactive',
+  ensemble = false,
+  excludeNodeIds = [],
 }) {
+  const excludedSet = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds : []);
   const candidates = [];
 
   for (const worker of activeWorkers.values()) {
@@ -1134,7 +1378,7 @@ function selectDistinctWorkers({
     if (requireE2e && !worker.e2ePublicKey) {
       continue;
     }
-    if (worker.nodeId === requesterNodeId) {
+    if (worker.nodeId === requesterNodeId || excludedSet.has(worker.nodeId)) {
       continue;
     }
 
@@ -1147,13 +1391,18 @@ function selectDistinctWorkers({
       worker.models,
       row,
       requestedModel,
-      modelStrategy
+      modelStrategy,
+      taskCategory,
+      executionMode
     );
     if (!matchedModel) {
       continue;
     }
 
     const tflops = Math.max(Number(row.estimated_tflops) || 0, MIN_NODE_TFLOPS);
+    const paramB = extractModelParamB(matchedModel);
+    const offloadFactor =
+      executionMode === 'agentic' ? estimateOffloadSpeedFactorForNode(paramB, row) : 1;
     const workerBackend = String(worker.workerBackend || row.worker_backend || 'ollama').toLowerCase();
     const gpuCount = Math.max(1, Number(worker.gpuCount || row.gpu_count || 1));
     const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(worker, row);
@@ -1166,7 +1415,7 @@ function selectDistinctWorkers({
       workerBackend,
       gpuCount,
       tflops,
-      effectiveSpeed: getEffectiveNodeSpeed(row, tflops),
+      effectiveSpeed: Number((getEffectiveNodeSpeed(row, tflops) * offloadFactor).toFixed(2)),
       tierRank: TIER_RANK[row.tier] || 0,
       trustScore: getPeerTrustScore(worker.nodeId),
     });
@@ -1181,11 +1430,16 @@ function selectDistinctWorkers({
   if (speedEligibleCandidates.length === 0) return [];
 
   const pool =
-    maxTflopsGap > 0
+    maxTflopsGap > 0 && !isLowVramTaskCategory(taskCategory) && !ensemble
       ? filterFastWorkerPool(speedEligibleCandidates, maxTflopsGap)
       : speedEligibleCandidates;
 
-  pool.sort(compareRankedWorkers);
+  pool.sort((a, b) => compareRankedWorkers(a, b, taskCategory));
+
+  // In modalità Ensemble (HATR Pillar D) vogliamo proposer fisicamente distinti (1 candidato per worker)
+  if (ensemble && autoTrimToWorkers) {
+    return pool.slice(0, Math.min(count, pool.length));
+  }
 
   if (count <= pool.length) {
     return pool.slice(0, count);
@@ -1266,7 +1520,9 @@ function selectFallbackWorkerForSwarm(swarm, failedWorkerIds = new Set()) {
       worker.models,
       row,
       swarm.requestedModel,
-      swarm.modelStrategy || 'exact'
+      swarm.modelStrategy || 'exact',
+      swarm.taskCategory,
+      swarm.executionMode || 'interactive'
     );
     if (!matchedModel) {
       continue;
@@ -1319,9 +1575,98 @@ function computeSettlementReceiptHash({
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+// HATR Fase 5 (Pilastro E) — Costanti incentivi per ruoli, offload VRAM+RAM e contributo accettato
+const SPECIALIZED_ROLE_RATE_FLOOR = 0.22;
+const SPECIALIZED_ROLE_MIN_CREDITS = 0.08;
+const OFFLOAD_AGENTIC_HEAVY_RATE_FLOOR = 0.24;
+const OFFLOAD_AGENTIC_MEDIUM_RATE_FLOOR = 0.16;
+const MAX_OFFLOAD_UPLIFT_SEC = 90;
+const ACCEPTED_CONTRIBUTION_BONUS_BY_KIND = Object.freeze({
+  ensemble_winning_candidate: 0.45,
+  oracle_verified_patch: 0.35,
+  verified_role_deliverable: 0.15,
+});
+
+function normalizeAcceptedContributionKind(raw) {
+  if (
+    raw === 'ensemble_winning_candidate' ||
+    raw === 'oracle_verified_patch' ||
+    raw === 'verified_role_deliverable'
+  ) {
+    return raw;
+  }
+  return 'oracle_verified_patch';
+}
+
+function computeJobSettlementIncentive({
+  workerTier,
+  durationSec,
+  requesterCredits,
+  taskCategory,
+  executionMode,
+  modelParamB,
+  nodeMaxParamsFast,
+  benchmarkAdmin = false,
+}) {
+  const safeDuration = Math.max(Number(durationSec) || 0, 0.1);
+  const billedDurationSec = Number(safeDuration.toFixed(2));
+  const workerTierFactor = getTaskFactorForTier(workerTier);
+  const baseRaw = workerTierFactor * billedDurationSec;
+
+  let contributionKind = null;
+  let upliftRaw = 0;
+
+  const isSpecializedRole = isLowVramTaskCategory(taskCategory);
+  const mode = executionMode === 'agentic' ? 'agentic' : 'interactive';
+  const modelB = Number(modelParamB) || 0;
+  const maxFastB = Number(nodeMaxParamsFast) || 0;
+  const isAgenticOffload =
+    mode === 'agentic' && modelB > 0 && maxFastB > 0 && modelB > maxFastB + 0.1;
+
+  if (isSpecializedRole) {
+    const effectiveRate = Math.max(workerTierFactor, SPECIALIZED_ROLE_RATE_FLOOR);
+    const roleTarget = Math.max(
+      SPECIALIZED_ROLE_MIN_CREDITS,
+      effectiveRate * billedDurationSec
+    );
+    if (roleTarget > baseRaw + 1e-9) {
+      upliftRaw = roleTarget - baseRaw;
+      contributionKind = 'specialized_role';
+    }
+  } else if (isAgenticOffload) {
+    const offloadFloor =
+      modelB >= 12 ? OFFLOAD_AGENTIC_HEAVY_RATE_FLOOR : OFFLOAD_AGENTIC_MEDIUM_RATE_FLOOR;
+    if (offloadFloor > workerTierFactor) {
+      const upliftedSec = Math.min(billedDurationSec, MAX_OFFLOAD_UPLIFT_SEC);
+      upliftRaw = (offloadFloor - workerTierFactor) * upliftedSec;
+      if (upliftRaw > 1e-9) {
+        contributionKind = 'offload_agentic';
+      }
+    }
+  }
+
+  const capabilityUpliftCredits = Number(Math.max(0, upliftRaw).toFixed(6));
+  const totalUnitsRaw = baseRaw + capabilityUpliftCredits;
+  const computeUnits = Number(totalUnitsRaw.toFixed(4));
+  const rawCost = Math.max(MIN_TASK_COST, totalUnitsRaw);
+  const availableCredits = Math.max(0, Number(requesterCredits) || 0);
+  const creditsTransferred = benchmarkAdmin
+    ? 0
+    : Number(Math.min(rawCost, availableCredits).toFixed(6));
+
+  return {
+    workerTierFactor,
+    billedDurationSec,
+    capabilityUpliftCredits,
+    computeUnits,
+    creditsTransferred,
+    contributionKind,
+  };
+}
+
 /**
  * Transazione atomica SQLite per trasferire crediti SYND direttamente dal richiedente al worker
- * secondo la formula: Costo = Tier Factor (TF) del nodo che ESEGUE il lavoro * secondi.
+ * secondo la formula base `TF * secondi` + uplift HATR Pillar E (ruoli specializzati / offload agentico).
  */
 const settleTaskCreditsTx = db.transaction((params) => {
   const {
@@ -1331,6 +1676,8 @@ const settleTaskCreditsTx = db.transaction((params) => {
     workerNodeId,
     model,
     phase,
+    taskCategory,
+    executionMode,
     durationSec,
     tokensGenerated,
     now,
@@ -1344,15 +1691,26 @@ const settleTaskCreditsTx = db.transaction((params) => {
   }
 
   const safeDuration = Math.max(Number(durationSec) || 0, 0.1);
-  const billedDurationSec = Number(safeDuration.toFixed(2));
   const workerTflops = Math.max(Number(worker.estimated_tflops) || 0, MIN_NODE_TFLOPS);
-  const workerTierFactor = getTaskFactorForTier(worker.tier);
-  const computeUnits = Number((workerTierFactor * billedDurationSec).toFixed(4));
-  const rawCost = Math.max(MIN_TASK_COST, workerTierFactor * billedDurationSec);
   const requesterCredits = Math.max(0, Number(requester.credits) || 0);
-  const creditsTransferred = benchmarkAdmin
-    ? 0
-    : Number(Math.min(rawCost, requesterCredits).toFixed(6));
+  const incentive = computeJobSettlementIncentive({
+    workerTier: worker.tier,
+    durationSec: safeDuration,
+    requesterCredits,
+    taskCategory,
+    executionMode,
+    modelParamB: extractModelParamB(model),
+    nodeMaxParamsFast: getMaxSafeParamsForNode(worker),
+    benchmarkAdmin,
+  });
+  const {
+    workerTierFactor,
+    billedDurationSec,
+    capabilityUpliftCredits,
+    computeUnits,
+    creditsTransferred,
+    contributionKind,
+  } = incentive;
 
   if (creditsTransferred > 0) {
     stmtDeductCredits.run({ id: requesterNodeId, amount: creditsTransferred });
@@ -1398,6 +1756,11 @@ const settleTaskCreditsTx = db.transaction((params) => {
     compute_units: computeUnits,
     credits_transferred: creditsTransferred,
     receipt_hash: receiptHash,
+    contribution_kind: contributionKind,
+    capability_uplift_credits: capabilityUpliftCredits,
+    accepted_contribution: 0,
+    accepted_bonus_credits: 0,
+    accepted_at: null,
     created_at: now,
   });
 
@@ -1417,10 +1780,124 @@ const settleTaskCreditsTx = db.transaction((params) => {
     computeUnits,
     creditsTransferred,
     receiptHash,
+    contributionKind,
+    capabilityUpliftCredits,
+    acceptedContribution: false,
+    acceptedBonusCredits: 0,
+    acceptedAt: null,
     benchmarkAdmin: Boolean(benchmarkAdmin),
     requesterBalanceAfter: Number(Number(updatedRequester.credits).toFixed(6)),
     workerBalanceAfter: Number(Number(updatedWorker.credits).toFixed(6)),
     createdAt: now,
+  };
+});
+
+/**
+ * HATR Fase 5 (Pilastro E) — Transazione atomica SQLite idempotente per accreditare il bonus
+ * di contributo accettato dall'oracolo deterministico del richiedente (zero-sum requester -> worker).
+ */
+const acceptContributionBonusTx = db.transaction((params) => {
+  const { jobId, requesterNodeId, kind, now = Date.now() } = params;
+
+  const existing = stmtFindSettlementById.get(jobId);
+  if (!existing) {
+    const err = new Error('Settlement del job non trovato.');
+    err.code = 'SETTLEMENT_NOT_FOUND';
+    err.httpStatus = 404;
+    throw err;
+  }
+
+  if (existing.requesterNodeId !== requesterNodeId) {
+    const err = new Error('Solo il nodo richiedente originario del job puo\' attestare il contributo accettato.');
+    err.code = 'CONTRIBUTION_FORBIDDEN';
+    err.httpStatus = 403;
+    throw err;
+  }
+
+  const normalizedKind = normalizeAcceptedContributionKind(kind);
+
+  if (Boolean(existing.acceptedContribution)) {
+    const reqRow = stmtFindNodeById.get(requesterNodeId);
+    const wrkRow = stmtFindNodeById.get(existing.workerNodeId);
+    return {
+      accepted: true,
+      alreadyAccepted: true,
+      jobId,
+      requesterNodeId,
+      workerNodeId: existing.workerNodeId,
+      contributionKind: existing.contributionKind || normalizedKind,
+      bonusCreditsTransferred: 0,
+      requesterBalanceAfter: reqRow ? Number(Number(reqRow.credits).toFixed(6)) : undefined,
+      workerBalanceAfter: wrkRow ? Number(Number(wrkRow.credits).toFixed(6)) : undefined,
+      settlement: enrichSettlementRow(existing),
+    };
+  }
+
+  const requester = stmtFindNodeById.get(requesterNodeId);
+  const worker = stmtFindNodeById.get(existing.workerNodeId);
+  if (!requester || !worker) {
+    const err = new Error('Nodo richiedente o worker non trovato durante l\'accredito del bonus.');
+    err.code = 'NODE_NOT_FOUND';
+    err.httpStatus = 404;
+    throw err;
+  }
+
+  const isBenchmarkSettlement = String(existing.phase || '').startsWith('benchmark-');
+  const targetBonus = ACCEPTED_CONTRIBUTION_BONUS_BY_KIND[normalizedKind] || 0.35;
+  const availableCredits = Math.max(0, Number(requester.credits) || 0);
+  const bonusCreditsTransferred = isBenchmarkSettlement
+    ? 0
+    : Number(Math.min(targetBonus, availableCredits).toFixed(6));
+  const bonusComputeUnits = Number(bonusCreditsTransferred.toFixed(4));
+
+  if (bonusCreditsTransferred > 0) {
+    stmtDeductCredits.run({ id: requesterNodeId, amount: bonusCreditsTransferred });
+    stmtAddCredits.run({ id: existing.workerNodeId, amount: bonusCreditsTransferred });
+  }
+
+  const nextComputeUnits = Number(
+    ((Number(existing.computeUnits) || 0) + bonusComputeUnits).toFixed(4)
+  );
+  const nextCreditsTransferred = Number(
+    ((Number(existing.creditsTransferred) || 0) + bonusCreditsTransferred).toFixed(6)
+  );
+  const nextReceiptHash = computeSettlementReceiptHash({
+    jobId,
+    requesterNodeId,
+    workerNodeId: existing.workerNodeId,
+    model: existing.model,
+    computeUnits: nextComputeUnits,
+    creditsTransferred: nextCreditsTransferred,
+    createdAt: existing.createdAt,
+  });
+
+  stmtAcceptSettlement.run({
+    id: jobId,
+    compute_units: nextComputeUnits,
+    credits_transferred: nextCreditsTransferred,
+    receipt_hash: nextReceiptHash,
+    contribution_kind: normalizedKind,
+    accepted_bonus_credits: bonusCreditsTransferred,
+    accepted_at: now,
+  });
+
+  recordPeerTrustOutcome(existing.workerNodeId, 'accepted', now);
+
+  const updatedRequester = stmtFindNodeById.get(requesterNodeId);
+  const updatedWorker = stmtFindNodeById.get(existing.workerNodeId);
+  const updatedSettlement = enrichSettlementRow(stmtFindSettlementById.get(jobId));
+
+  return {
+    accepted: true,
+    alreadyAccepted: false,
+    jobId,
+    requesterNodeId,
+    workerNodeId: existing.workerNodeId,
+    contributionKind: normalizedKind,
+    bonusCreditsTransferred,
+    requesterBalanceAfter: Number(Number(updatedRequester.credits).toFixed(6)),
+    workerBalanceAfter: Number(Number(updatedWorker.credits).toFixed(6)),
+    settlement: updatedSettlement,
   };
 });
 
@@ -1598,6 +2075,19 @@ function serializeNode(row, now = Date.now()) {
   const liveGpuCount = Math.max(1, Number(liveWorker?.gpuCount || row.gpu_count || 1));
   const maxConcurrentJobs = computeWorkerMaxConcurrentJobs(liveWorker, row);
 
+  const maxParamsFast = getMaxSafeParamsForNode(row);
+  const maxParamsUsable = getMaxUsableParamsForNode(row);
+  const workerModels = liveWorker ? liveWorker.models : [];
+  const computedOffloadModels = workerModels.filter((m) => {
+    if (isFimCompletionOnlyModel(m)) return false;
+    const pb = extractModelParamB(m);
+    return pb > maxParamsFast && pb <= maxParamsUsable;
+  });
+  const offloadModels =
+    liveWorker && Array.isArray(liveWorker.offloadModels) && liveWorker.offloadModels.length > 0
+      ? liveWorker.offloadModels
+      : computedOffloadModels;
+
   return {
     nodeId: row.id,
     name: row.name,
@@ -1612,6 +2102,9 @@ function serializeNode(row, now = Date.now()) {
     measuredCpuGflops: Number(Number(row.measured_cpu_gflops || 0).toFixed(1)),
     estimatedTflops: Number(Number(row.estimated_tflops || 0).toFixed(2)),
     measuredTokPerSec: Number(Number(row.measured_tok_s || 0).toFixed(2)),
+    maxParamsFast,
+    maxParamsUsable,
+    memoryOffloadCapable: maxParamsUsable > maxParamsFast,
     tier: row.tier,
     credits: Number(Number(row.credits).toFixed(6)),
     creditsTimeForCompute: breakdown.creditsTimeForCompute,
@@ -1626,7 +2119,8 @@ function serializeNode(row, now = Date.now()) {
     trainingBackends: liveWorker && Array.isArray(liveWorker.trainingBackends) ? liveWorker.trainingBackends : [],
     trainingVramGb: liveWorker ? Number(liveWorker.trainingVramGb || 0) : 0,
     busyTraining: Boolean(liveWorker && liveWorker.busyTrainingJobId),
-    models: liveWorker ? liveWorker.models : [],
+    models: workerModels,
+    offloadModels,
     busyJobs: liveWorker ? liveWorker.busyJobs.size : 0,
     lastHeartbeat: row.last_heartbeat,
     createdAt: row.created_at,
@@ -1784,6 +2278,8 @@ function createAndArmSwarmJob(swarm, sub, selected, defaultIndex = 0) {
     workerTier: selected.row.tier,
     model: selected.matchedModel,
     phase: subtaskPhase,
+    taskCategory: swarm.taskCategory || null,
+    executionMode: swarm.executionMode || 'interactive',
     benchmarkAdmin: Boolean(swarm.benchmarkAdmin),
     e2e: isE2e,
     state: isE2e ? 'awaiting-payload' : 'running',
@@ -2029,6 +2525,8 @@ function handleSwarmSubtaskFailure(job, code, error) {
         workerTier: fallback.row.tier,
         model: fallback.matchedModel,
         phase: meta.phase,
+        taskCategory: swarm.taskCategory || null,
+        executionMode: swarm.executionMode || 'interactive',
         benchmarkAdmin: swarm.benchmarkAdmin === true,
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
@@ -2407,6 +2905,9 @@ wss.on('connection', (ws) => {
       const models = Array.isArray(msg.models)
         ? Array.from(new Set(msg.models.map((m) => String(m).trim()).filter(Boolean)))
         : [];
+      const offloadModels = Array.isArray(msg.offloadModels)
+        ? Array.from(new Set(msg.offloadModels.map((m) => String(m).trim()).filter(Boolean)))
+        : [];
       const prev = activeWorkers.get(nodeId);
       const busyJobs = prev && prev.ws === ws ? prev.busyJobs : new Set();
       const busyTrainingJobId = prev && prev.ws === ws ? prev.busyTrainingJobId || null : null;
@@ -2448,6 +2949,7 @@ wss.on('connection', (ws) => {
         isSharing: Boolean(msg.isSharing) && Boolean(nodeRow.is_sharing),
         ollamaRunning: Boolean(msg.ollamaRunning),
         models,
+        offloadModels,
         e2ePublicKey,
         workerBackend,
         gpuCount,
@@ -2545,12 +3047,16 @@ wss.on('connection', (ws) => {
         return;
       }
 
+      const taskCategory = normalizeTaskCategory(msg.taskCategory);
+      const executionMode = normalizeExecutionMode(msg.executionMode);
       const selected = selectBestWorker({
         requesterNodeId,
         requestedModel,
         excludeNodeIds: msg.excludeNodeIds,
         requireE2e: isE2e,
         modelStrategy: msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact',
+        taskCategory,
+        executionMode,
       });
 
       if (!selected) {
@@ -2580,6 +3086,8 @@ wss.on('connection', (ws) => {
         workerTier: selected.row.tier,
         model: selected.matchedModel,
         phase: typeof msg.phase === 'string' ? msg.phase : 'draft',
+        taskCategory: taskCategory || null,
+        executionMode: executionMode || 'interactive',
         benchmarkAdmin,
         e2e: isE2e,
         state: isE2e ? 'awaiting-payload' : 'running',
@@ -2814,11 +3322,21 @@ wss.on('connection', (ws) => {
             Number(requester.estimated_tflops) || MIN_NODE_TFLOPS
           );
       const modelStrategy = msg.modelStrategy === 'best-fit' ? 'best-fit' : 'exact';
+      const taskCategory = normalizeTaskCategory(msg.taskCategory);
+      const executionMode = normalizeExecutionMode(msg.executionMode);
+      const isEnsemble = msg.ensemble === true;
+      const excludeNodeIds = Array.isArray(msg.excludeNodeIds) ? msg.excludeNodeIds : [];
+      const effectiveMinWorkerSpeed =
+        isEnsemble || isLowVramTaskCategory(taskCategory)
+          ? Math.min(minWorkerSpeed, 0.5)
+          : minWorkerSpeed;
 
       const weightRank = { heavy: 3, medium: 2, light: 1 };
-      const orderedSubtasks = [...rawSubtasks].sort(
-        (a, b) => (weightRank[b?.weight] || 2) - (weightRank[a?.weight] || 2)
-      );
+      const orderedSubtasks = isEnsemble
+        ? [...rawSubtasks]
+        : [...rawSubtasks].sort(
+            (a, b) => (weightRank[b?.weight] || 2) - (weightRank[a?.weight] || 2)
+          );
 
       const selectedWorkers = selectDistinctWorkers({
         requesterNodeId,
@@ -2827,8 +3345,12 @@ wss.on('connection', (ws) => {
         autoTrimToWorkers: dynamicQueue ? true : autoTrim,
         requireE2e: isE2e,
         maxTflopsGap,
-        minWorkerSpeed,
+        minWorkerSpeed: effectiveMinWorkerSpeed,
         modelStrategy,
+        taskCategory,
+        executionMode,
+        ensemble: isEnsemble,
+        excludeNodeIds,
       });
 
       if (selectedWorkers.length === 0) {
@@ -2854,6 +3376,9 @@ wss.on('connection', (ws) => {
         taskHash,
         requestedModel,
         modelStrategy,
+        taskCategory,
+        executionMode,
+        ensemble: isEnsemble,
         language: msg.language === 'en' ? 'en' : 'it',
         allowReassign,
         maxRetriesPerSubtask: 2,
@@ -2861,7 +3386,7 @@ wss.on('connection', (ws) => {
         requesterWs: ws,
         requesterNodeId,
         benchmarkAdmin,
-        minWorkerSpeed,
+        minWorkerSpeed: effectiveMinWorkerSpeed,
         e2e: isE2e,
         jobIds: new Set(),
         subtaskMeta: new Map(),
@@ -3111,6 +3636,8 @@ wss.on('connection', (ws) => {
           workerNodeId: job.workerNodeId,
           model: typeof msg.model === 'string' && msg.model ? msg.model : job.model,
           phase: job.phase,
+          taskCategory: job.taskCategory,
+          executionMode: job.executionMode,
           durationSec,
           tokensGenerated: Number(msg.tokensGenerated) || 0,
           now: nowTs,
@@ -3180,6 +3707,98 @@ wss.on('connection', (ws) => {
             error: err instanceof Error ? err.message : 'Errore nel settlement crediti.',
           });
         }
+      }
+      return;
+    }
+
+    // 5b. Attestazione contributo accettato dall'oracolo deterministico del richiedente (HATR Pillar E)
+    if (msg.type === 'contribution-accepted') {
+      const ackId = typeof msg.ackId === 'string' ? msg.ackId.trim() : '';
+      const jobId = typeof msg.jobId === 'string' ? msg.jobId.trim() : '';
+      const requesterNodeId =
+        typeof msg.requesterNodeId === 'string' ? msg.requesterNodeId.trim() : '';
+      const kind = typeof msg.kind === 'string' ? msg.kind.trim() : 'oracle_verified_patch';
+
+      if (!jobId || !requesterNodeId) {
+        sendWsJson(ws, {
+          type: 'contribution-accepted-error',
+          ...(ackId ? { ackId } : {}),
+          jobId,
+          code: 'INVALID_REQUEST',
+          error: 'Parametri contribution-accepted mancanti (jobId, requesterNodeId).',
+        });
+        return;
+      }
+
+      const requester = stmtFindNodeById.get(requesterNodeId);
+      if (!requester) {
+        sendWsJson(ws, {
+          type: 'contribution-accepted-error',
+          ...(ackId ? { ackId } : {}),
+          jobId,
+          code: 'NODE_NOT_REGISTERED',
+          error: 'Nodo richiedente non registrato.',
+        });
+        return;
+      }
+
+      const token =
+        typeof msg.authToken === 'string' ? msg.authToken.trim() : wsAuthTokens.get(ws);
+      if (!verifyNodeAuth(requester, token)) {
+        sendWsJson(ws, {
+          type: 'contribution-accepted-error',
+          ...(ackId ? { ackId } : {}),
+          jobId,
+          code: 'UNAUTHORIZED',
+          error: 'Identita\' nodo richiedente non autorizzata.',
+        });
+        return;
+      }
+
+      if (!checkRateLimit(requesterNodeId)) {
+        sendWsJson(ws, {
+          type: 'contribution-accepted-error',
+          ...(ackId ? { ackId } : {}),
+          jobId,
+          code: 'RATE_LIMITED',
+          error: 'Limite richieste al minuto superato.',
+        });
+        return;
+      }
+
+      try {
+        const result = acceptContributionBonusTx({
+          jobId,
+          requesterNodeId,
+          kind,
+          now: Date.now(),
+        });
+        sendWsJson(ws, {
+          type: 'contribution-accepted-ack',
+          ...(ackId ? { ackId } : {}),
+          ...result,
+        });
+        if (!result.alreadyAccepted && result.bonusCreditsTransferred > 0) {
+          const liveWinner = activeWorkers.get(result.workerNodeId);
+          if (liveWinner?.ws) {
+            sendWsJson(liveWinner.ws, {
+              type: 'worker-contribution-accepted',
+              jobId,
+              contributionKind: result.contributionKind,
+              bonusCreditsTransferred: result.bonusCreditsTransferred,
+              workerBalanceAfter: result.workerBalanceAfter,
+            });
+          }
+          broadcastNetworkUpdate('task-settled');
+        }
+      } catch (err) {
+        sendWsJson(ws, {
+          type: 'contribution-accepted-error',
+          ...(ackId ? { ackId } : {}),
+          jobId,
+          code: err?.code || 'ACCEPT_CONTRIBUTION_ERROR',
+          error: err instanceof Error ? err.message : 'Errore nell\'attestazione del contributo.',
+        });
       }
       return;
     }
@@ -3618,6 +4237,8 @@ app.post('/register', (req, res) => {
       gpuCount,
       workerBackend,
       measuredCpuGflops,
+      maxParamsFast: requestedMaxFast,
+      maxParamsUsable: requestedMaxUsable,
       publicKey,
       authTimestamp,
       signature,
@@ -3718,6 +4339,16 @@ app.post('/register', (req, res) => {
         nextGpuName,
         parsedVram
       );
+      const hwMaxFast = computeHardwareMaxFastParams(parsedVram, parsedRam, nextEstimatedTflops);
+      const hwMaxUsable = computeHardwareMaxUsableParams(parsedVram, parsedRam, nextEstimatedTflops);
+      const resolvedMaxFast =
+        Number.isFinite(Number(requestedMaxFast)) && Number(requestedMaxFast) > 0
+          ? Math.min(hwMaxFast, Math.max(4.2, Number(requestedMaxFast)))
+          : hwMaxFast;
+      const resolvedMaxUsable =
+        Number.isFinite(Number(requestedMaxUsable)) && Number(requestedMaxUsable) > 0
+          ? Math.min(hwMaxUsable, Math.max(resolvedMaxFast, Number(requestedMaxUsable)))
+          : Math.max(resolvedMaxFast, hwMaxUsable);
 
       stmtUpdateNodeSpecs.run({
         id: existing.id,
@@ -3731,11 +4362,15 @@ app.post('/register', (req, res) => {
         worker_backend: rawRegBackend ? parsedBackend : existing.worker_backend || 'ollama',
         measured_cpu_gflops: nextCpuGflops,
         estimated_tflops: nextEstimatedTflops,
+        max_params_fast: resolvedMaxFast,
+        max_params_usable: resolvedMaxUsable,
         tier,
         last_heartbeat: now,
       });
 
       const updated = stmtFindNodeById.get(existing.id);
+      const updatedMaxFast = getMaxSafeParamsForNode(updated);
+      const updatedMaxUsable = getMaxUsableParamsForNode(updated);
       broadcastNetworkUpdate('node-updated');
 
       return res.json({
@@ -3747,6 +4382,9 @@ app.post('/register', (req, res) => {
         credits: Number(Number(updated.credits).toFixed(6)),
         measuredCpuGflops: updated.measured_cpu_gflops,
         estimatedTflops: updated.estimated_tflops,
+        maxParamsFast: updatedMaxFast,
+        maxParamsUsable: updatedMaxUsable,
+        memoryOffloadCapable: updatedMaxUsable > updatedMaxFast,
         isSharing: Boolean(updated.is_sharing),
         verifiedIdentity: Boolean(updated.public_key),
         ...(issuedAuthToken ? { authToken: issuedAuthToken } : {}),
@@ -3790,6 +4428,16 @@ app.post('/register', (req, res) => {
       gpuName ? String(gpuName) : null,
       parsedVram
     );
+    const hwMaxFast = computeHardwareMaxFastParams(parsedVram, parsedRam, estimatedTflops);
+    const hwMaxUsable = computeHardwareMaxUsableParams(parsedVram, parsedRam, estimatedTflops);
+    const resolvedMaxFast =
+      Number.isFinite(Number(requestedMaxFast)) && Number(requestedMaxFast) > 0
+        ? Math.min(hwMaxFast, Math.max(4.2, Number(requestedMaxFast)))
+        : hwMaxFast;
+    const resolvedMaxUsable =
+      Number.isFinite(Number(requestedMaxUsable)) && Number(requestedMaxUsable) > 0
+        ? Math.min(hwMaxUsable, Math.max(resolvedMaxFast, Number(requestedMaxUsable)))
+        : Math.max(resolvedMaxFast, hwMaxUsable);
 
     stmtInsertNode.run({
       id: newNodeId,
@@ -3803,6 +4451,8 @@ app.post('/register', (req, res) => {
       worker_backend: parsedBackend,
       measured_cpu_gflops: parsedCpuGflops,
       estimated_tflops: estimatedTflops,
+      max_params_fast: resolvedMaxFast,
+      max_params_usable: resolvedMaxUsable,
       tier,
       credits: WELCOME_BONUS_CREDITS,
       is_sharing: 0,
@@ -3824,6 +4474,9 @@ app.post('/register', (req, res) => {
       credits: WELCOME_BONUS_CREDITS,
       measuredCpuGflops: parsedCpuGflops,
       estimatedTflops,
+      maxParamsFast: resolvedMaxFast,
+      maxParamsUsable: resolvedMaxUsable,
+      memoryOffloadCapable: resolvedMaxUsable > resolvedMaxFast,
       isSharing: false,
       verifiedIdentity: Boolean(storedPublicKey),
       ...(issuedAuthToken ? { authToken: issuedAuthToken } : {}),
@@ -4011,6 +4664,85 @@ app.get('/network/workers', (_req, res) => {
   } catch (err) {
     console.error('[GET /network/workers] Errore:', err);
     return res.status(500).json({ error: 'Errore interno nel recupero worker.' });
+  }
+});
+
+/**
+ * POST /settlements/accept
+ * Attesta un contributo accettato dall'oracolo deterministico del richiedente (HATR Pillar E)
+ * accreditando atomicamente il bonus zero-sum al worker vincitore in modo idempotente.
+ */
+app.post('/settlements/accept', (req, res) => {
+  try {
+    const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId.trim() : '';
+    const requesterNodeId =
+      typeof req.body?.requesterNodeId === 'string' ? req.body.requesterNodeId.trim() : '';
+    const kind =
+      typeof req.body?.kind === 'string' ? req.body.kind.trim() : 'oracle_verified_patch';
+    const authToken =
+      typeof req.body?.authToken === 'string'
+        ? req.body.authToken.trim()
+        : typeof req.headers['x-synd-auth-token'] === 'string'
+          ? req.headers['x-synd-auth-token'].trim()
+          : '';
+
+    if (!jobId || !requesterNodeId) {
+      return res.status(400).json({
+        code: 'INVALID_REQUEST',
+        error: 'Parametri mancanti: jobId e requesterNodeId sono obbligatori.',
+      });
+    }
+
+    const requester = stmtFindNodeById.get(requesterNodeId);
+    if (!requester) {
+      return res.status(404).json({
+        code: 'NODE_NOT_REGISTERED',
+        error: 'Nodo richiedente non registrato.',
+      });
+    }
+
+    if (!verifyNodeAuth(requester, authToken)) {
+      return res.status(401).json({
+        code: 'UNAUTHORIZED',
+        error: 'Identita\' nodo richiedente non autorizzata.',
+      });
+    }
+
+    if (!checkRateLimit(requesterNodeId)) {
+      return res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: 'Limite richieste al minuto superato.',
+      });
+    }
+
+    const result = acceptContributionBonusTx({
+      jobId,
+      requesterNodeId,
+      kind,
+      now: Date.now(),
+    });
+
+    if (!result.alreadyAccepted && result.bonusCreditsTransferred > 0) {
+      const liveWinner = activeWorkers.get(result.workerNodeId);
+      if (liveWinner?.ws) {
+        sendWsJson(liveWinner.ws, {
+          type: 'worker-contribution-accepted',
+          jobId,
+          contributionKind: result.contributionKind,
+          bonusCreditsTransferred: result.bonusCreditsTransferred,
+          workerBalanceAfter: result.workerBalanceAfter,
+        });
+      }
+      broadcastNetworkUpdate('task-settled');
+    }
+
+    return res.json(result);
+  } catch (err) {
+    const status = Number(err?.httpStatus) || 500;
+    return res.status(status).json({
+      code: err?.code || 'ACCEPT_CONTRIBUTION_ERROR',
+      error: err instanceof Error ? err.message : 'Errore interno nell\'accredito contributo.',
+    });
   }
 });
 

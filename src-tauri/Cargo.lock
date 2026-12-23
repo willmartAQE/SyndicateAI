@@ -3451,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "synd-ai"
-version = "0.1.62"
+version = "0.1.63"
 dependencies = [
  "futures-util",
  "reqwest 0.12.28",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "syndicate-core"
-version = "0.1.62"
+version = "0.1.63"
 dependencies = [
  "futures-util",
  "reqwest 0.12.28",

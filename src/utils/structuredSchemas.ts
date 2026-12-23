@@ -12,6 +12,10 @@ export const AGENT_PLAN_JSON_SCHEMA: Record<string, unknown> = {
           path: { type: 'string' },
           action: { type: 'string', enum: ['create', 'modify', 'delete', 'reference'] },
           summary: { type: 'string' },
+          dependsOn: {
+            type: 'array',
+            items: { type: 'string' },
+          },
         },
         required: ['path', 'action', 'summary'],
       },

@@ -551,10 +551,17 @@ export function parseAgentPlanResponse(
               : act.includes('delete') || act.includes('remove')
                 ? 'delete'
                 : 'modify';
+          const cleanPath = String(f.path).trim().replace(/^\.\//, '');
+          const rawDeps = Array.isArray((f as { dependsOn?: unknown }).dependsOn)
+            ? ((f as { dependsOn: unknown[] }).dependsOn)
+                .map((d) => String(d || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+                .filter((d) => Boolean(d) && d !== cleanPath && isValidAgentPlanPath(d))
+            : [];
           return {
-            path: String(f.path).trim().replace(/^\.\//, ''),
+            path: cleanPath,
             action,
             summary: typeof f.summary === 'string' ? f.summary.trim() : '',
+            ...(rawDeps.length > 0 ? { dependsOn: Array.from(new Set(rawDeps)) } : {}),
           };
         });
 
@@ -607,16 +614,25 @@ export function parseAgentPlanResponse(
         files: deduplicatePlannedFiles(
           parsed.files
             .filter((f) => typeof f.path === 'string' && isValidAgentPlanPath(f.path))
-            .map((f) => ({
-              path: String(f.path).trim().replace(/^\.\//, ''),
-              action:
-                String(f.action || '').toLowerCase().includes('create')
-                  ? 'create'
-                  : String(f.action || '').toLowerCase().includes('delete')
-                    ? 'delete'
-                    : 'modify',
-              summary: typeof f.summary === 'string' ? f.summary.trim() : '',
-            }))
+            .map((f) => {
+              const cleanPath = String(f.path).trim().replace(/^\.\//, '');
+              const rawDeps = Array.isArray((f as { dependsOn?: unknown }).dependsOn)
+                ? ((f as { dependsOn: unknown[] }).dependsOn)
+                    .map((d) => String(d || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+                    .filter((d) => Boolean(d) && d !== cleanPath && isValidAgentPlanPath(d))
+                : [];
+              return {
+                path: cleanPath,
+                action:
+                  String(f.action || '').toLowerCase().includes('create')
+                    ? 'create'
+                    : String(f.action || '').toLowerCase().includes('delete')
+                      ? 'delete'
+                      : 'modify',
+                summary: typeof f.summary === 'string' ? f.summary.trim() : '',
+                ...(rawDeps.length > 0 ? { dependsOn: Array.from(new Set(rawDeps)) } : {}),
+              };
+            })
         ),
         commands: Array.isArray(parsed.commands)
           ? sanitizeAgentCommands(parsed.commands.map((c) => String(c || '')))

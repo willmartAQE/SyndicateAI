@@ -1,3 +1,6 @@
+import type { AcceptedContributionKind } from '../utils/incentives';
+import type { ExecutionLatencyMode } from '../utils/nodeCapability';
+import type { TaskCategory } from '../utils/preRouter';
 import {
   ActiveNetworkJob,
   Language,
@@ -87,6 +90,9 @@ export interface WorkerCapabilities {
   allowRemoteTraining?: boolean;
   localTrainingActive?: boolean;
   models: string[];
+  offloadModels?: string[];
+  maxParamsFast?: number;
+  maxParamsUsable?: number;
 }
 
 export interface NetworkSnapshotHandlers {
@@ -106,6 +112,26 @@ export interface NetworkSnapshotHandlers {
   onRequesterJobEnded?: (jobId: string) => void;
   onWorkerJobsCountChange?: (activeCount: number) => void;
   onWorkerJobSettled?: (settlement?: { creditsEarned?: number }) => void;
+}
+
+export interface ReportAcceptedContributionOptions {
+  jobId: string;
+  requesterNodeId: string;
+  authToken?: string | null;
+  kind: AcceptedContributionKind;
+}
+
+export interface AcceptedContributionAck {
+  accepted: boolean;
+  alreadyAccepted: boolean;
+  jobId: string;
+  requesterNodeId: string;
+  workerNodeId: string;
+  contributionKind: AcceptedContributionKind | string;
+  bonusCreditsTransferred: number;
+  requesterBalanceAfter?: number;
+  workerBalanceAfter?: number;
+  settlement?: TaskSettlement;
 }
 
 export interface RemoteTaskAssignedInfo {
@@ -196,6 +222,8 @@ export interface DispatchRemoteTaskOptions {
   phase: 'draft' | 'audit' | 'refine' | 'synthesize';
   excludeNodeIds?: string[];
   modelStrategy?: 'exact' | 'best-fit';
+  taskCategory?: TaskCategory;
+  executionMode?: ExecutionLatencyMode;
   emitStream: boolean;
   images?: string[];
   onAssigned?: (info: RemoteTaskAssignedInfo) => void;
@@ -286,6 +314,10 @@ export interface DispatchSwarmTaskOptions {
   maxTflopsGap?: number;
   farmerSpeed?: number;
   modelStrategy?: 'exact' | 'best-fit';
+  taskCategory?: TaskCategory;
+  executionMode?: ExecutionLatencyMode;
+  ensemble?: boolean;
+  excludeNodeIds?: string[];
   dynamicQueue?: boolean;
   subtasks: SwarmSubtaskInput[];
   onAssigned?: (assignments: SwarmAssignmentInfo[]) => void;
@@ -588,6 +620,7 @@ class SyndNetworkClient {
     this.capabilities = {
       ...next,
       models: Array.from(new Set(next.models.filter(Boolean))),
+      offloadModels: Array.from(new Set((next.offloadModels || []).filter(Boolean))),
     };
     void this.ensureWorkerE2eAndHello();
   }
@@ -636,6 +669,15 @@ class SyndNetworkClient {
         !this.capabilities.localTrainingActive && this.capabilities.ollamaRunning
       ),
       models: this.capabilities.models,
+      ...(this.capabilities.offloadModels && this.capabilities.offloadModels.length > 0
+        ? { offloadModels: this.capabilities.offloadModels }
+        : {}),
+      ...(typeof this.capabilities.maxParamsFast === 'number'
+        ? { maxParamsFast: this.capabilities.maxParamsFast }
+        : {}),
+      ...(typeof this.capabilities.maxParamsUsable === 'number'
+        ? { maxParamsUsable: this.capabilities.maxParamsUsable }
+        : {}),
       workerBackend: this.capabilities.workerBackend ?? 'ollama',
       gpuCount: this.capabilities.gpuCount ?? 1,
       maxConcurrentJobs: this.capabilities.maxConcurrentJobs,
@@ -781,6 +823,61 @@ class SyndNetworkClient {
     }
   }
 
+  /**
+   * HATR Fase 5 (Pilastro E) — Notifica al coordinatore che un contributo remoto
+   * (es. candidato vincente dell'Ensemble MoA o patch verificata dall'oracolo deterministico)
+   * è stato accettato, trasferendo il bonus zero-sum in modo idempotente per `jobId`.
+   */
+  async reportAcceptedContribution(
+    options: ReportAcceptedContributionOptions
+  ): Promise<AcceptedContributionAck | null> {
+    const jobId = options.jobId?.trim();
+    const requesterNodeId = options.requesterNodeId?.trim();
+    if (!jobId || !requesterNodeId) return null;
+
+    const resolvedToken = options.authToken ?? this.capabilities.authToken ?? undefined;
+    const baseUrl = (this.serverUrl || DEFAULT_COORDINATOR_URL).replace(/\/+$/, '');
+
+    if (typeof fetch === 'function' && baseUrl) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+      try {
+        const resp = await fetch(`${baseUrl}/settlements/accept`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(resolvedToken ? { 'x-synd-auth-token': resolvedToken } : {}),
+          },
+          body: JSON.stringify({
+            jobId,
+            requesterNodeId,
+            authToken: resolvedToken,
+            kind: options.kind,
+          }),
+          signal: controller?.signal,
+        });
+        if (resp.ok) {
+          return (await resp.json()) as AcceptedContributionAck;
+        }
+      } catch {
+        // Fallback best-effort via WebSocket qui sotto
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    }
+
+    if (this.ws && isSocketOpen(this.ws)) {
+      this.sendJson({
+        type: 'contribution-accepted',
+        jobId,
+        requesterNodeId,
+        authToken: resolvedToken,
+        kind: options.kind,
+      });
+    }
+    return null;
+  }
+
   async dispatchRemoteTask(
     options: DispatchRemoteTaskOptions
   ): Promise<RemoteTaskResult> {
@@ -856,6 +953,8 @@ class SyndNetworkClient {
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
               ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
+              ...(options.taskCategory ? { taskCategory: options.taskCategory } : {}),
+              ...(options.executionMode ? { executionMode: options.executionMode } : {}),
               e2e: true,
               requesterE2ePublicKey: e2eKeyPair.publicKeyB64,
             }
@@ -875,6 +974,8 @@ class SyndNetworkClient {
               phase: options.phase,
               excludeNodeIds: options.excludeNodeIds || [],
               ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
+              ...(options.taskCategory ? { taskCategory: options.taskCategory } : {}),
+              ...(options.executionMode ? { executionMode: options.executionMode } : {}),
               ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
             }
       );
@@ -982,6 +1083,12 @@ class SyndNetworkClient {
           ? { farmerSpeed: options.farmerSpeed }
           : {}),
         ...(options.modelStrategy ? { modelStrategy: options.modelStrategy } : {}),
+        ...(options.taskCategory ? { taskCategory: options.taskCategory } : {}),
+        ...(options.executionMode ? { executionMode: options.executionMode } : {}),
+        ...(options.ensemble ? { ensemble: true } : {}),
+        ...(options.excludeNodeIds && options.excludeNodeIds.length > 0
+          ? { excludeNodeIds: options.excludeNodeIds }
+          : {}),
         ...(options.dynamicQueue ? { dynamicQueue: true } : {}),
         ...(useE2e ? { e2e: true } : {}),
         subtasks: wireSubtasks,
@@ -1054,6 +1161,14 @@ class SyndNetworkClient {
 
     if (type === 'task-complete') {
       void this.handleTaskComplete(msg);
+      return;
+    }
+
+    if (type === 'worker-contribution-accepted') {
+      const bonus = Number(msg.bonusCreditsTransferred) || 0;
+      if (bonus > 0) {
+        this.handlers?.onWorkerJobSettled?.({ creditsEarned: bonus });
+      }
       return;
     }
 

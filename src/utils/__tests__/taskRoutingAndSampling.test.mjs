@@ -94,6 +94,45 @@ test('selects balanced reasoning sampling profile for read-only analysis tasks',
   assert.equal(analysisRoute.samplingProfile.repeatLastN, 192);
 });
 
+test('classifies specialized low-VRAM roles (lint, test_gen, embedding) without misclassifying bug fixes or HTML media', () => {
+  const lintRoute = evaluatePromptRoute({
+    prompt: 'Esegui npm run lint su src/utils/parser.ts e riporta eventuali errori o warning',
+    mode: 'agent',
+  });
+  assert.equal(lintRoute.taskCategory, 'lint');
+  assert.equal(lintRoute.samplingProfile.temperature, 0.05);
+  assert.equal(lintRoute.preferredModelTier, 'fast_local');
+
+  const testGenRoute = evaluatePromptRoute({
+    prompt: 'Scrivi 3 test unitari per la funzione parseCsv in src/parser.ts',
+    mode: 'agent',
+  });
+  assert.equal(testGenRoute.taskCategory, 'test_gen');
+  assert.equal(testGenRoute.samplingProfile.temperature, 0.15);
+  assert.equal(testGenRoute.preferredModelTier, 'fast_local');
+
+  const embeddingRoute = evaluatePromptRoute({
+    prompt: 'Dividi il codice in chunk e calcola gli embedding locali per il RAG',
+    mode: 'agent',
+  });
+  assert.equal(embeddingRoute.taskCategory, 'embedding');
+  assert.equal(embeddingRoute.samplingProfile.temperature, 0.1);
+  assert.equal(embeddingRoute.preferredModelTier, 'fast_local');
+
+  // Guardie anti-falso-positivo: un bug-fix che cita i test o una pagina HTML con video restano 'coding'
+  const bugFixRoute = evaluatePromptRoute({
+    prompt: 'Correggi la build rossa in src/format.ts e fai passare i test',
+    mode: 'agent',
+  });
+  assert.equal(bugFixRoute.taskCategory, 'coding');
+
+  const htmlVideoRoute = evaluatePromptRoute({
+    prompt: 'Create an index.html page to embed a YouTube video player with CSS',
+    mode: 'agent',
+  });
+  assert.equal(htmlVideoRoute.taskCategory, 'coding');
+});
+
 test('recommends a stronger available model per task category when gain is significant', () => {
   const bookAdvice = recommendBestAvailableModelForTask({
     taskCategory: 'book_document',

@@ -4,6 +4,23 @@ import {
   NodeTier,
   OllamaModel,
 } from '../types';
+import {
+  MIN_AGENTIC_OFFLOAD_TOK_PER_SEC,
+  buildCapabilityEnvelope,
+  estimateOffloadSpeedFactor,
+  estimateSpilledLayerFraction,
+  extractExplicitParamBillions,
+  extractModelParamBillions,
+  getEffectiveWorkerSpeed,
+  isCompactVramModel,
+  type CapabilityEnvelope,
+  type ExecutionLatencyMode,
+} from './nodeCapability';
+import {
+  defaultModelsForRole,
+  isLowVramTaskCategory,
+  workerSupportsTaskCategory,
+} from './nodeRoles';
 import type { TaskCategory } from './preRouter';
 
 export interface ModelAvailabilityOption {
@@ -29,12 +46,6 @@ export interface ModelLabelFormatters {
   localBadge: string;
   remoteShort: string;
   remoteLabel: string;
-}
-
-function extractExplicitParamBillions(modelName: string): number | null {
-  const lower = modelName.trim().toLowerCase();
-  const match = lower.match(/(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:$|[^a-z0-9])/);
-  return match ? Number(match[1]) || null : null;
 }
 
 function normalizeModelFamilyKey(modelName: string): string {
@@ -181,17 +192,6 @@ export function formatModelOptionLabel(
   return `${option.name} (${labels.nodesCount(option.remoteNodeCount)}: ${labels.remoteLabel})`;
 }
 
-/**
- * Ritorna true se il modello entra comodamente in VRAM ridotta (~2-3.5 GB: <=4B oppure Q3_K_M / Q2_K).
- */
-export function isCompactVramModel(modelName: string): boolean {
-  const lower = modelName.trim().toLowerCase();
-  if (!lower) return false;
-  if (/(q2_k|q3_k_s|q3_k_m)/.test(lower)) return true;
-  if (/(:1b|1\.5b|:2b|:3b|:4b)/.test(lower)) return true;
-  return false;
-}
-
 const COMPACT_SWARM_PRIORITY = [
   'qwen2.5-coder:3b',
   'qwen3.5:4b',
@@ -206,28 +206,6 @@ const COMPACT_SWARM_PRIORITY = [
 export function isFimCompletionOnlyModel(modelName: string): boolean {
   const lower = modelName.trim().toLowerCase();
   return /\b(?:starcoder2?|santacoder|codegeex)\b/.test(lower) && !/(?:instruct|chat)/.test(lower);
-}
-
-/**
- * Velocità effettiva del nodo (tok/s misurati reali se presenti, altrimenti stima proporzionale ai TFLOPS).
- */
-export function getEffectiveWorkerSpeed(worker: LeaderboardEntry): number {
-  if (worker.measuredTokPerSec && worker.measuredTokPerSec > 0) {
-    return worker.measuredTokPerSec;
-  }
-  return Math.max(0.5, (worker.estimatedTflops || 0) * 6);
-}
-
-/**
- * Estrae i miliardi di parametri (es. 7b -> 7, 3.5:4b -> 4) dal nome modello.
- */
-export function extractModelParamBillions(modelName: string): number {
-  const lower = modelName.trim().toLowerCase();
-  const explicit = extractExplicitParamBillions(lower);
-  if (explicit !== null) return explicit;
-  if (lower.includes('coder-v2') && lower.includes('lite')) return 16;
-  if (lower.includes('codestral')) return 22;
-  return 7;
 }
 
 function scoreCodingFamily(modelName: string): number {
@@ -254,9 +232,48 @@ function scoreCodingFamily(modelName: string): number {
   return score;
 }
 
+/** Riconosce i modelli ultra-leggeri (~entro 3B) adatti ai ruoli a bassa VRAM (§3.5). */
+const ULTRA_LIGHT_MODEL_RE =
+  /(?:^|[:\-_/])(?:1b|1\.5b|2b|3b|135m|360m|mini|nano)(?:$|[^a-z0-9])/i;
+
+/**
+ * Scoring per i ruoli a bassa VRAM (HATR §3.5): premia i modelli che un Tier C esegue **bene**
+ * (tiny instruct/coder) invece di spingere verso modelli pesanti che il nodo non regge.
+ */
+function scoreLowVramRoleModel(
+  modelName: string,
+  category: 'lint' | 'test_gen' | 'embedding'
+): number {
+  const lower = modelName.trim().toLowerCase();
+  const explicitB = extractModelParamBillions(lower);
+  const isRoleDefault = defaultModelsForRole(category).some((d) =>
+    modelNameMatches(lower, d)
+  );
+  const isUltraLight = isRoleDefault || ULTRA_LIGHT_MODEL_RE.test(lower) || explicitB <= 3.5;
+  if (!isUltraLight) return 20;
+  const coderFamily = /qwen2\.5-coder|qwen3-coder|deepseek-coder|codestral/.test(lower);
+  const instructFamily = /qwen2\.5|qwen3|phi3|smollm|gemma|llama|mistral/.test(lower);
+  const base =
+    category === 'test_gen'
+      ? coderFamily
+        ? 95
+        : 82
+      : category === 'lint'
+        ? instructFamily
+          ? 92
+          : 74
+        : instructFamily || coderFamily
+          ? 88
+          : 70;
+  return isRoleDefault ? base + 8 : base;
+}
+
 export function scoreModelForTask(modelName: string, taskCategory: TaskCategory): number {
   if (taskCategory === 'coding') {
     return scoreCodingFamily(modelName);
+  }
+  if (taskCategory === 'lint' || taskCategory === 'test_gen' || taskCategory === 'embedding') {
+    return scoreLowVramRoleModel(modelName, taskCategory);
   }
   const lower = modelName.trim().toLowerCase();
   if (isFimCompletionOnlyModel(lower)) {
@@ -303,28 +320,52 @@ export function scoreModelForTask(modelName: string, taskCategory: TaskCategory)
   return score;
 }
 
-function resolveMaxSafeParams(gpuVramGb: number, ramGb: number): number {
-  let maxSafeParams =
-    gpuVramGb >= 64
-      ? 74
-      : gpuVramGb >= 40
-        ? 36
-        : gpuVramGb >= 20
-          ? 34
-          : gpuVramGb >= 12
-            ? 16
-            : gpuVramGb >= 6.5
-              ? 8.5
-              : gpuVramGb >= 3.5
-                ? 4.5
-                : 4.2;
-
-  if (ramGb >= 32 && (gpuVramGb >= 6 || gpuVramGb === 0)) {
-    maxSafeParams = Math.max(maxSafeParams, 16);
-  } else if (ramGb >= 16 && (gpuVramGb >= 4 || gpuVramGb === 0)) {
-    maxSafeParams = Math.max(maxSafeParams, 8.5);
+function fitsExecutionEnvelope(params: {
+  paramB: number;
+  envelope: CapabilityEnvelope;
+  executionMode: ExecutionLatencyMode;
+  lowVramRole: boolean;
+  measuredTokPerSec?: number;
+}): boolean {
+  const { paramB, envelope, executionMode, lowVramRole, measuredTokPerSec } = params;
+  if (paramB <= envelope.maxParamsFast) return true;
+  if (executionMode !== 'agentic' || lowVramRole) return false;
+  if (paramB > envelope.maxParamsUsable) return false;
+  if (measuredTokPerSec !== undefined && measuredTokPerSec > 0) {
+    const spill = estimateSpilledLayerFraction(paramB, envelope);
+    const estOffloadSpeed = measuredTokPerSec * estimateOffloadSpeedFactor(spill);
+    if (estOffloadSpeed < MIN_AGENTIC_OFFLOAD_TOK_PER_SEC) {
+      return false;
+    }
   }
-  return maxSafeParams;
+  return true;
+}
+
+/**
+ * Separa i modelli installati sul nodo in `fastModels` (tutta VRAM) e `offloadModels`
+ * (eseguibili con offload parziale VRAM+RAM su task agentici, HATR Pillar B §3.2).
+ */
+export function partitionFastAndOffloadModels(params: {
+  installedModels: string[];
+  gpuVramGb?: number;
+  ramGb?: number;
+}): { fastModels: string[]; offloadModels: string[] } {
+  const { installedModels, gpuVramGb = 0, ramGb = 0 } = params;
+  const envelope = buildCapabilityEnvelope({ gpuVramGb, ramGb });
+  const unique = Array.from(
+    new Set(installedModels.map((m) => m.trim()).filter(Boolean))
+  ).filter((m) => !isFimCompletionOnlyModel(m));
+  const fastModels: string[] = [];
+  const offloadModels: string[] = [];
+  for (const model of unique) {
+    const paramB = extractModelParamBillions(model);
+    if (paramB <= envelope.maxParamsFast) {
+      fastModels.push(model);
+    } else if (paramB <= envelope.maxParamsUsable) {
+      offloadModels.push(model);
+    }
+  }
+  return { fastModels, offloadModels };
 }
 
 /**
@@ -339,6 +380,8 @@ export function recommendBestAvailableModelForTask(params: {
   gpuVramGb?: number;
   ramGb?: number;
   allowRemote?: boolean;
+  executionMode?: ExecutionLatencyMode;
+  measuredTokPerSec?: number;
 }): {
   recommendedModel: string | null;
   source: 'local' | 'network' | null;
@@ -352,6 +395,8 @@ export function recommendBestAvailableModelForTask(params: {
     gpuVramGb = 0,
     ramGb = 0,
     allowRemote = false,
+    executionMode = 'interactive',
+    measuredTokPerSec,
   } = params;
 
   const localPool = Array.from(
@@ -363,8 +408,17 @@ export function recommendBestAvailableModelForTask(params: {
       )
     : [];
 
-  const maxSafeParams = resolveMaxSafeParams(gpuVramGb, ramGb);
-  const localSafe = localPool.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
+  const envelope = buildCapabilityEnvelope({ gpuVramGb, ramGb, measuredTokPerSec });
+  const lowVramRole = isLowVramTaskCategory(taskCategory);
+  const localSafe = localPool.filter((m) =>
+    fitsExecutionEnvelope({
+      paramB: extractModelParamBillions(m),
+      envelope,
+      executionMode,
+      lowVramRole,
+      measuredTokPerSec,
+    })
+  );
   const effectiveLocal = localSafe.length > 0 ? localSafe : localPool;
 
   const candidates: Array<{ model: string; source: 'local' | 'network'; score: number; paramsB: number }> = [
@@ -424,6 +478,8 @@ export function resolveBestFitModelForHardware(params: {
   ramGb?: number;
   preferredModel?: string;
   taskCategory?: TaskCategory;
+  executionMode?: ExecutionLatencyMode;
+  measuredTokPerSec?: number;
 }): string | null {
   const {
     installedModels,
@@ -431,11 +487,14 @@ export function resolveBestFitModelForHardware(params: {
     ramGb = 0,
     preferredModel,
     taskCategory = 'coding',
+    executionMode = 'interactive',
+    measuredTokPerSec,
   } = params;
   const unique = Array.from(new Set(installedModels.map((m) => m.trim()).filter(Boolean)));
   if (unique.length === 0) return null;
 
-  const maxSafeParams = resolveMaxSafeParams(gpuVramGb, ramGb);
+  const envelope = buildCapabilityEnvelope({ gpuVramGb, ramGb, measuredTokPerSec });
+  const lowVramRole = isLowVramTaskCategory(taskCategory);
 
   const usable =
     preferredModel && isFimCompletionOnlyModel(preferredModel)
@@ -445,12 +504,30 @@ export function resolveBestFitModelForHardware(params: {
 
   if (preferredModel) {
     const exact = candidatePool.find((m) => modelNameMatches(m, preferredModel));
-    if (exact && extractModelParamBillions(exact) <= maxSafeParams) {
+    if (
+      exact &&
+      fitsExecutionEnvelope({
+        paramB: extractModelParamBillions(exact),
+        envelope,
+        executionMode,
+        lowVramRole,
+        measuredTokPerSec,
+      }) &&
+      (!lowVramRole || extractModelParamBillions(exact) <= 3.8)
+    ) {
       return exact;
     }
   }
 
-  const fitsSafe = candidatePool.filter((m) => extractModelParamBillions(m) <= maxSafeParams);
+  const fitsSafe = candidatePool.filter((m) =>
+    fitsExecutionEnvelope({
+      paramB: extractModelParamBillions(m),
+      envelope,
+      executionMode,
+      lowVramRole,
+      measuredTokPerSec,
+    })
+  );
   const pool = fitsSafe.length > 0 ? fitsSafe : candidatePool;
 
   return (
@@ -460,33 +537,53 @@ export function resolveBestFitModelForHardware(params: {
       if (famDiff !== 0) return famDiff;
       const pa = extractModelParamBillions(a);
       const pb = extractModelParamBillions(b);
+      if (lowVramRole) return pa - pb;
       return fitsSafe.length > 0 ? pb - pa : pa - pb;
     })[0] || null
   );
 }
 
 /**
- * Filtra i worker più veloci entro un divario massimo di velocità reale (tok/s o TFLOPS),
- * evitando che nodi CPU-only estremamente lenti rallentino uno Swarm o forzino un downgrade del modello.
+ * Ordina i worker per capacità (velocità effettiva reale, poi tier) SENZA espellerli.
+ *
+ * Pillar A (HATR, Fase 1): la versione precedente *rimuoveva* ogni Tier C appena esisteva un
+ * Tier B+ e scartava i nodi più lenti di `topSpeed/8`, uccidendo la partecipazione dei tier
+ * deboli. Ora i Tier C restano eleggibili e in coda: vengono scelti solo quando sono la scelta
+ * migliore disponibile o quando servono a parallelizzare un task decomponibile sulla rete.
  */
 export function filterFastSwarmWorkers(
   workers: LeaderboardEntry[],
-  maxSpeedGap = 8
+  taskCategory?: TaskCategory
 ): LeaderboardEntry[] {
   if (workers.length === 0) return [];
-  const hasTierBOrBetter = workers.some((w) => w.tier !== 'C');
-  const tierPreferred = hasTierBOrBetter
-    ? workers.filter((w) => w.tier !== 'C')
-    : workers;
-  const sorted = [...tierPreferred].sort(
-    (a, b) => getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a)
-  );
-  const topSpeed = getEffectiveWorkerSpeed(sorted[0]);
-  if (topSpeed < 4.0) return sorted;
+  const tierScore = (tier: NodeTier | undefined): number =>
+    tier === 'S' ? 4 : tier === 'A' ? 3 : tier === 'B' ? 2 : 1;
 
-  const minFastSpeed = Math.max(2.5, topSpeed / maxSpeedGap);
-  const fast = sorted.filter((w) => getEffectiveWorkerSpeed(w) >= minFastSpeed);
-  return fast.length > 0 ? fast : sorted;
+  if (isLowVramTaskCategory(taskCategory)) {
+    const isNotProvenStalled = (w: LeaderboardEntry): boolean =>
+      w.measuredTokPerSec && w.measuredTokPerSec > 0
+        ? w.measuredTokPerSec >= 1.5
+        : getEffectiveWorkerSpeed(w) >= 0.5;
+    const roleBucket = (w: LeaderboardEntry): number => {
+      const supports = workerSupportsTaskCategory(w, taskCategory);
+      if (!supports) return 0;
+      const isTierBC = w.tier === 'B' || w.tier === 'C' || !w.tier;
+      if (isTierBC && isNotProvenStalled(w)) return 2;
+      return 1;
+    };
+    return [...workers].sort(
+      (a, b) =>
+        roleBucket(b) - roleBucket(a) ||
+        getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a) ||
+        tierScore(b.tier) - tierScore(a.tier)
+    );
+  }
+
+  return [...workers].sort(
+    (a, b) =>
+      getEffectiveWorkerSpeed(b) - getEffectiveWorkerSpeed(a) ||
+      tierScore(b.tier) - tierScore(a.tier)
+  );
 }
 
 /**
@@ -602,6 +699,7 @@ export function selectAgentP2pRoute(params: {
   localRamGb?: number;
   isAppleSiliconLocal?: boolean;
   isLargeProject: boolean;
+  taskCategory?: TaskCategory;
 }): { routeViaP2P: boolean; eligibleWorkers: LeaderboardEntry[] } {
   const {
     leaderboard,
@@ -614,6 +712,7 @@ export function selectAgentP2pRoute(params: {
     localRamGb = 0,
     isAppleSiliconLocal = false,
     isLargeProject,
+    taskCategory,
   } = params;
 
   const allowFimOnly = isFimCompletionOnlyModel(selectedModel);
@@ -631,8 +730,7 @@ export function selectAgentP2pRoute(params: {
   );
   // Best-fit routing can dispatch to any ready worker even if it hosts a different instruct model
   const baseCandidates = readyWorkers.length > 0 ? readyWorkers : matchingWorkers;
-  // Esclude eventuali nodi Tier C ultra-lenti quando sono online worker Tier S/A/B veloci
-  const candidateWorkers = filterFastSwarmWorkers(baseCandidates);
+  const candidateWorkers = filterFastSwarmWorkers(baseCandidates, taskCategory);
 
   if (!requesterNodeId || candidateWorkers.length === 0 || routingMode === 'local') {
     return { routeViaP2P: false, eligibleWorkers: [] };
@@ -644,10 +742,19 @@ export function selectAgentP2pRoute(params: {
       const localSpeed = localSelf
         ? getEffectiveWorkerSpeed(localSelf)
         : Math.max(0.5, localTflops * 6);
+      const hasRoleSpecializedRemote =
+        isLowVramTaskCategory(taskCategory) &&
+        candidateWorkers.some((w) => {
+          const notStalled =
+            w.measuredTokPerSec && w.measuredTokPerSec > 0
+              ? w.measuredTokPerSec >= 1.5
+              : getEffectiveWorkerSpeed(w) >= 0.5;
+          return workerSupportsTaskCategory(w, taskCategory) && notStalled;
+        });
       const hasTierBOrFastRemote = candidateWorkers.some(
         (w) => w.tier !== 'C' || getEffectiveWorkerSpeed(w) >= Math.max(2.5, localSpeed * 0.8)
       );
-      if (!hasTierBOrFastRemote) {
+      if (!hasRoleSpecializedRemote && !hasTierBOrFastRemote) {
         return { routeViaP2P: false, eligibleWorkers: [] };
       }
     }
@@ -689,6 +796,19 @@ export function selectAgentP2pRoute(params: {
         routeViaP2P: true,
         eligibleWorkers: fasterTierWorkers,
       };
+    }
+
+    // Esito intermedio (Pillar A): la macchina locale è debole e non esistono peer con risorse
+    // superiori. Prima si ripiegava in locale o si aspettava un flagship; ora si offloa verso peer
+    // di pari livello (anche Tier B/C) per parallelizzare i file indipendenti del task, così i nodi
+    // deboli partecipano e i Tier A/S restano liberi per l'heavy lifting.
+    if (isSlowLocalNode) {
+      const peerWorkers = candidateWorkers.filter(
+        (w) => getEffectiveWorkerSpeed(w) >= 2.0
+      );
+      if (peerWorkers.length > 0) {
+        return { routeViaP2P: true, eligibleWorkers: peerWorkers };
+      }
     }
   }
 

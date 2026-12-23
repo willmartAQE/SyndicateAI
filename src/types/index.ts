@@ -152,6 +152,12 @@ export interface TaskSettlement {
   tokensGenerated: number;
   computeUnits: number;
   creditsTransferred: number;
+  receiptHash?: string;
+  contributionKind?: string | null;
+  capabilityUpliftCredits?: number;
+  acceptedContribution?: boolean;
+  acceptedBonusCredits?: number;
+  acceptedAt?: number | null;
   requesterBalanceAfter?: number;
   workerBalanceAfter?: number;
   createdAt: number;
@@ -198,6 +204,10 @@ export interface LeaderboardEntry {
   trainingVramGb?: number;
   busyTraining?: boolean;
   models?: string[];
+  offloadModels?: string[];
+  maxParamsFast?: number;
+  maxParamsUsable?: number;
+  memoryOffloadCapable?: boolean;
   busyJobs?: number;
   lastHeartbeat: number;
   createdAt: number;
@@ -455,10 +465,18 @@ export interface CodeSearchMatch {
   query: string;
 }
 
+export type FileTaskProfileKind =
+  | 'heavy_generation'
+  | 'test_generation'
+  | 'lint_check'
+  | 'doc_metadata';
+
 export interface AgentPlannedFileChange {
   path: string;
   action: 'modify' | 'create' | 'delete';
   summary: string;
+  dependsOn?: string[];
+  taskProfileKind?: FileTaskProfileKind;
 }
 
 /**
@@ -594,6 +612,34 @@ export interface AgentPendingChange {
   summary?: string;
 }
 
+export type AgentGuardKind =
+  | 'api_contract'
+  | 'test_contract'
+  | 'symptom_masking'
+  | 'content_diff'
+  | 'dependency_mutation'
+  | 'elision_shrink'
+  | 'read_only'
+  | 'static_security'
+  | 'locked_test';
+
+export interface AgentGuardEvent {
+  kind: AgentGuardKind;
+  title: string;
+  filePath: string;
+  detail: string;
+  recoveryHint: string;
+  occurrences: number;
+  timestamp: number;
+}
+
+export interface AgentTddMilestone {
+  stage: 'generating_red_test' | 'red_confirmed' | 'green_verified' | 'fallback_standard';
+  testFilePath: string;
+  summary: string;
+  timestamp: number;
+}
+
 export interface AgentChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -604,6 +650,9 @@ export interface AgentChatMessage {
   plan?: AgentActionPlan;
   commandResult?: CommandOutputResult;
   contextIndexInfo?: ContextIndexBadgeInfo;
+  guardEvent?: AgentGuardEvent;
+  guardPlanId?: string;
+  tddMilestone?: AgentTddMilestone;
   isError?: boolean;
 }
 

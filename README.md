@@ -44,7 +44,7 @@ Syndicate AI is local-first. The precise claims are:
 | Payload size / timing | yes | yes | yes |
 | ECDH shared secret | derived | derived | never holds |
 
-### Known gaps (honest, current as of v0.1.61)
+### Known gaps (honest, current as of v0.1.63)
 
 - The executing peer sees its fragment in plaintext; pattern-based redaction (`memoryDefense.ts`) strips known keys, PEMs, and connection strings before encryption, while arbitrary custom secrets embedded in code logic remain visible.
 - **ECDSA IDs are linkable across sessions**; key rotation/revocation not yet implemented.
@@ -67,7 +67,7 @@ Requesting Node (local)              Coordinator (relay only)           Executin
 
 ## Install
 
-Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.61`**).
+Latest official release: **[Syndicate AI Releases](https://github.com/willmartAQE/SyndicateAI/releases/latest)** (current version **`v0.1.63`**).
 
 ### 1. Prebuilt Desktop App (Recommended)
 

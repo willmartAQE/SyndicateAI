@@ -73,6 +73,7 @@ import {
   MentionSuggestion,
 } from '../../utils/atMentions';
 import { extractStreamingOperations } from '../../utils/agentActions';
+import { getFileTaskProfileMeta } from '../../utils/fileTaskProfile';
 import { isTaskProfileEnabled } from '../../utils/taskProfile';
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -1009,33 +1010,123 @@ export const AgentChatTerminalPane: React.FC = () => {
               <div
                 key={msg.id}
                 className={`rounded-lg border px-2.5 py-2 text-xs ${
-                  msg.role === 'user'
-                    ? 'ml-4 border-cyan-500/30 bg-cyan-500/10 text-slate-100'
-                    : msg.isError
-                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
-                      : 'border-slate-800 bg-slate-950/80 text-slate-200'
+                  msg.guardEvent
+                    ? 'border-amber-500/45 bg-amber-950/30 text-amber-100'
+                    : msg.tddMilestone
+                      ? msg.tddMilestone.stage === 'green_verified'
+                        ? 'border-emerald-500/45 bg-emerald-950/30 text-emerald-100'
+                        : msg.tddMilestone.stage === 'fallback_standard'
+                          ? 'border-amber-500/35 bg-slate-900/90 text-amber-100'
+                          : 'border-rose-500/45 bg-rose-950/30 text-rose-100'
+                      : msg.role === 'user'
+                        ? 'ml-4 border-cyan-500/30 bg-cyan-500/10 text-slate-100'
+                        : msg.isError
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                          : 'border-slate-800 bg-slate-950/80 text-slate-200'
                 }`}
               >
-                <div className="mb-1 flex items-center gap-1.5 text-[10px] text-slate-400">
-                  {msg.role === 'user' ? (
-                    <User className="h-3 w-3 text-cyan-300" />
-                  ) : (
-                    <Bot className="h-3 w-3 text-violet-300" />
-                  )}
-                  <span className="font-semibold">
-                    {msg.role === 'user'
-                      ? t.youLabel
-                      : msg.model
-                        ? `Agent (${msg.model})`
-                        : 'Syndicate Agent'}
-                  </span>
-                </div>
+                {msg.guardEvent ? (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                        <Shield className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span>{msg.guardEvent.title}</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className="rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                          {msg.guardEvent.filePath}
+                        </span>
+                        {msg.guardEvent.occurrences > 1 && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                            ×{msg.guardEvent.occurrences}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-200">
+                      {msg.guardEvent.detail}
+                    </p>
+                    <p className="text-[10px] leading-snug text-amber-200/85">
+                      {msg.guardEvent.recoveryHint}
+                    </p>
+                  </div>
+                ) : msg.tddMilestone ? (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                          msg.tddMilestone.stage === 'green_verified'
+                            ? 'text-emerald-300'
+                            : msg.tddMilestone.stage === 'fallback_standard'
+                              ? 'text-amber-300'
+                              : 'text-rose-300'
+                        }`}
+                      >
+                        <span>
+                          {msg.tddMilestone.stage === 'green_verified'
+                            ? '🟢'
+                            : msg.tddMilestone.stage === 'fallback_standard'
+                              ? '🟡'
+                              : '🔴'}
+                        </span>
+                        <span>
+                          {msg.tddMilestone.stage === 'generating_red_test'
+                            ? language === 'en'
+                              ? 'Red-Before-Fix · Stage 1 (Regression Test)'
+                              : 'Red-Before-Fix · Stadio 1 (Test di Regressione)'
+                            : msg.tddMilestone.stage === 'red_confirmed'
+                              ? language === 'en'
+                                ? 'Red-Before-Fix · Pre-Fix Failure Confirmed'
+                                : 'Red-Before-Fix · Fallimento Pre-Fix Confermato'
+                              : msg.tddMilestone.stage === 'green_verified'
+                                ? language === 'en'
+                                  ? 'Red-Before-Fix · Fix Verified Green'
+                                  : 'Red-Before-Fix · Fix Verificato Verde'
+                                : language === 'en'
+                                  ? 'Red-Before-Fix · Standard Gate Fallback'
+                                  : 'Red-Before-Fix · Fallback Gate Standard'}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className="rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                          {msg.tddMilestone.testFilePath}
+                        </span>
+                        {msg.tddMilestone.stage === 'red_confirmed' && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-rose-200">
+                            <Lock className="h-2.5 w-2.5" />
+                            {language === 'en' ? 'LOCKED' : 'CONGELATO'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-100">
+                      {renderInlineMarkdown(msg.tddMilestone.summary)}
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mb-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+                      {msg.role === 'user' ? (
+                        <User className="h-3 w-3 text-cyan-300" />
+                      ) : (
+                        <Bot className="h-3 w-3 text-violet-300" />
+                      )}
+                      <span className="font-semibold">
+                        {msg.role === 'user'
+                          ? t.youLabel
+                          : msg.model
+                            ? `Agent (${msg.model})`
+                            : 'Syndicate Agent'}
+                      </span>
+                    </div>
 
-                {msg.role === 'user' && <AttachmentMessageChips attachments={msg.attachments} />}
+                    {msg.role === 'user' && <AttachmentMessageChips attachments={msg.attachments} />}
 
-                <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
-                  {renderInlineMarkdown(msg.content)}
-                </div>
+                    <div className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+                      {renderInlineMarkdown(msg.content)}
+                    </div>
+                  </>
+                )}
 
                 {msg.contextIndexInfo && msg.contextIndexInfo.indexedChunks > 0 && (
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] text-cyan-200">
@@ -1073,6 +1164,40 @@ export const AgentChatTerminalPane: React.FC = () => {
                         </span>
                       )}
                     </div>
+
+                    {!msg.plan.clarificationQuestion && msg.plan.files.length > 0 && (
+                      <div className="mt-1.5 space-y-1 border-t border-slate-800/80 pt-1.5">
+                        {msg.plan.files.map((pf) => {
+                          const profileMeta = getFileTaskProfileMeta(pf.taskProfileKind);
+                          const pillClass =
+                            profileMeta.kind === 'test_generation'
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : profileMeta.kind === 'lint_check'
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                                : profileMeta.kind === 'doc_metadata'
+                                  ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                                  : 'border-violet-500/35 bg-violet-500/10 text-violet-200';
+                          return (
+                            <div
+                              key={`${pf.action}-${pf.path}`}
+                              className="flex items-center justify-between gap-2 text-[10px]"
+                            >
+                              <span className="truncate font-mono text-slate-200">
+                                <span className="mr-1 font-semibold uppercase text-slate-400">
+                                  {pf.action}
+                                </span>
+                                {pf.path}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-medium ${pillClass}`}
+                              >
+                                {language === 'en' ? profileMeta.badgeEn : profileMeta.badgeIt}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     {msg.plan.status === 'awaiting_confirmation' &&
                     msg.plan.clarificationQuestion ? (

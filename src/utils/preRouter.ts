@@ -25,7 +25,10 @@ export type TaskCategory =
   | 'coding'
   | 'analysis'
   | 'conversation'
-  | 'greeting';
+  | 'greeting'
+  | 'lint'
+  | 'test_gen'
+  | 'embedding';
 
 export interface TaskSamplingProfile {
   category: TaskCategory;
@@ -399,12 +402,54 @@ const BOOK_OR_PROSE_INTENT_RE =
 const WEB_APP_CLUE_RE =
   /\b(?:html|css|sito\s*web|website|webpage|web\s*app|react|vue|tailwind|frontend|api|endpoint|server|database|typescript|javascript|python|rust)\b/i;
 
+const EMBEDDING_ROLE_RE =
+  /(?:\b(?:chunking|embeddings|vectoriz[a-z]*|vettorizz[a-z]*)\b|\b(?:calcol[a-z]*|gener[a-z]*|comput[a-z]*|crea[a-z]*)\s+(?:gli\s+|le\s+|local\s+)?embeddings?\b|\b(?:divid[a-z]*|spezz[a-z]*|split)\b[^.\n]{0,48}\bchunks?\b|\bindicizz[a-z]*\b[^.\n]{0,40}\b(?:rag|embeddings?|chunks?)\b)/i;
+
+const HTML_MEDIA_EMBED_RE = /\b(?:youtube|vimeo|iframe|video\s+player|<embed\b|<video\b)\b/i;
+
+const LINT_ROLE_RE =
+  /(?:\b(?:npm|pnpm|yarn)\s+run\s+lint\b|\b(?:npx\s+)?(?:eslint|stylelint|markdownlint|flake8|pylint)\b|\bruff\s+check\b|\bcargo\s+clippy\b|\bprettier\s+--check\b|\btsc\s+--noemit\b|\blinting\b|\b(?:esegui|lancia|controlla|verifica|run|check)\s+(?:il\s+|lo\s+|la\s+)?lint\b)/i;
+
+const TEST_GEN_ROLE_RE =
+  /(?:\b(?:scrivi|genera|aggiungi|crea|write|generate|add|create)\s+(?:dei\s+|alcuni\s+|nuovi\s+|\d+\s+|i\s+|gli\s+|some\s+|new\s+|the\s+)?(?:unit\s+tests?|test\s+unitari|test\s+cases?|casi\s+di\s+test|test\s+di\s+regressione|regression\s+tests?)\b|\bunit\s+test\s+suite\s+(?:per|for)\b)/i;
+
+const PRIMARY_BUG_OR_BUILD_FIX_RE =
+  /\b(?:build\s+rossa|correggi\s+(?:il\s+|la\s+)?(?:bug|build|errore|causa)|fix\s+(?:the\s+)?(?:bug|broken\s+build|compilation))\b/i;
+
+export function detectSpecializedLowVramCategory(
+  prompt: string
+): 'lint' | 'test_gen' | 'embedding' | null {
+  const trimmed = prompt.trim();
+  if (!trimmed || FULL_CREATION_OR_REWRITE_RE.test(trimmed)) return null;
+
+  if (
+    EMBEDDING_ROLE_RE.test(trimmed) &&
+    !(HTML_MEDIA_EMBED_RE.test(trimmed) && !/\b(?:rag|chunks?|chunking|vector|vettor)\b/i.test(trimmed))
+  ) {
+    return 'embedding';
+  }
+
+  if (LINT_ROLE_RE.test(trimmed) && !PRIMARY_BUG_OR_BUILD_FIX_RE.test(trimmed)) {
+    return 'lint';
+  }
+
+  if (TEST_GEN_ROLE_RE.test(trimmed) && !PRIMARY_BUG_OR_BUILD_FIX_RE.test(trimmed)) {
+    return 'test_gen';
+  }
+
+  return null;
+}
+
 const SAMPLING_PROFILES: Record<TaskCategory, Omit<TaskSamplingProfile, 'category'>> = {
   book_document: { temperature: 0.62, repeatPenalty: 1.16, repeatLastN: 256 },
   coding: { temperature: 0.12, repeatPenalty: 1.07, repeatLastN: 128 },
   analysis: { temperature: 0.28, repeatPenalty: 1.1, repeatLastN: 192 },
   conversation: { temperature: 0.5, repeatPenalty: 1.12, repeatLastN: 192 },
   greeting: { temperature: 0.4, repeatPenalty: 1.08, repeatLastN: 64 },
+  // Ruoli a bassa VRAM (§3.5): deterministici e con contesto piccolo.
+  lint: { temperature: 0.05, repeatPenalty: 1.05, repeatLastN: 96 },
+  test_gen: { temperature: 0.15, repeatPenalty: 1.07, repeatLastN: 128 },
+  embedding: { temperature: 0.1, repeatPenalty: 1.05, repeatLastN: 96 },
 };
 
 export function resolveTaskSamplingProfile(params: {
@@ -419,6 +464,11 @@ export function resolveTaskSamplingProfile(params: {
 
   if (choice === 'pure_greeting') {
     return { category: 'greeting', ...SAMPLING_PROFILES.greeting };
+  }
+
+  const specializedRole = detectSpecializedLowVramCategory(trimmed);
+  if (specializedRole) {
+    return { category: specializedRole, ...SAMPLING_PROFILES[specializedRole] };
   }
 
   const isPdfBuild = isBookPdfAssemblyRequest(trimmed);
@@ -720,8 +770,21 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
         ? 'full'
         : 'light';
 
+  const samplingProfile = resolveTaskSamplingProfile({
+    prompt: trimmed,
+    choice,
+    shouldGenerateCode: resolvedShouldGenerateCode,
+    isReadOnlyInquiry: resolvedIsReadOnlyInquiry,
+    preferSurgicalPatch: resolvedPreferSurgicalPatch,
+  });
+  const taskCategory = samplingProfile.category;
+  const isLowVramSpecializedRole =
+    taskCategory === 'lint' || taskCategory === 'test_gen' || taskCategory === 'embedding';
+
   const preferredModelTier: PreferredModelTier =
-    pureGreeting || (!resolvedShouldGenerateCode && complexityScore === 1)
+    pureGreeting ||
+    isLowVramSpecializedRole ||
+    (!resolvedShouldGenerateCode && complexityScore === 1)
       ? 'fast_local'
       : complexityScore === 3 || multiStepSwarm >= ACTION_THRESHOLDS.multiStepSwarm
         ? 'reasoning_heavy'
@@ -756,15 +819,6 @@ export function evaluatePromptRoute(input: PreRouteInput): PreRouteDecision {
   // reale pericolosità/distruttività del piano. Evita il falso blocco "Protezione Pre-Router".
   const allowAutoExecution =
     noul.destructiveOrBulkAction < ACTION_THRESHOLDS.destructiveOrBulkAction;
-
-  const samplingProfile = resolveTaskSamplingProfile({
-    prompt: trimmed,
-    choice,
-    shouldGenerateCode: resolvedShouldGenerateCode,
-    isReadOnlyInquiry: resolvedIsReadOnlyInquiry,
-    preferSurgicalPatch: resolvedPreferSurgicalPatch,
-  });
-  const taskCategory = samplingProfile.category;
 
   const recommendedMaxPasses =
     !resolvedShouldGenerateCode || complexityScore === 1 || deepLoopLevel === 'off'

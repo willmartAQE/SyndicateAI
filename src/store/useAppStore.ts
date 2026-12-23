@@ -5,6 +5,7 @@ import {
   AgentActionPlan,
   AgentChatMessage,
   AgentFileDiff,
+  AgentGuardKind,
   AgentPendingChange,
   AgentPermissionMode,
   AgentTaskStep,
@@ -19,6 +20,7 @@ import {
   DeepLoopLevel,
   EngineInstallProgress,
   EngineRecommendation,
+  FileTaskProfileKind,
   HardwareSpecs,
   HeartbeatPayload,
   Language,
@@ -109,12 +111,45 @@ import {
 } from '../services/tauriBridge';
 import {
   filterFastSwarmWorkers,
-  getEffectiveWorkerSpeed,
   isFimCompletionOnlyModel,
   recommendBestAvailableModelForTask,
   resolveBestFitModelForHardware,
   selectAgentP2pRoute,
 } from '../utils/modelAvailability';
+import {
+  getEffectiveWorkerSpeed,
+  type ExecutionLatencyMode,
+} from '../utils/nodeCapability';
+import { isLowVramTaskCategory } from '../utils/nodeRoles';
+import {
+  buildGuardInterceptionEvent,
+  upsertCoalescedGuardMessage,
+} from '../utils/guardEvents';
+import {
+  buildExecutionWaves,
+  selectRelevantFilesForStep,
+  shouldUseFileByFileOrchestration,
+} from '../utils/planOrchestrator';
+import {
+  annotatePlanFilesWithProfiles,
+  classifyPlannedFileProfile,
+} from '../utils/fileTaskProfile';
+import {
+  buildStageOneRedTestPrompt,
+  buildTddMilestoneMessage,
+  checkLockedTestWriteViolation,
+  classifyStageOneTestRun,
+  deriveRegressionTestTargetPath,
+  shouldActivateTwoStageTdd,
+} from '../utils/redBeforeFixPipeline';
+import { normalizePlanPath } from '../utils/planOrchestrator';
+import {
+  buildEnsembleProposerSchedule,
+  evaluateEnsembleCandidates,
+  shouldActivateAgentEnsemble,
+  type BaselineFileSnapshot,
+  type EnsembleProposalInput,
+} from '../utils/ensembleOracle';
 import {
   buildAgentDeepReviewPrompt,
   buildAgentExecutionPrompt,
@@ -562,7 +597,8 @@ function resolveLocalBestFitModel(
   hardwareSpecs: HardwareSpecs | null,
   preferredModel: string,
   requireVision = false,
-  taskCategory: TaskCategory = 'coding'
+  taskCategory: TaskCategory = 'coding',
+  executionMode: ExecutionLatencyMode = 'interactive'
 ): string {
   if (requireVision) {
     const localVision = models.find((m) => isVisionCapableModel(m.name));
@@ -574,6 +610,7 @@ function resolveLocalBestFitModel(
     ramGb: hardwareSpecs?.ramGb || 0,
     preferredModel,
     taskCategory,
+    executionMode,
   });
   return bestFit || models[0]?.name || preferredModel;
 }
@@ -584,6 +621,9 @@ const TASK_CATEGORY_LABELS: Record<TaskCategory, { it: string; en: string }> = {
   analysis: { it: 'Analisi / Docs', en: 'Analysis / Docs' },
   conversation: { it: 'Chat', en: 'Chat' },
   greeting: { it: 'Saluto', en: 'Greeting' },
+  lint: { it: 'Lint / Verifica', en: 'Lint / Check' },
+  test_gen: { it: 'Test unitari', en: 'Unit tests' },
+  embedding: { it: 'Chunking / Embedding', en: 'Chunking / Embedding' },
 };
 
 function buildTaskModelSuggestionMessage(params: {
@@ -596,6 +636,7 @@ function buildTaskModelSuggestionMessage(params: {
   hardwareSpecs: HardwareSpecs | null;
   language: Language;
   recentContents: string[];
+  executionMode?: ExecutionLatencyMode;
 }): string | null {
   const {
     taskCategory,
@@ -607,6 +648,7 @@ function buildTaskModelSuggestionMessage(params: {
     hardwareSpecs,
     language,
     recentContents,
+    executionMode = 'interactive',
   } = params;
   if (taskCategory === 'greeting') return null;
 
@@ -629,6 +671,7 @@ function buildTaskModelSuggestionMessage(params: {
     gpuVramGb: hardwareSpecs?.gpuVramGb || 0,
     ramGb: hardwareSpecs?.ramGb || 0,
     allowRemote: routingMode !== 'local',
+    executionMode,
   });
   if (!rec.recommendedModel) return null;
 
@@ -689,6 +732,8 @@ async function dispatchRemoteWithRetry(params: {
   initialExcludeIds?: string[];
   hasAlternativeWorker: boolean;
   modelStrategy?: 'exact' | 'best-fit';
+  taskCategory?: TaskCategory;
+  executionMode?: ExecutionLatencyMode;
   emitStream: boolean;
   onAssigned?: (info: {
     workerNodeId: string;
@@ -721,6 +766,8 @@ async function dispatchRemoteWithRetry(params: {
       phase: params.phase,
       excludeNodeIds: excludeIds,
       modelStrategy: params.modelStrategy,
+      taskCategory: params.taskCategory,
+      executionMode: params.executionMode,
       emitStream: params.emitStream,
       images: params.images,
       onAssigned: (info) => {
@@ -753,6 +800,8 @@ async function dispatchRemoteWithRetry(params: {
       phase: params.phase,
       excludeNodeIds: excludeIds,
       modelStrategy: params.modelStrategy,
+      taskCategory: params.taskCategory,
+      executionMode: params.executionMode,
       emitStream: params.emitStream,
       images: params.images,
       onAssigned: params.onAssigned,
@@ -1917,6 +1966,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     ? viableFastRemoteCount > 1
                     : remoteWorkerCount > 1,
                 modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
+                taskCategory: chatRoute.taskCategory,
                 emitStream: true,
                 images: hasImages ? images : undefined,
               onAssigned: (info) => {
@@ -2068,6 +2118,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? viableFastRemoteCount > 1
                 : remoteWorkerCount > 1,
               modelStrategy: 'best-fit',
+              taskCategory: chatRoute.taskCategory,
               emitStream: false,
               onAssigned: (info) => {
                 if (info.e2eEncrypted) usedE2e = true;
@@ -2216,6 +2267,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             allowReassign: true,
             farmerSpeed: localEffectiveSpeed,
             modelStrategy: 'best-fit',
+            taskCategory: chatRoute.taskCategory,
             dynamicQueue: true,
             subtasks: microSubtasks,
             onAssigned: (assignments) => {
@@ -2632,6 +2684,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 ? viableFastRemoteCount > 1
                 : remoteWorkerCount > 1,
               modelStrategy: 'best-fit',
+              taskCategory: chatRoute.taskCategory,
+              executionMode: 'agentic',
               emitStream: true,
               onAssigned: (info) => {
                 resolvedModelName = info.model || resolvedModelName;
@@ -2781,7 +2835,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             w.workerReady &&
             (w.models || []).length > 0
         );
-        const fastReadyCount = filterFastSwarmWorkers(anyReadyWorkers).length;
+        const fastReadyCount = filterFastSwarmWorkers(
+          anyReadyWorkers,
+          chatRoute.taskCategory
+        ).length;
 
         try {
           const remoteRes = await dispatchRemoteWithRetry({
@@ -2802,6 +2859,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             initialExcludeIds: fastReadyCount > 1 ? usedRemoteWorkers : [],
             hasAlternativeWorker: fastReadyCount > 1,
             modelStrategy: hasImages && remoteVisionModel ? 'exact' : 'best-fit',
+            taskCategory: chatRoute.taskCategory,
             emitStream: opts.emitStream,
             onAssigned: (info) => {
               if (!usedRemoteWorkers.includes(info.workerNodeId)) {
@@ -3826,6 +3884,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           details: [res.stderr, res.stdout].filter(Boolean).join('\n'),
         });
       }
+
       await get().refreshAgentProjectTree();
       return res;
     } catch (err) {
@@ -3950,6 +4009,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           hardwareSpecs: get().hardwareSpecs,
           language,
           recentContents: get().agentMessages.map((m) => m.content),
+          executionMode: 'agentic',
         })
       : null;
 
@@ -4003,12 +4063,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             phase: 'draft',
             hasAlternativeWorker: false,
             modelStrategy: 'best-fit',
+            taskCategory: agentRoute.taskCategory,
             emitStream: true,
             onChunk: (token) => get().appendStreamToken(token),
           });
           replyText = remoteRes.fullResponse;
         } else {
-          const localModel = resolveLocalBestFitModel(models, get().hardwareSpecs, selectedModel);
+          const localModel = resolveLocalBestFitModel(
+            models,
+            get().hardwareSpecs,
+            selectedModel,
+            false,
+            agentRoute.taskCategory
+          );
           replyText = await generateCode({
             prompt: `${greetingSys}\n\n${trimmed}`,
             model: localModel,
@@ -4338,6 +4405,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         isAppleSiliconLocal:
           Boolean(localHwSpecs?.os === 'macos' && localHwSpecs?.cpuModel.toLowerCase().includes('apple')),
         isLargeProject,
+        taskCategory: agentRoute.taskCategory,
       });
 
       const overviewTree = get().agentProjectOverview?.tree || [];
@@ -4491,6 +4559,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               hasAlternativeWorker: eligibleWorkers.length > 1,
               modelStrategy:
                 agentHasImages && isVisionCapableModel(effectiveAgentModel) ? 'exact' : 'best-fit',
+              taskCategory: agentRoute.taskCategory,
               emitStream: true,
               onAssigned: (info) => {
                 if (info.model) readOnlyModel = info.model;
@@ -4511,7 +4580,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 models,
                 get().hardwareSpecs,
                 effectiveAgentModel,
-                agentHasImages
+                agentHasImages,
+                agentRoute.taskCategory
               );
               readOnlyModel = fallbackModel;
               set({ agentStreamingText: '' });
@@ -4548,7 +4618,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             models,
             get().hardwareSpecs,
             effectiveAgentModel,
-            agentHasImages
+            agentHasImages,
+            agentRoute.taskCategory
           );
           readOnlyModel = localModel;
           readOnlyAnswer = await generateCode({
@@ -4710,6 +4781,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             hasAlternativeWorker: eligibleWorkers.length > 1,
             modelStrategy:
               agentHasImages && isVisionCapableModel(effectiveAgentModel) ? 'exact' : 'best-fit',
+            taskCategory: agentRoute.taskCategory,
+            executionMode: 'agentic',
             emitStream: false,
             images: agentHasImages ? agentImages : undefined,
           });
@@ -4722,7 +4795,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               models,
               get().hardwareSpecs,
               effectiveAgentModel,
-              agentHasImages
+              agentHasImages,
+              agentRoute.taskCategory,
+              'agentic'
             );
             rawPlanText = await generateCode({
               prompt: planPrompt,
@@ -4753,7 +4828,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           models,
           get().hardwareSpecs,
           effectiveAgentModel,
-          agentHasImages
+          agentHasImages,
+          agentRoute.taskCategory,
+          'agentic'
         );
         rawPlanText = await generateCode({
           prompt: planPrompt,
@@ -4848,13 +4925,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (ragRes.contextBlock) {
         planRagContextCache.set(planId, ragRes.contextBlock);
       }
+      const annotatedFiles = annotatePlanFilesWithProfiles(
+        parsedPlan.files,
+        planningRequest
+      );
       const planObj: AgentActionPlan = {
         id: planId,
         prompt: enrichedAgentPrompt,
         rawPrompt: planningRequest,
         externalContext: externalWebContext || undefined,
         explanation: parsedPlan.explanation,
-        files: parsedPlan.files,
+        files: annotatedFiles,
         commands: parsedPlan.commands,
         commitMessage: parsedPlan.commitMessage,
         status: 'awaiting_confirmation',
@@ -5159,6 +5240,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ].join('\n');
 
       const systemPrompt = buildAgentSystemPrompt(context, language);
+      const planTaskCategory = evaluatePromptRoute({
+        prompt: plan.rawPrompt || plan.prompt,
+        mode: 'agent',
+      }).taskCategory;
       const isLargeProject = context.totalLines > 4000 || context.fileCount > 35;
       const localAvailable = ollamaStatus.running && hasLocalModelInstalled(models, selectedModel);
       const localHwSpecs = get().hardwareSpecs;
@@ -5175,6 +5260,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         isAppleSiliconLocal:
           Boolean(localHwSpecs?.os === 'macos' && localHwSpecs?.cpuModel.toLowerCase().includes('apple')),
         isLargeProject,
+        taskCategory: planTaskCategory,
       });
       const shouldUseP2PExec = Boolean(plan.routedViaNetwork) || routeViaP2P;
 
@@ -5278,6 +5364,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return names;
       };
 
+      const lockedTestPaths = new Set<string>();
+      const cpuFastPathSatisfiedPaths = new Set<string>();
+      let preVerifiedRedTestPath: string | null = null;
+
+      const emitGuardInterception = (
+        kind: AgentGuardKind,
+        filePath: string,
+        rawReason: string
+      ) => {
+        const event = buildGuardInterceptionEvent({
+          kind,
+          filePath,
+          rawReason,
+          language,
+        });
+        set((state) => ({
+          agentMessages: upsertCoalescedGuardMessage(state.agentMessages, event, planId),
+        }));
+      };
+
       const commitWriteToProject = async (
         filePath: string,
         nextContent: string,
@@ -5294,6 +5400,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           readOnlyBlockedCount += 1;
           readOnlyBlockReason = `Blocked write to "${filePath}": the plan declared 0 files (read-only), so the agent must not modify the project.`;
           recordDebugLog({ level: 'warn', source: 'Read-Only Guard', message: readOnlyBlockReason });
+          emitGuardInterception('read_only', filePath, readOnlyBlockReason);
+          return false;
+        }
+
+        const lockedViolation = checkLockedTestWriteViolation(filePath, lockedTestPaths);
+        if (lockedViolation) {
+          patchErrorThisPass = lockedViolation;
+          recordDebugLog({
+            level: 'warn',
+            source: 'Locked Test Guard',
+            message: lockedViolation,
+          });
+          emitGuardInterception('locked_test', filePath, lockedViolation);
           return false;
         }
 
@@ -5309,6 +5428,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
         if (options?.unclosed && orig.existed && orig.content.length > 200) {
           patchErrorThisPass = `Write for "${filePath}" was truncated before <<<END_SYND_WRITE>>> (${nextContent.length} chars emitted). Use compact <<<SYND_EDIT>>> patches or close <<<END_SYND_WRITE>>> properly so existing code is not truncated.`;
+          emitGuardInterception('elision_shrink', filePath, patchErrorThisPass);
           return false;
         }
 
@@ -5318,6 +5438,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (elisionReason) {
           patchErrorThisPass = `Write for "${filePath}" contains an elision placeholder (${elisionReason}) instead of the complete content. Re-emit the FULL file inside <<<SYND_WRITE>>>, or apply minimal <<<SYND_EDIT>>> patches.`;
           recordDebugLog({ level: 'warn', source: 'Elision Guard', message: patchErrorThisPass });
+          emitGuardInterception('elision_shrink', filePath, patchErrorThisPass);
           return false;
         }
 
@@ -5330,6 +5451,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (invalidContentReason) {
           patchErrorThisPass = `Write for "${filePath}" rejected: ${invalidContentReason}. Emit the COMPLETE file content inside <<<SYND_WRITE>>> (never a diff/patch), and keep JSON manifests (package.json) syntactically valid.`;
           recordDebugLog({ level: 'warn', source: 'Content Guard', message: patchErrorThisPass });
+          emitGuardInterception('content_diff', filePath, patchErrorThisPass);
           return false;
         }
 
@@ -5349,6 +5471,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               source: 'Test Contract Guard',
               message: patchErrorThisPass,
             });
+            emitGuardInterception('test_contract', filePath, contractViolation);
             return false;
           }
         }
@@ -5371,6 +5494,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               source: 'Dependency Guard',
               message: patchErrorThisPass,
             });
+            emitGuardInterception('dependency_mutation', filePath, depMutation);
             return false;
           }
         }
@@ -5393,6 +5517,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               source: 'API Contract Guard',
               message: patchErrorThisPass,
             });
+            emitGuardInterception('api_contract', filePath, apiMutation);
             return false;
           }
         }
@@ -5416,6 +5541,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               source: 'Symptom Masking Guard',
               message: patchErrorThisPass,
             });
+            emitGuardInterception('symptom_masking', filePath, maskedSymptom);
             return false;
           }
         }
@@ -5433,6 +5559,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           );
           patchErrorThisPass = `Write for "${filePath}" would delete ~${removedPct}% of the existing file (${orig.content.length} -> ${nextContent.length} chars). Re-emit the COMPLETE file content, or use targeted <<<SYND_EDIT>>> patches for the intended change.`;
           recordDebugLog({ level: 'warn', source: 'Shrink Guard', message: patchErrorThisPass });
+          emitGuardInterception('elision_shrink', filePath, patchErrorThisPass);
           return false;
         }
 
@@ -5561,25 +5688,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             source: 'Static Review',
             message: patchErrorThisPass,
           });
-          const noteKey = `critical:${filePath}:${reasonText}`;
-          if (!reportedStaticReviewNotes.has(noteKey)) {
-            reportedStaticReviewNotes.add(noteKey);
-            set((state) => ({
-              agentMessages: [
-                ...state.agentMessages,
-                {
-                  id: `agent-static-block-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  role: 'system',
-                  content:
-                    language === 'en'
-                      ? `Blocked \`${filePath}\` before diff: ${reasonText}`
-                      : `Modifica bloccata per \`${filePath}\` prima del diff: ${reasonText}`,
-                  timestamp: Date.now(),
-                  isError: true,
-                },
-              ],
-            }));
-          }
+          emitGuardInterception('static_security', filePath, reasonText);
           return false;
         }
 
@@ -5714,6 +5823,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         prompt: corePlanPrompt,
         mode: 'agent',
       }).samplingProfile;
+      const rewardedRemoteJobIds = new Set<string>();
+      let activeAttemptRemoteJobIds: string[] = [];
 
       const runExecutionModel = async (params: {
         sessionTag: string;
@@ -5721,10 +5832,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         phase: 'refine' | 'audit';
         numCtx: number;
         emitStream: boolean;
+        stepTaskCategory?: TaskCategory;
+        stepExecutionMode?: ExecutionLatencyMode;
       }): Promise<string> => {
+        const effectiveCategory = params.stepTaskCategory || execSampling.category;
+        const effectiveExecMode: ExecutionLatencyMode =
+          params.stepExecutionMode || 'agentic';
         const phaseTemperature =
           params.phase === 'audit'
-            ? execSampling.category === 'book_document'
+            ? effectiveCategory === 'book_document'
               ? 0.4
               : 0.1
             : execSampling.temperature;
@@ -5754,10 +5870,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               phase: params.phase,
               hasAlternativeWorker: eligibleWorkers.length > 1,
               modelStrategy: 'best-fit',
+              taskCategory: effectiveCategory,
+              executionMode: effectiveExecMode,
               emitStream: params.emitStream,
               onChunk: params.emitStream ? (token) => get().appendStreamToken(token) : undefined,
             });
             totalCreditsCost += remoteRes.settlement?.creditsTransferred || 0;
+            if (
+              remoteRes.settlement?.jobId &&
+              remoteRes.settlement.workerNodeId !== nodeId
+            ) {
+              activeAttemptRemoteJobIds.push(remoteRes.settlement.jobId);
+            }
             if (typeof remoteRes.settlement?.requesterBalanceAfter === 'number') {
               set({ credits: remoteRes.settlement.requesterBalanceAfter });
             }
@@ -5803,10 +5927,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   phase: params.phase,
                   hasAlternativeWorker: eligibleWorkers.length > 1,
                   modelStrategy: 'best-fit',
+                  taskCategory: effectiveCategory,
+                  executionMode: effectiveExecMode,
                   emitStream: params.emitStream,
                   onChunk: params.emitStream ? (token) => get().appendStreamToken(token) : undefined,
                 });
                 totalCreditsCost += compactRes.settlement?.creditsTransferred || 0;
+                if (
+                  compactRes.settlement?.jobId &&
+                  compactRes.settlement.workerNodeId !== nodeId
+                ) {
+                  activeAttemptRemoteJobIds.push(compactRes.settlement.jobId);
+                }
+                if (typeof compactRes.settlement?.requesterBalanceAfter === 'number') {
+                  set({ credits: compactRes.settlement.requesterBalanceAfter });
+                }
                 return compactRes.fullResponse;
               } catch {
                 // Prosegue verso fallback locale o errore originale
@@ -5818,7 +5953,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 get().hardwareSpecs,
                 selectedModel,
                 false,
-                execSampling.category
+                effectiveCategory,
+                effectiveExecMode
               );
               const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
               return generateCode({
@@ -5843,7 +5979,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           get().hardwareSpecs,
           selectedModel,
           false,
-          execSampling.category
+          effectiveCategory,
+          effectiveExecMode
         );
         const targetLocalCtx = Math.min(params.numCtx, localSafeCtx);
         return generateCode({
@@ -5861,49 +5998,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
       };
 
-      const cascadeFileOrderRank = (filePath: string): number => {
-        const lower = filePath.toLowerCase();
-        // Ordine universale di dipendenza:
-        // 0: Manifest/Config/Outline -> 1: Backend/Core/Tipi -> 2: Markup/Template -> 3: Logica Client/Capitoli -> 4: Stili CSS -> 5: Altro
-        if (
-          /(?:^|\/)(?:requirements\.txt|package\.json|tsconfig\.json|next\.config\.[cm]?[jt]s|tailwind\.config\.[cm]?[jt]s|composer\.json|pyproject\.toml|cargo\.toml|go\.mod|outline\.md|readme\.md)$/i.test(
-            lower
-          )
-        ) {
-          return 0;
-        }
-        if (
-          /\.(?:py|rs|go)$/.test(lower) ||
-          /(?:^|\/)(?:app\/api\/|src\/app\/api\/|pages\/api\/|src\/datahub\/|datahub\/|src\/adapters\/|adapters\/|src\/lib\/|lib\/|server\.[jt]s|backend\.[jt]s|types\.[jt]s|models\.[jt]s)/.test(
-            lower
-          )
-        ) {
-          return 1;
-        }
-        if (
-          /\.(?:html?|php|phtml)$/.test(lower) ||
-          /(?:^|\/)(?:components\/|(?:src\/)?app\/layout\.tsx$)/.test(lower)
-        ) {
-          return 2;
-        }
-        if (/\.(?:js|mjs|jsx|ts|tsx|md)$/.test(lower)) return 3;
-        if (/\.(?:css|scss)$/.test(lower)) return 4;
-        return 5;
-      };
-      const hasMultiFileWebStack =
-        plannedWriteTargets.some((f) => /\.(?:html?|php|tsx|jsx)$/i.test(f.path)) &&
-        plannedWriteTargets.some((f) => /\.(?:css|scss|js|mjs|ts|tsx|jsx|py)$/i.test(f.path));
       const isCompactModelForCascade =
         !hasProTierWorker ||
         /\b(?:1\.5b|3b|4b|6b|7b|8b|9b)\b/i.test(selectedModel);
-      const useCascadeOnFirstPass =
-        !isPdfAssemblyTask &&
-        plannedWriteTargets.length >= 2 &&
-        plannedWriteTargets.length <= 20 &&
-        (hasMultiFileWebStack || isCompactModelForCascade);
+      const useCascadeOnFirstPass = shouldUseFileByFileOrchestration({
+        plannedWriteCount: plannedWriteTargets.length,
+        isPdfAssemblyTask,
+        planReadOnly,
+      });
 
       const runSequentialTargetPass = async (
-        targetsForPass: Array<{ path: string; action: string; summary: string }>,
+        targetsForPass: Array<{
+          path: string;
+          action: string;
+          summary: string;
+          dependsOn?: string[];
+          taskProfileKind?: FileTaskProfileKind;
+        }>,
         passPendingMap: Record<string, AgentPendingChange>,
         passTouchedOut: string[],
         succeededOut: Set<string>,
@@ -5913,17 +6024,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         statusLabel?: string,
         forceFullWriteOnRepair = false
       ): Promise<{ summaryText: string; changed: boolean }> => {
-        const orderedTargets = [...targetsForPass].sort(
-          (a, b) => cascadeFileOrderRank(a.path) - cascadeFileOrderRank(b.path)
-        );
+        const canParallelizeP2P =
+          shouldUseP2PExec &&
+          Boolean(nodeId) &&
+          eligibleWorkers.length >= 2 &&
+          targetsForPass.length >= 2;
+        const maxParallelWave = canParallelizeP2P ? Math.min(eligibleWorkers.length, 3) : 1;
+        const executionWaves = buildExecutionWaves(targetsForPass, maxParallelWave);
+        const totalStepsCount = executionWaves.reduce((acc, w) => acc + w.length, 0);
         const summaryLines: string[] = [];
         let changedAny = false;
 
         const processStepOutput = async (
-          pf: { path: string; action: string; summary: string },
+          pf: { path: string; action: string; summary: string; dependsOn?: string[] },
           rawText: string,
           emptyErrMsg: string
         ) => {
+          patchErrorThisPass = undefined;
           if (!rawText) {
             failedOut.push({ path: pf.path, error: emptyErrMsg });
             return;
@@ -6001,8 +6118,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           }
         };
 
-        const buildTargetStepInput = (pf: { path: string; action: string; summary: string }) => {
+        const buildTargetStepInput = (pf: {
+          path: string;
+          action: string;
+          summary: string;
+          dependsOn?: string[];
+          taskProfileKind?: FileTaskProfileKind;
+        }) => {
           const curTarget = targetFiles.find((t) => t.path === pf.path);
+          const stepProfile = classifyPlannedFileProfile(pf, corePlanPrompt);
+          const prunedRelatedFiles = selectRelevantFilesForStep({
+            targetPath: pf.path,
+            targetContent: curTarget?.currentContent,
+            allFiles: targetFiles,
+            explicitDependsOn: pf.dependsOn,
+          });
           const promptText = buildAgentSingleFilePrompt({
             userRequest: corePlanPrompt,
             bookPdfAssembly: false,
@@ -6013,7 +6143,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             fileAction: pf.action,
             fileSummary: pf.summary,
             currentContent: curTarget?.currentContent,
-            relatedFiles: targetFiles,
+            relatedFiles: prunedRelatedFiles,
             externalContext: plan.externalContext,
             investigationNotes:
               investigationNotesList.length > 0
@@ -6034,33 +6164,43 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               Math.ceil((systemPrompt.length + promptText.length) / 3 / 1024) * 1024 + execMaxTokens
             )
           );
-          return { pf, promptText, numCtx };
+          return { pf, promptText, numCtx, stepProfile };
         };
 
-        // Onde parallele su rete P2P SYND: genera in parallelo i file indipendenti dello stesso rango/onda
-        // dopo aver prodotto eventuali contratti base (rank 0-1), sfruttando più peer GPU retribuiti in SYND.
-        const canParallelizeP2P =
-          shouldUseP2PExec &&
-          Boolean(nodeId) &&
-          eligibleWorkers.length >= 2 &&
-          orderedTargets.length >= 2;
-        const maxParallelWave = canParallelizeP2P ? Math.min(eligibleWorkers.length, 3) : 1;
+        const tryDeterministicCpuFastPath = async (pf: {
+          path: string;
+          action: string;
+          summary: string;
+          taskProfileKind?: FileTaskProfileKind;
+        }): Promise<boolean> => {
+          const stepProfile = classifyPlannedFileProfile(pf, corePlanPrompt);
+          if (!stepProfile.preferDeterministicCpuFirst || pf.action !== 'modify' || passErrorContext) {
+            return false;
+          }
+          const cpuRes = await runParallelCpuValidation([pf.path]).catch(() => null);
+          if (cpuRes && cpuRes.success && cpuRes.issues.length === 0) {
+            succeededOut.add(pf.path);
+            cpuFastPathSatisfiedPaths.add(pf.path);
+            summaryLines.push(`⚡ \`cpu_lint(${pf.path})\` (0 tok)`);
+            return true;
+          }
+          return false;
+        };
 
-        let cursor = 0;
-        while (cursor < orderedTargets.length) {
-          const firstRank = cascadeFileOrderRank(orderedTargets[cursor].path);
-          const canWaveHere =
-            canParallelizeP2P &&
-            (Boolean(passErrorContext) || cursor > 0 || firstRank >= 2);
-          const waveTargets: typeof orderedTargets = [orderedTargets[cursor]];
-          cursor += 1;
-          if (canWaveHere) {
-            while (cursor < orderedTargets.length && waveTargets.length < maxParallelWave) {
-              waveTargets.push(orderedTargets[cursor]);
-              cursor += 1;
+        let completedSteps = 0;
+        for (let waveIdx = 0; waveIdx < executionWaves.length; waveIdx += 1) {
+          const rawWaveTargets = executionWaves[waveIdx];
+          const waveTargets: typeof rawWaveTargets = [];
+          for (const candidate of rawWaveTargets) {
+            if (await tryDeterministicCpuFastPath(candidate)) {
+              completedSteps += 1;
+            } else {
+              waveTargets.push(candidate);
             }
           }
-
+          if (waveTargets.length === 0) {
+            continue;
+          }
           if (waveTargets.length > 1) {
             set({
               agentStreamingText: '',
@@ -6072,13 +6212,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             });
             const waveInputs = waveTargets.map((pf) => buildTargetStepInput(pf));
             const waveOutputs = await Promise.all(
-              waveInputs.map(({ pf, promptText, numCtx }, wi) =>
+              waveInputs.map(({ pf, promptText, numCtx, stepProfile }, wi) =>
                 runExecutionModel({
-                  sessionTag: `${tagPrefix}-wave-${cursor}-${wi}`,
+                  sessionTag: `${tagPrefix}-wave-${waveIdx}-${wi}`,
                   promptText,
                   phase: 'refine',
                   numCtx,
                   emitStream: false,
+                  stepTaskCategory: stepProfile.taskCategory,
+                  stepExecutionMode: stepProfile.executionMode,
                 })
                   .then((raw) => ({ pf, raw }))
                   .catch(() => ({ pf, raw: '' }))
@@ -6091,24 +6233,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 `Empty model response during parallel P2P wave for "${pf.path}".`
               );
             }
+            completedSteps += waveTargets.length;
           } else {
             const pf = waveTargets[0];
-            const stepIdx = cursor;
+            completedSteps += 1;
+            const stepIdx = completedSteps;
+            const { promptText, numCtx, stepProfile } = buildTargetStepInput(pf);
+            const roleBadge =
+              language === 'en' ? stepProfile.badgeEn : stepProfile.badgeIt;
             set({
               agentStreamingText: '',
               agentStatusText:
                 statusLabel ||
                 (language === 'en'
-                  ? `Sequential step ${stepIdx}/${orderedTargets.length}: \`${pf.path}\`...`
-                  : `Scrittura sequenziale ${stepIdx}/${orderedTargets.length}: \`${pf.path}\`...`),
+                  ? `Step ${stepIdx}/${totalStepsCount} [${roleBadge}]: \`${pf.path}\`...`
+                  : `Step ${stepIdx}/${totalStepsCount} [${roleBadge}]: \`${pf.path}\`...`),
             });
-            const { promptText, numCtx } = buildTargetStepInput(pf);
             const cascadeRaw = await runExecutionModel({
               sessionTag: `${tagPrefix}-${stepIdx - 1}`,
               promptText,
               phase: 'refine',
               numCtx,
               emitStream: true,
+              stepTaskCategory: stepProfile.taskCategory,
+              stepExecutionMode: stepProfile.executionMode,
             }).catch(() => '');
             await processStepOutput(
               pf,
@@ -6200,6 +6348,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           const pf = plannedWriteTargets[i];
           if (pf.action !== 'delete') continue;
           const targetPath = pf.path;
+          const lockViolation = checkLockedTestWriteViolation(targetPath, lockedTestPaths);
+          if (lockViolation) {
+            emitGuardInterception('locked_test', targetPath, lockViolation);
+            plannedWriteTargets.splice(i, 1);
+            continue;
+          }
           plannedWriteTargets.splice(i, 1);
           const ti = targetFiles.findIndex((t) => t.path === targetPath);
           if (ti >= 0) targetFiles.splice(ti, 1);
@@ -6224,6 +6378,263 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         if (didDelete) void get().refreshAgentProjectTree();
         return didDelete;
       };
+
+      // Fase 4 (Pilastro 4) — Pipeline TDD Red-Before-Fix a 2 Stadi con Test Congelato:
+      // Stadio 1 genera/aggiorna SOLO il test sul codice intatto e verifica che compili ed esca ROSSO;
+      // poi congela il test in sola lettura (`lockedTestPaths`) per lo Stadio 2 (fix del sorgente).
+      let pkgJsonForTdd: string | null =
+        targetFiles.find((t) => normalizePlanPath(t.path) === 'package.json')?.currentContent ??
+        null;
+      if (pkgJsonForTdd === null && allTreeFiles.some((p) => normalizePlanPath(p) === 'package.json')) {
+        pkgJsonForTdd = await readProjectFile('package.json')
+          .then((r) => r.content)
+          .catch(() => null);
+      }
+
+      if (
+        shouldActivateTwoStageTdd({
+          userRequest: corePlanPrompt,
+          planReadOnly,
+          isPdfAssemblyTask,
+          plannedFiles: plannedWriteTargets,
+          existingFilePaths: allTreeFiles,
+          packageJsonContent: pkgJsonForTdd,
+        })
+      ) {
+        const stageOneTestPath = deriveRegressionTestTargetPath({
+          plannedFiles: plannedWriteTargets,
+          existingFilePaths: allTreeFiles,
+        });
+        if (stageOneTestPath) {
+          let testBaseline = originalContents.get(stageOneTestPath);
+          if (!testBaseline) {
+            try {
+              const loadedTest = await readProjectFile(stageOneTestPath);
+              testBaseline = { existed: true, content: loadedTest.content };
+            } catch {
+              testBaseline = { existed: false, content: '' };
+            }
+            originalContents.set(stageOneTestPath, testBaseline);
+          }
+
+          set((state) => ({
+            agentStreamingText: '',
+            agentStatusText:
+              language === 'en'
+                ? `🔴 Stage 1/2 TDD: generating failing regression test (${stageOneTestPath})...`
+                : `🔴 Stadio 1/2 TDD: generazione test di regressione (${stageOneTestPath})...`,
+            agentMessages: [
+              ...state.agentMessages,
+              buildTddMilestoneMessage({
+                stage: 'generating_red_test',
+                testFilePath: stageOneTestPath,
+                language,
+              }),
+            ],
+          }));
+
+          const stageOnePendingMap: Record<string, AgentPendingChange> = {
+            ...get().agentPendingChanges,
+          };
+          const stageOneAttemptedPaths = new Set<string>();
+          let stageOneError: string | undefined;
+          let currentStageOneTestBody = testBaseline.existed ? testBaseline.content : undefined;
+
+          for (let redAttempt = 0; redAttempt < 2; redAttempt += 1) {
+            patchErrorThisPass = undefined;
+            const stageOnePrompt = buildStageOneRedTestPrompt({
+              userRequest: corePlanPrompt,
+              testFilePath: stageOneTestPath,
+              existingTestContent: currentStageOneTestBody,
+              sourceFiles: targetFiles.filter((t) => !isTestFilePath(t.path)),
+              previousStageError: stageOneError,
+              language,
+            });
+            const stageOneCtx = Math.min(
+              execMaxCtx,
+              Math.max(
+                4096,
+                Math.ceil((systemPrompt.length + stageOnePrompt.length) / 3 / 1024) * 1024 + 3072
+              )
+            );
+            const rawStageOne = await runExecutionModel({
+              sessionTag: `tdd-red-${redAttempt}`,
+              promptText: stageOnePrompt,
+              phase: 'refine',
+              numCtx: stageOneCtx,
+              emitStream: true,
+              stepTaskCategory: 'test_gen',
+              stepExecutionMode: 'interactive',
+            }).catch(() => '');
+
+            if (!rawStageOne) {
+              stageOneError = 'Empty response when generating Stage 1 regression test.';
+              continue;
+            }
+
+            const parsedRed = parseAgentToolActions(rawStageOne, [stageOneTestPath]);
+            const testAct = parsedRed.actions.find(
+              (a): a is Extract<typeof a, { type: 'write_file' | 'edit_file' }> =>
+                (a.type === 'write_file' || a.type === 'edit_file') &&
+                normalizePlanPath(a.path) === normalizePlanPath(stageOneTestPath)
+            );
+
+            if (!testAct) {
+              stageOneError = `No <<<SYND_WRITE path="${stageOneTestPath}">>> block emitted.`;
+              continue;
+            }
+
+            const resolvedTestPath = normalizePlanPath(testAct.path);
+            if (!originalContents.has(resolvedTestPath)) {
+              try {
+                const existing = await readProjectFile(resolvedTestPath);
+                originalContents.set(resolvedTestPath, {
+                  existed: true,
+                  content: existing.content,
+                });
+              } catch {
+                originalContents.set(resolvedTestPath, { existed: false, content: '' });
+              }
+            }
+
+            let committedStageOne = false;
+            if (testAct.type === 'write_file') {
+              committedStageOne = await commitWriteToProject(
+                resolvedTestPath,
+                testAct.content,
+                stageOnePendingMap,
+                undefined,
+                { unclosed: testAct.unclosed }
+              );
+              if (committedStageOne) {
+                currentStageOneTestBody = testAct.content;
+                stageOneAttemptedPaths.add(resolvedTestPath);
+              }
+            } else {
+              const patchRes = await resolveSurgicalPatchContent(
+                resolvedTestPath,
+                testAct.edits
+              );
+              if (patchRes.ok) {
+                committedStageOne = await commitWriteToProject(
+                  resolvedTestPath,
+                  patchRes.nextContent,
+                  stageOnePendingMap
+                );
+                if (committedStageOne) {
+                  currentStageOneTestBody = patchRes.nextContent;
+                  stageOneAttemptedPaths.add(resolvedTestPath);
+                }
+              } else {
+                patchErrorThisPass = patchRes.error;
+              }
+            }
+
+            if (!committedStageOne) {
+              stageOneError =
+                patchErrorThisPass ||
+                `Stage 1 write to "${resolvedTestPath}" was rejected by deterministic guards.`;
+              continue;
+            }
+
+            set({
+              agentStatusText:
+                language === 'en'
+                  ? `🔴 Running pre-fix suite to confirm "${resolvedTestPath}" fails...`
+                  : `🔴 Esecuzione test su codice pre-fix per confermare il rosso (${resolvedTestPath})...`,
+            });
+            const preFixValidation = await runParallelCpuValidation([resolvedTestPath]).catch(
+              () => null
+            );
+            if (!preFixValidation) {
+              stageOneError = 'Pre-fix test runner execution could not be completed.';
+              break;
+            }
+
+            const verdict = classifyStageOneTestRun(preFixValidation);
+            if (verdict === 'red_confirmed') {
+              preVerifiedRedTestPath = resolvedTestPath;
+              lockedTestPaths.add(resolvedTestPath);
+              for (let idx = plannedWriteTargets.length - 1; idx >= 0; idx -= 1) {
+                if (normalizePlanPath(plannedWriteTargets[idx].path) === resolvedTestPath) {
+                  plannedWriteTargets.splice(idx, 1);
+                }
+              }
+              const redFailureSummary = preFixValidation.issues
+                .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message.slice(0, 600)}`)
+                .join('\n');
+              investigationNotesList.push(
+                `--- STAGE 1 CONFIRMED FAILING REGRESSION TEST (LOCKED READ-ONLY: ${resolvedTestPath}) ---\n` +
+                  `IMPORTANT: "${resolvedTestPath}" is now LOCKED READ-ONLY. Do NOT modify or delete "${resolvedTestPath}". Fix ONLY the source module(s) so this failing test passes:\n` +
+                  redFailureSummary
+              );
+              set((state) => ({
+                agentPendingChanges: stageOnePendingMap,
+                agentMessages: [
+                  ...state.agentMessages,
+                  buildTddMilestoneMessage({
+                    stage: 'red_confirmed',
+                    testFilePath: resolvedTestPath,
+                    language,
+                  }),
+                ],
+              }));
+              void get().refreshAgentProjectTree();
+              recordDebugLog({
+                level: 'info',
+                source: 'Red-Before-Fix TDD',
+                message: `Stage 1 confirmed RED on "${resolvedTestPath}" — test is now locked read-only for Stage 2 source fix.`,
+              });
+              break;
+            }
+
+            if (verdict === 'compile_or_syntax_error') {
+              stageOneError = preFixValidation.issues
+                .map((iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`)
+                .join('\n');
+            } else {
+              stageOneError =
+                language === 'en'
+                  ? `The test in "${resolvedTestPath}" PASSED even on the UNFIXED pre-fix code! Assert the exact input/expected output from the bug report so the test FAILS before the fix.`
+                  : `Il test in "${resolvedTestPath}" e' passato VERDE anche sul codice NON corretto! Usa l'input esatto del bug report cosi' il test FALLISCE prima del fix.`;
+            }
+          }
+
+          if (!preVerifiedRedTestPath) {
+            // Ripristina SOLO i file effettivamente scritti nello Stadio 1 (mai file pendenti di piani precedenti!)
+            for (const tp of stageOneAttemptedPaths) {
+              const snap = originalContents.get(tp);
+              if (snap?.existed) {
+                await writeProjectFile(tp, snap.content).catch(() => {});
+                upsertTargetFileContent(tp, snap.content, 'modify');
+              } else {
+                await deleteProjectFile(tp).catch(() => {});
+                const tfIdx = targetFiles.findIndex((t) => normalizePlanPath(t.path) === tp);
+                if (tfIdx >= 0) {
+                  targetFiles.splice(tfIdx, 1);
+                }
+              }
+              previousAttemptFileContents.delete(tp);
+              writtenFilesThisPlan.delete(tp);
+            }
+            if (stageOneAttemptedPaths.size > 0) {
+              void get().refreshAgentProjectTree();
+            }
+            patchErrorThisPass = undefined;
+            set((state) => ({
+              agentMessages: [
+                ...state.agentMessages,
+                buildTddMilestoneMessage({
+                  stage: 'fallback_standard',
+                  testFilePath: stageOneTestPath,
+                  detail: stageOneError ? stageOneError.slice(0, 110) : undefined,
+                  language,
+                }),
+              ],
+            }));
+          }
+        }
+      }
 
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const attemptCommands: CommandOutputResult[] = [];
@@ -6252,6 +6663,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const failedPatchTargets: Array<{ path: string; error: string }> = [];
         let investigatedInPass = false;
         let attemptChangedContent = false;
+        activeAttemptRemoteJobIds = [];
         patchErrorThisPass = undefined;
         let rawExecText = '';
         let actions: ReturnType<typeof parseAgentToolActions>['actions'] = [];
@@ -6263,7 +6675,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         const retryBrokenTargets =
-          attempt >= 1 && isCompactModelForCascade && previousError
+          attempt >= 1 && !isPdfAssemblyTask && !planReadOnly && previousError
             ? collectBrokenTargetsFromErrors(
                 previousError,
                 Array.from(
@@ -6343,27 +6755,343 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             Math.max(4096, Math.ceil((systemPrompt.length + execPrompt.length) / 3 / 1024) * 1024 + 4096)
           );
 
-          rawExecText = await runExecutionModel({
-            sessionTag: `exec-${attempt}`,
-            promptText: execPrompt,
-            phase: 'refine',
-            numCtx: adaptiveExecCtx,
-            emitStream: true,
-          });
+          const remoteProposerSlots =
+            shouldUseP2PExec && nodeId ? Math.min(3, eligibleWorkers.length) : 0;
+          const canAddHybridLocalProposer =
+            remoteProposerSlots === 1 && ollamaStatus.running && models.length > 0;
+          const totalAvailableProposers =
+            remoteProposerSlots + (canAddHybridLocalProposer ? 1 : 0);
+          const useEnsembleHere =
+            !isPdfAssemblyTask &&
+            shouldActivateAgentEnsemble({
+              planReadOnly,
+              taskCategory: execSampling.category,
+              availableProposers: totalAvailableProposers,
+              routingMode,
+              deepLoopLevel: get().deepLoopLevel,
+              attempt,
+              selectedModel,
+              userRequest: corePlanPrompt,
+            });
 
-          const parsedActions = parseAgentToolActions(
-            rawExecText,
-            plan.files.map((f) => f.path)
-          );
-          actions = isPdfAssemblyTask && !neutralEngine
-            ? parsedActions.actions.filter(
-                (action) =>
-                  action.type === 'write_file' &&
-                  action.path.toLowerCase() ===
-                    (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
-              )
-            : parsedActions.actions;
-          finalSummary = parsedActions.summaryText;
+          let handledByEnsemble = false;
+          if (useEnsembleHere && nodeId && remoteProposerSlots >= 1) {
+            const schedule = buildEnsembleProposerSchedule({
+              baseTemperature: execSampling.temperature,
+              proposerCount: Math.min(3, totalAvailableProposers),
+              language,
+            });
+            const remoteSchedule = canAddHybridLocalProposer
+              ? schedule.slice(0, remoteProposerSlots)
+              : schedule;
+            const localSlot = canAddHybridLocalProposer
+              ? schedule[schedule.length - 1]
+              : null;
+
+            set({
+              agentStreamingText: '',
+              agentStatusText:
+                language === 'en'
+                  ? `P2P Ensemble MoA (${schedule.length} proposers + deterministic oracle)...`
+                  : `Ensemble MoA P2P (${schedule.length} proposer + oracolo deterministico)...`,
+            });
+
+            try {
+              const remoteSwarmPromise = syndNetworkClient.dispatchSwarmTask({
+                sessionId: `agent-moa-${attempt}-${Date.now()}`,
+                requesterNodeId: nodeId,
+                authToken,
+                model: selectedModel,
+                language,
+                autoTrimToWorkers: true,
+                allowReassign: true,
+                modelStrategy: 'best-fit',
+                taskCategory: execSampling.category,
+                executionMode: 'agentic',
+                ensemble: true,
+                subtasks: remoteSchedule.map((slot) => ({
+                  subtaskId: `moa-p${slot.slotIndex + 1}`,
+                  label: `Proposer ${slot.slotIndex + 1}`,
+                  prompt: trimPromptToFitCtx(
+                    `${execPrompt}\n\n${slot.diversityHint}`,
+                    systemPrompt,
+                    adaptiveExecCtx
+                  ),
+                  systemOverride: systemPrompt,
+                  temperature: slot.temperature,
+                  maxTokens: execMaxTokens,
+                  numCtx: adaptiveExecCtx,
+                  phase: `moa-${attempt}-${slot.slotIndex + 1}`,
+                })),
+              });
+
+              const localProposalPromise: Promise<EnsembleProposalInput | null> = localSlot
+                ? (async () => {
+                    const localMoaModel = resolveLocalBestFitModel(
+                      models,
+                      get().hardwareSpecs,
+                      selectedModel,
+                      false,
+                      execSampling.category,
+                      'agentic'
+                    );
+                    const localRaw = await generateCode({
+                      prompt: `${execPrompt}\n\n${localSlot.diversityHint}`,
+                      model: localMoaModel,
+                      ollamaUrl,
+                      language,
+                      systemOverride: systemPrompt,
+                      temperature: localSlot.temperature,
+                      repeatPenalty: execSampling.repeatPenalty,
+                      repeatLastN: execSampling.repeatLastN,
+                      maxTokens: execMaxTokens,
+                      numCtx: adaptiveExecCtx,
+                      emitStream: false,
+                    });
+                    return {
+                      proposerId: `moa-local-${localSlot.slotIndex + 1}`,
+                      workerNodeId: nodeId || 'local',
+                      workerName: language === 'en' ? 'Local Node' : 'Nodo Locale',
+                      workerTier: get().tier,
+                      model: localMoaModel,
+                      temperature: localSlot.temperature,
+                      rawResponse: localRaw,
+                    };
+                  })().catch(() => null)
+                : Promise.resolve(null);
+
+              const [swarmRes, localProp] = await Promise.all([
+                remoteSwarmPromise.catch(() => null),
+                localProposalPromise,
+              ]);
+
+              if (swarmRes) {
+                totalCreditsCost += swarmRes.totalCreditsTransferred || 0;
+                if (typeof swarmRes.requesterBalanceAfter === 'number') {
+                  set({ credits: swarmRes.requesterBalanceAfter });
+                }
+              }
+
+              const proposals: EnsembleProposalInput[] = [];
+              if (swarmRes) {
+                for (let idx = 0; idx < swarmRes.results.length; idx += 1) {
+                  const r = swarmRes.results[idx];
+                  proposals.push({
+                    proposerId: r.subtaskId || `moa-r${idx + 1}`,
+                    jobId: r.jobId,
+                    workerNodeId: r.workerNodeId,
+                    workerName: r.workerName,
+                    workerTier: r.workerTier,
+                    model: r.model,
+                    temperature: remoteSchedule[idx]?.temperature ?? execSampling.temperature,
+                    rawResponse: r.fullResponse,
+                  });
+                }
+              }
+              if (localProp) {
+                proposals.push(localProp);
+              }
+
+              if (proposals.length >= 2) {
+                const ensembleBaseline = new Map<string, BaselineFileSnapshot>();
+                const ensureBaselineRecorded = async (fPath: string) => {
+                  if (!originalContents.has(fPath)) {
+                    try {
+                      const existing = await readProjectFile(fPath);
+                      originalContents.set(fPath, { existed: true, content: existing.content });
+                    } catch {
+                      originalContents.set(fPath, { existed: false, content: '' });
+                    }
+                  }
+                  if (!ensembleBaseline.has(fPath)) {
+                    const prevAttempt = previousAttemptFileContents.get(fPath);
+                    if (prevAttempt !== undefined) {
+                      ensembleBaseline.set(fPath, { existed: true, content: prevAttempt });
+                    } else {
+                      const orig = originalContents.get(fPath)!;
+                      ensembleBaseline.set(fPath, { existed: orig.existed, content: orig.content });
+                    }
+                  }
+                };
+
+                for (const tf of targetFiles) {
+                  await ensureBaselineRecorded(tf.path);
+                }
+
+                const moaOutcome = await evaluateEnsembleCandidates({
+                  userRequest: corePlanPrompt,
+                  taskCategory: execSampling.category,
+                  plannedPaths: plan.files.map((f) => f.path),
+                  baselineFiles: ensembleBaseline,
+                  proposals,
+                  language,
+                  writeWorkspaceFile: async (fPath, content) => {
+                    await ensureBaselineRecorded(fPath);
+                    await writeProjectFile(fPath, content);
+                  },
+                  deleteWorkspaceFile: async (fPath) => {
+                    await deleteProjectFile(fPath).catch(() => {});
+                  },
+                  readWorkspaceFile: async (fPath) => {
+                    await ensureBaselineRecorded(fPath);
+                    return (await readProjectFile(fPath)).content;
+                  },
+                  verifyWorkspace: async (candTouched) => {
+                    for (const touched of candTouched) {
+                      const lockErr = checkLockedTestWriteViolation(touched, lockedTestPaths);
+                      if (lockErr) {
+                        return {
+                          passed: false,
+                          issues: [`[locked-test] ${lockErr}`],
+                        };
+                      }
+                    }
+                    const cpuCheck = await runParallelCpuValidation(candTouched).catch(() => null);
+                    if (!cpuCheck) {
+                      return {
+                        passed: false,
+                        issues: ['[cpu-validate] Parallel CPU validation failed internally'],
+                      };
+                    }
+                    if (!cpuCheck.success) {
+                      return {
+                        passed: false,
+                        issues: cpuCheck.issues.map(
+                          (iss) => `[${iss.tool}] ${iss.file}: ${iss.message}`
+                        ),
+                      };
+                    }
+                    if (isBugFixRequest(corePlanPrompt) && !preVerifiedRedTestPath) {
+                      const touchedExistingSrc = candTouched.some(
+                        (p) =>
+                          !isTestFilePath(p) &&
+                          /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|py|go)$/i.test(
+                            p.replace(/\\/g, '/')
+                          ) &&
+                          originalContents.get(p)?.existed === true
+                      );
+                      const hasRegTest = candTouched.some((p) => isTestFilePath(p));
+                      if (touchedExistingSrc && !hasRegTest) {
+                        return {
+                          passed: false,
+                          issues: ['[regression-test] Missing regression test for bug fix'],
+                        };
+                      }
+                      if (touchedExistingSrc && hasRegTest) {
+                        const overlay = candTouched
+                          .filter(
+                            (p) =>
+                              !isTestFilePath(p) &&
+                              /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|rs|py|go)$/i.test(
+                                p.replace(/\\/g, '/')
+                              ) &&
+                              originalContents.get(p)?.existed === true
+                          )
+                          .map((p) => ({
+                            path: p,
+                            content: originalContents.get(p)?.content ?? '',
+                          }));
+                        if (overlay.length > 0) {
+                          const preFixGreen = await verifyRegressionTestRedBeforeFix(overlay).catch(
+                            () => null
+                          );
+                          if (preFixGreen) {
+                            return {
+                              passed: false,
+                              issues: [`[regression-test] ${preFixGreen.message}`],
+                            };
+                          }
+                        }
+                      }
+                    }
+                    return { passed: true, issues: [] };
+                  },
+                });
+
+                const chosen = moaOutcome.winner || moaOutcome.bestFallback;
+                if (chosen && chosen.proposedFiles.size > 0) {
+                  handledByEnsemble = true;
+                  actions = [];
+                  for (const [fPath, fContent] of chosen.proposedFiles.entries()) {
+                    const committed = await commitWriteToProject(
+                      fPath,
+                      fContent,
+                      nextPendingMap,
+                      passTouchedPaths
+                    );
+                    if (committed) {
+                      attemptChangedContent = true;
+                    }
+                  }
+                  void get().refreshAgentProjectTree();
+                  if (
+                    moaOutcome.winner &&
+                    moaOutcome.winner.jobId &&
+                    moaOutcome.winner.workerNodeId !== nodeId &&
+                    !rewardedRemoteJobIds.has(moaOutcome.winner.jobId)
+                  ) {
+                    rewardedRemoteJobIds.add(moaOutcome.winner.jobId);
+                    const bonusAck = await syndNetworkClient
+                      .reportAcceptedContribution({
+                        jobId: moaOutcome.winner.jobId,
+                        requesterNodeId: nodeId,
+                        authToken,
+                        kind: 'ensemble_winning_candidate',
+                      })
+                      .catch(() => null);
+                    if (bonusAck && bonusAck.bonusCreditsTransferred > 0) {
+                      totalCreditsCost += bonusAck.bonusCreditsTransferred;
+                      if (typeof bonusAck.requesterBalanceAfter === 'number') {
+                        set({ credits: bonusAck.requesterBalanceAfter });
+                      }
+                    }
+                  }
+                  const moaBadge =
+                    language === 'en'
+                      ? `🧬 Ensemble MoA (${moaOutcome.greenCount}/${moaOutcome.evaluatedCount} green): selected **${chosen.workerName}** (\`${chosen.model}\`).`
+                      : `🧬 Ensemble MoA (${moaOutcome.greenCount}/${moaOutcome.evaluatedCount} verdi): selezionato **${chosen.workerName}** (\`${chosen.model}\`).`;
+                  finalSummary = chosen.summaryText
+                    ? `${moaBadge}\n\n${chosen.summaryText}`
+                    : moaBadge;
+                  recordDebugLog({
+                    level: 'info',
+                    source: 'EnsembleOracle',
+                    message: `evaluated=${moaOutcome.evaluatedCount} green=${moaOutcome.greenCount} dedup=${moaOutcome.deduplicatedCount} chosen=${chosen.proposerId} (${chosen.workerName} / ${chosen.model})`,
+                  });
+                }
+              }
+            } catch (moaErr) {
+              recordDebugLog({
+                level: 'warn',
+                source: 'EnsembleOracle',
+                message: `Ensemble fallback to single execution: ${extractErrorMessage(moaErr, 'unknown')}`,
+              });
+            }
+          }
+
+          if (!handledByEnsemble) {
+            rawExecText = await runExecutionModel({
+              sessionTag: `exec-${attempt}`,
+              promptText: execPrompt,
+              phase: 'refine',
+              numCtx: adaptiveExecCtx,
+              emitStream: true,
+            });
+
+            const parsedActions = parseAgentToolActions(
+              rawExecText,
+              plan.files.map((f) => f.path)
+            );
+            actions = isPdfAssemblyTask && !neutralEngine
+              ? parsedActions.actions.filter(
+                  (action) =>
+                    action.type === 'write_file' &&
+                    action.path.toLowerCase() ===
+                      (pdfBuilderTarget || 'build_pdf.py').toLowerCase()
+                )
+              : parsedActions.actions;
+            finalSummary = parsedActions.summaryText;
+          }
         }
 
         for (const action of actions) {
@@ -6565,6 +7293,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               readOnlyBlockReason =
                 readOnlyBlockReason ||
                 `Blocked deletion of "${action.path}": the plan is read-only (0 files).`;
+              emitGuardInterception('read_only', action.path, readOnlyBlockReason);
+              continue;
+            }
+            const lockedDeleteErr = checkLockedTestWriteViolation(action.path, lockedTestPaths);
+            if (lockedDeleteErr) {
+              patchErrorThisPass = lockedDeleteErr;
+              recordDebugLog({
+                level: 'warn',
+                source: 'Locked Test Guard',
+                message: lockedDeleteErr,
+              });
+              emitGuardInterception('locked_test', action.path, lockedDeleteErr);
+              failedPatchTargets.push({ path: action.path, error: lockedDeleteErr });
               continue;
             }
             let orig = originalContents.get(action.path);
@@ -6900,7 +7641,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
 
         const stillMissingPlanned = plannedWriteTargets.filter(
-          (pf) => !writtenFilesThisPlan.has(pf.path)
+          (pf) => !writtenFilesThisPlan.has(pf.path) && !cpuFastPathSatisfiedPaths.has(pf.path)
         );
         lastCommandFailed = Boolean(patchErrorThisPass);
         // Fix 3.43 (E): se un tentativo precedente ha lasciato una verifica ROSSA non risolta e
@@ -7288,7 +8029,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         // comunque, perché il difetto non è coperto. Richiediamo il test e NON chiudiamo il loop
         // "completato" finché manca: così il green gate diventa significativo (il nuovo test fa
         // fallire i falsi fix → rosso → il loop continua).
-        if (!lastCommandFailed && !pendingVerificationError && isBugFixRequest(corePlanPrompt)) {
+        if (
+          !lastCommandFailed &&
+          !pendingVerificationError &&
+          isBugFixRequest(corePlanPrompt) &&
+          !preVerifiedRedTestPath
+        ) {
           const planPaths = Array.from(writtenFilesThisPlan);
           const touchedExistingSource = planPaths.some(
             (p) =>
@@ -7371,6 +8117,34 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         // Senza questo, un tentativo senza nuove scritture azzererebbe `lastCommandFailed` e la run
         // terminerebbe "completata" pur con i test ancora rossi.
         if (!lastCommandFailed && !pendingVerificationError) {
+          if (
+            nodeId &&
+            activeAttemptRemoteJobIds.length > 0 &&
+            (attemptChangedContent || isLowVramTaskCategory(execSampling.category))
+          ) {
+            const acceptedKind = isLowVramTaskCategory(execSampling.category)
+              ? 'verified_role_deliverable'
+              : 'oracle_verified_patch';
+            const uniqueJobIds = Array.from(new Set(activeAttemptRemoteJobIds));
+            for (const acceptedJobId of uniqueJobIds) {
+              if (!acceptedJobId || rewardedRemoteJobIds.has(acceptedJobId)) continue;
+              rewardedRemoteJobIds.add(acceptedJobId);
+              const bonusAck = await syndNetworkClient
+                .reportAcceptedContribution({
+                  jobId: acceptedJobId,
+                  requesterNodeId: nodeId,
+                  authToken,
+                  kind: acceptedKind,
+                })
+                .catch(() => null);
+              if (bonusAck && bonusAck.bonusCreditsTransferred > 0) {
+                totalCreditsCost += bonusAck.bonusCreditsTransferred;
+                if (typeof bonusAck.requesterBalanceAfter === 'number') {
+                  set({ credits: bonusAck.requesterBalanceAfter });
+                }
+              }
+            }
+          }
           break;
         }
 
@@ -7457,7 +8231,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           .filter(
             (tf) =>
               typeof tf.currentContent === 'string' &&
-              get().agentPendingChanges[tf.path]?.action !== 'delete'
+              get().agentPendingChanges[tf.path]?.action !== 'delete' &&
+              !checkLockedTestWriteViolation(tf.path, lockedTestPaths)
           )
           .map((tf) => ({ path: tf.path, content: tf.currentContent as string }));
 
@@ -7492,6 +8267,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 phase: 'audit',
                 hasAlternativeWorker: eligibleWorkers.length > 1,
                 modelStrategy: 'best-fit',
+                taskCategory: execSampling.category,
+                executionMode: 'agentic',
                 emitStream: true,
                 onChunk: (token) => get().appendStreamToken(token),
               });
@@ -7502,7 +8279,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                 const auditModel = resolveLocalBestFitModel(
                   models,
                   get().hardwareSpecs,
-                  selectedModel
+                  selectedModel,
+                  false,
+                  execSampling.category,
+                  'agentic'
                 );
                 rawAuditText = await generateCode({
                   prompt: auditPrompt,
@@ -7523,7 +8303,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             const auditModel = resolveLocalBestFitModel(
               models,
               get().hardwareSpecs,
-              selectedModel
+              selectedModel,
+              false,
+              execSampling.category,
+              'agentic'
             );
             rawAuditText = await generateCode({
               prompt: auditPrompt,
@@ -7587,6 +8370,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               let auditWrote = false;
               const auditFailedPaths: Array<{ path: string; error: string }> = [];
               for (const act of writeOrEditAuditActions) {
+                patchErrorThisPass = undefined;
                 if (act.type === 'write_file') {
                   if (
                     await commitWriteToProject(act.path, act.content, nextPendingMap, undefined, {
@@ -7594,12 +8378,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     })
                   ) {
                     auditWrote = true;
+                  } else if (patchErrorThisPass) {
+                    auditFailedPaths.push({
+                      path: act.path,
+                      error: patchErrorThisPass,
+                    });
                   }
                 } else if (act.type === 'edit_file') {
                   const patchRes = await resolveSurgicalPatchContent(act.path, act.edits);
                   if (patchRes.ok) {
                     if (await commitWriteToProject(act.path, patchRes.nextContent, nextPendingMap)) {
                       auditWrote = true;
+                    } else if (patchErrorThisPass) {
+                      auditFailedPaths.push({
+                        path: act.path,
+                        error: patchErrorThisPass,
+                      });
                     }
                   } else {
                     auditFailedPaths.push({
@@ -7609,6 +8403,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                   }
                 }
               }
+              patchErrorThisPass = undefined;
 
               if (auditWrote || auditFailedPaths.length > 0) {
                 if (auditWrote) {
@@ -7784,6 +8579,25 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           }
         }
+      }
+
+      if (
+        !loopHaltedReason &&
+        !lastCommandFailed &&
+        !pendingVerificationError &&
+        preVerifiedRedTestPath
+      ) {
+        const verifiedPath = preVerifiedRedTestPath;
+        set((state) => ({
+          agentMessages: [
+            ...state.agentMessages,
+            buildTddMilestoneMessage({
+              stage: 'green_verified',
+              testFilePath: verifiedPath,
+              language,
+            }),
+          ],
+        }));
       }
 
       await get().refreshAgentProjectTree();
@@ -8129,6 +8943,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
         ],
       }));
+
       await get().refreshAgentProjectTree();
 
       if (
@@ -8195,6 +9010,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           },
         ],
       }));
+
       await get().refreshAgentProjectTree();
       if (selected) {
         await get().selectAgentFile(selected);
